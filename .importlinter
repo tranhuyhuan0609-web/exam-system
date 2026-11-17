@@ -21,43 +21,37 @@ source_modules =
 forbidden_modules =
     app.modules
     app.infrastructure
-    app.models
+    app.legacy_schema
     app.db
 
 [importlinter:contract:modules-not-on-legacy]
-name = V11.3 modules do not reach into the legacy ORM models, routers or use cases
+name = V11.3 modules do not reach into the legacy V1 table declarations
 type = forbidden
-; Direct imports only: app.db -> app.config still pulls in legacy code lazily.
 allow_indirect_imports = True
 source_modules =
     app.modules
 forbidden_modules =
-    app.models
-    app.security
+    app.legacy_schema
 
 [importlinter:contract:platform-is-kernel]
 name = app.platform is the shared kernel and knows no business module or legacy code
 type = forbidden
-; Direct imports only: app.db -> app.config still pulls in legacy code lazily.
 allow_indirect_imports = True
 source_modules =
     app.platform
 forbidden_modules =
     app.modules
-    app.models
-    app.security
+    app.legacy_schema
 
 [importlinter:contract:ops-is-offline-tooling]
 name = app.ops is offline tooling and may import only app.platform and app.contracts
 type = forbidden
-; Direct imports only: app.db -> app.config still pulls in legacy code lazily.
 allow_indirect_imports = True
 source_modules =
     app.ops
 forbidden_modules =
     app.modules
-    app.models
-    app.security
+    app.legacy_schema
 
 [importlinter:contract:kernel-and-contracts-not-on-ops]
 name = app.platform and app.contracts must not import app.ops

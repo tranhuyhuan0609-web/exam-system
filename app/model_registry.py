@@ -4,7 +4,7 @@ Used by Alembic and by the tests. Application code imports the models it needs d
 it never imports this module. Each V11.3 module adds its `internal.models` here.
 """
 
-from app import models as legacy_models  # noqa: F401
+from app import legacy_schema  # noqa: F401  (the 23 V1 tables, until the Pha 4 DROP migration)
 from app.modules.access.internal import models as access_models  # noqa: F401
 from app.modules.ai_gateway.internal import models as ai_gateway_models  # noqa: F401
 from app.modules.analytics.internal import models as analytics_models  # noqa: F401

@@ -1,6 +1,6 @@
 # Hồ sơ Kiểm kê Gỡ bỏ V1 — Pha 3 (`PHA3_V1_REMOVAL_INVENTORY.md`)
 
-**Ngày:** 2026-11-17 · **Nhánh:** `chore/lazy-legacy-routers` · **Trạng thái:** **Đợt 1 ĐÃ GỠ** (mục 4) · crawler theo site **ĐÃ PORT** (mục 5) · Đợt 2, Đợt 3 chưa làm · chưa DROP bảng.
+**Ngày:** 2026-11-17 · **Nhánh:** `chore/lazy-legacy-routers` · **Trạng thái:** **Đợt 1, 2, 3 ĐÃ GỠ** (mục 4, 6, 7) · crawler theo site **ĐÃ PORT** (mục 5) · **chưa DROP bảng** (Pha 4, sau E2E Pha 2).
 **Căn cứ:** [`V1_TO_V11_3_CONSOLIDATION_PLAN.md`](V1_TO_V11_3_CONSOLIDATION_PLAN.md) (Pha 3, Pha 4).
 
 > [!IMPORTANT]
@@ -253,3 +253,53 @@ Test: `tests/test_web_site_adapters.py` (29 test: fixture & assert nguyên văn 
 `test_parser_english.py`, `test_vietjack_english.py`, `test_plain_math.py`; test spider viết lại trên `discover_links`),
 `tests/test_site_crawl_db.py` (luồng seed → listing → detail → DRAFT, chống enqueue lặp, phân quyền).
 → Các test V1 #29–#34 và `test_plain_math.py` nay **✓**, gỡ cùng `app/pipeline/` ở Đợt 2.
+
+---
+
+## 6. Nhật ký Đợt 2 (đã thực hiện, 2026-11-17)
+
+**Điều kiện đã kiểm trước khi gỡ:**
+- `legacy_backlog()` trên **DB dev** = `False` và mọi bảng legacy có 0 dòng (`import_jobs`, `exam_attempts`,
+  `legacy_users`, `legacy_questions`, `exams`, `crawled_questions`, `library_documents`...). **DB pilot/production chưa
+  được kiểm** (không truy cập được từ máy phát triển): chạy lại truy vấn này ở đó trước khi deploy bản worker mới.
+- `app/cli.py`: `create-admin` viết lại trên V11.3 (`privacy.enroll_member`, role `TENANT_ADMIN`, tạo trường bằng
+  `--tenant-name`); 4 lệnh V1 còn lại (`migrate-files`, `repair-latex`, `recrop-figures`, `seed-demo`) bị bỏ.
+
+**Đã gỡ:** `app/application/`, `app/ai/`, `app/pipeline/`, `app/templates/`, `app/scope.py`, `app/plans.py`,
+`app/templating.py`, `app/attempts.py`, `app/question_import.py`, `app/question_rules.py`, `app/import_templates.py`,
+`app/text.py`, `app/curriculum_data.py`, `app/grades_data.py`, `app/sections_data.py`, `app/demo_data.py`,
+`app/domain/{question_hash,difficulty,k12_curriculum_catalog}.py`, 6 script vận hành V1 (`scripts/`), 34 file test V1,
+bộ `tests/golden/` (công cụ snapshot + so sánh baseline của bộ đọc V1).
+
+**Giữ lại có chủ đích:** `app/domain/cross_curriculum_mapper.py` (logic thuần, test riêng
+`tests/test_cross_curriculum_mapper.py`; chưa có người dùng trong V11.3, chờ quyết định); `universal_ingestor.py` ở thư mục
+gốc (chỉ dùng `pdf_engine`, còn 5 test trong `test_pdf_rebrand.py`); `scripts/full_k12_data.py`, `scripts/orchestrate.py`.
+
+**`app/worker.py`:** chỉ còn 5 vòng V11.3 (`v113_expiry_loop`, `outbox_relay_loop`, `v113_essay_loop`,
+`v113_audit_loop`, `v113_crawl_loop`); bỏ `legacy_backlog()`, `select_loops(legacy_enabled, backlog)`.
+**`docker-compose.yml`:** bỏ 5 service `app.pipeline` và `kafka`, `mongo` (chỉ pipeline dùng) cùng 2 volume.
+**`requirements.txt`:** bỏ `scrapy`, `parsel`, `aiokafka`, `pymongo`, `itsdangerous`, `google-genai` (đã kiểm không còn import).
+**`app/config.py`:** bỏ `effective_soffice_path`, `kafka_*`, `mongo_*`.
+
+Test đã chuyển thay vì mất: 8 ca rebrand PDF chạy trên `pdf_typesetter` (`test_pdf_rebrand.py`); 29 ca bộ đọc site
+(`test_web_site_adapters.py`). Đã **mất không thay thế** (đã được duyệt ở mục 1.5): cache câu trả lời AI (`ai_cache`),
+`test_figures`/`test_pdf_redaction` của bộ đọc hình V1 (V11.3 có `test_pdf_engine`, `test_question_figures_db`), harvest
+opentrivia, phân loại môn/độ khó của câu cào V1.
+
+## 7. Nhật ký Đợt 3 (đã thực hiện, 2026-11-17)
+
+- **`app/models.py` → `app/legacy_schema.py`**: 23 `sa.Table` thuần (753 dòng, sinh tự động từ metadata cũ). Đối chiếu DDL
+  **từng bảng** trước/sau (cột, kiểu, mặc định, PK/FK + hành động, unique, check, index một phần/hnsw/gin, enum): 23/23
+  khớp, 0 khác biệt. `alembic check` sạch trên DB dev và DB test. Đối chứng âm tính: metadata **không** có
+  `legacy_schema` thì Alembic đề xuất DROP đủ 23 bảng.
+- Chỉ `app/model_registry.py` được import `legacy_schema`; `.importlinter` cấm `app.modules`, `app.platform`, `app.ops`,
+  `app.contracts` import nó.
+- Gỡ cờ `LEGACY_HTML_ENABLED` (`app/config.py`, `docker-compose.pilot.yml`), `app/security.py` (không còn người dùng),
+  `scripts/inventory_v1_tests.py` (công cụ kiểm kê dùng một lần).
+- **Còn lại cho Pha 4:** `app/legacy_schema.py` + migration DROP 23 bảng (6 bước xác minh của kế hoạch).
+- **Cấu hình có thể thừa, chưa gỡ (cần bạn duyệt):** `session_https_only`, `session_max_age_seconds` (không còn cookie
+  phiên; nhưng validator production còn đụng `session_https_only`), `gemini_extract_models`, `gemini_extract_thinking`,
+  `soffice_path`, `crawler_configs_dir`, `drive_configs_dir`, `free_exams_per_day`, `free_docs_per_day`,
+  `crawler_user_agent`, `gemini_embedding_model`, `semantic_duplicate_threshold`, `openrouter_vision_models`,
+  `openrouter_min_interval`, `ai_daily_limits`, `ai_batch_sizes`; `clamav_host/port` chỉ được dò bằng grep tên trường
+  nên chưa chắc đã thừa.

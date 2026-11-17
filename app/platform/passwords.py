@@ -1,7 +1,7 @@
 """Password hashing and e-mail normalisation for the shared kernel.
 
 bcrypt is the only dependency, so both the V11.3 modules (`access`, `privacy`) and the offline tooling in `app.ops`
-can use it without reaching into the legacy `app.security` module (which re-exports these names for V1 code).
+can use it without any V1 code.
 """
 
 from __future__ import annotations

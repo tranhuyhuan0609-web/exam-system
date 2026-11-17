@@ -21,7 +21,6 @@ x-app-env: &app-env
   REDIS_URL: redis://redis:6379/0
   LOGIN_THROTTLE_BACKEND: redis
   SESSION_HTTPS_ONLY: "true"
-  LEGACY_HTML_ENABLED: "false"
   # the only client of the API is the frontend container (Docker's private networks live in 172.16.0.0/12)
   TRUSTED_PROXIES: 172.16.0.0/12
   SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
