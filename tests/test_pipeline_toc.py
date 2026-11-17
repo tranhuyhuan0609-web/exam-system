@@ -16,7 +16,6 @@ from app.pipeline.adapters.memory import MemoryDownloader, MemoryRawStore
 from app.pipeline.crawl.spider import QuestionSpider
 from app.pipeline.domain.models import RawDocument, SiteConfig, TocRules, doc_id
 from app.pipeline.use_cases.silver import SilverDeps, ingest_document
-from app.pipeline.use_cases.sync_configs import sync_configs
 from app.pipeline.use_cases.toc import adopt_series, ensure_path, number_key
 from tests.factories import make_tree
 from tests.test_pipeline import VJ_PAGE
@@ -211,22 +210,6 @@ def test_auto_toc_labels_crawled_questions(db):
 # ---------------------------------------------------------------- admin
 
 
-def test_pause_survives_sync_and_stats_page(admin_client, db, tmp_path):
-    yaml_text = (
-        "site_id: demo\nname: Demo\nbase_url: https://x.test\nparser: vietjack_quiz\n"
-        "seeds: [{url: 'https://x.test/a'}]\nfollow: [{pattern: 'x'}]\n"
-    )
-    (tmp_path / "demo.yaml").write_text(yaml_text, encoding="utf-8")
-    db(lambda s: sync_configs(s, tmp_path))
-    admin_client.post("/admin/crawler/demo/toggle")
-    assert db(lambda s: s.get(CrawlerSite, "demo")).enabled is False
-    (tmp_path / "demo.yaml").write_text(yaml_text.replace("Demo", "Demo 2"), encoding="utf-8")
-    db(lambda s: sync_configs(s, tmp_path))
-    site = db(lambda s: s.get(CrawlerSite, "demo"))
-    assert (site.name, site.enabled) == ("Demo 2", False)  # config updated, pause kept
-    page = admin_client.get("/admin/crawler/stats")
-    assert page.status_code == 200 and "Chất lượng dữ liệu thu thập" in page.text
-    assert "Bật lại lịch" in admin_client.get("/admin/crawler").text
 
 
 async def _add_site(session, config: SiteConfig):
@@ -324,24 +307,6 @@ def test_ai_quota_errors_leave_questions_waiting(db):
     assert waiting and all(i.ai_tries == 0 and not i.issues for i in waiting)
 
 
-def test_admin_can_run_one_book(admin_client, db):
-    from app.models import CrawlRun
-
-    config = SiteConfig.model_validate(
-        {
-            "site_id": "vietjack",
-            "name": "v",
-            "base_url": "https://vietjack.com",
-            "parser": "vietjack_quiz",
-            "seeds": [{"url": "https://vietjack.com/toan-11-kn/index.jsp", "label": "Toán 11 – Kết nối tri thức"}],
-            "follow": [{"pattern": "x"}],
-        }
-    )
-    db(lambda s: _add_site(s, config))
-    assert "Toán 11 – Kết nối tri thức" in admin_client.get("/admin/crawler").text
-    admin_client.post("/admin/crawler/vietjack/run", data={"seed": "Toán 11 – Kết nối tri thức", "max_pages": "20"})
-    run = db(lambda s: s.scalar(select(CrawlRun)))
-    assert (run.seed_filter, run.max_pages) == ("Toán 11 – Kết nối tri thức", 20)
 
 
 VJ_TOAN = """<html><body><div class="middle-col"><div class="content">

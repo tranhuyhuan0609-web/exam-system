@@ -75,12 +75,12 @@ def test_pilot_seed_builds_accounts_papers_and_classes_once(tmp_path):
     assert all(r["password"] == "(unchanged)" for r in _read(second_out)), "an existing account keeps its password"
     assert run(_count("SELECT count(*) FROM questions WHERE stable_code LIKE 'DEMO-BAYES-%'")) == 22
     assert run(_count("SELECT count(*) FROM assessments WHERE title LIKE 'Đề mẫu THPTQG 2025+%'")) == 3
-    assert run(_count("SELECT count(*) FROM classes WHERE invite_code LIKE 'PILOT-GV%'")) == 2
+    assert run(_count("SELECT count(*) FROM classes WHERE invite_code ~ '^PILOT-[A-HJ-NP-Z2-9]{10}$'")) == 2
     assert (
         run(
             _count(
                 "SELECT count(*) FROM class_members cm JOIN classes c ON c.id = cm.class_id "
-                "WHERE c.invite_code LIKE 'PILOT-GV%'"
+                "WHERE c.invite_code LIKE 'PILOT-%'"
             )
         )
         == 2

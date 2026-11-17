@@ -1282,7 +1282,7 @@ CREATE TABLE grades (
     revision_no INT NOT NULL DEFAULT 1,
     is_current BOOLEAN NOT NULL DEFAULT TRUE,
     grade_reason VARCHAR(40) NOT NULL DEFAULT 'INITIAL'
-        CHECK (grade_reason IN ('INITIAL', 'APPEAL_REGRADE', 'ERRATA_REGRADE', 'MANUAL_OVERRIDE')),
+        CHECK (grade_reason IN ('INITIAL', 'APPEAL_REGRADE', 'ERRATA_REGRADE', 'MANUAL_OVERRIDE', 'RUBRIC_AI')),
     scoring_scheme_id UUID NOT NULL REFERENCES scoring_scheme_versions(id),
     total_score NUMERIC(6,2) NOT NULL,
     section_breakdown_json JSONB NOT NULL,
@@ -2193,6 +2193,21 @@ $$;
 GRANT SELECT ON tenants TO ulp_migrator;  -- chủ sở hữu hàm đọc slug và status của tenant
 REVOKE ALL ON FUNCTION f04_login_memberships(uuid, varchar) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION f04_login_memberships(uuid, varchar) TO ulp_app_rw;
+
+-- 2e. Link mời vào lớp (F01): học sinh chưa đăng nhập mở /lop-hoc/tham-gia/<invite_code>, chưa có tenant nên không đọc được
+-- classes (strict RLS). invite_code là duy nhất toàn nền tảng. SECURITY DEFINER, chủ sở hữu ulp_migrator (policy chỉ-SELECT
+-- f01_invite_lookup_policy, như f04_owner_policy), search_path ghim cứng, chỉ ulp_app_rw được EXECUTE; chỉ trả tên lớp, năm học, trường — không lộ roster.
+GRANT SELECT ON classes TO ulp_migrator;  -- đọc qua policy f01_invite_lookup_policy (migration f7a8b9c0d1e2: lớp ACTIVE có invite_code)
+CREATE OR REPLACE FUNCTION f01_resolve_class_invite(p_invite_code varchar)
+RETURNS TABLE (r_class_id uuid, r_tenant_id uuid, r_tenant_slug varchar, r_tenant_name varchar, r_class_name varchar, r_academic_year varchar)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    SELECT c.id, t.id, t.slug, t.name, c.name, c.academic_year
+    FROM classes c JOIN tenants t ON t.id = c.tenant_id
+    WHERE c.invite_code = p_invite_code AND c.status = 'ACTIVE' AND t.status = 'ACTIVE'
+    LIMIT 1;
+$$;
+REVOKE ALL ON FUNCTION f01_resolve_class_invite(varchar) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION f01_resolve_class_invite(varchar) TO ulp_app_rw;
 
 -- 3. Trigger kiểm tra tham chiếu học liệu chéo: Cho phép đề thi của Tenant tham chiếu câu hỏi của chính Tenant đó HOẶC SYSTEM_PUBLIC đã PUBLISHED
 CREATE OR REPLACE FUNCTION enforce_tenant_or_system_public_question_ref() RETURNS trigger AS $$

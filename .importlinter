@@ -20,7 +20,6 @@ source_modules =
     app.contracts
 forbidden_modules =
     app.modules
-    app.routers
     app.application
     app.infrastructure
     app.pipeline
@@ -37,11 +36,11 @@ source_modules =
     app.modules
 forbidden_modules =
     app.models
-    app.routers
     app.application
     app.pipeline
     app.ai
     app.attempts
+    app.security
 
 [importlinter:contract:platform-is-kernel]
 name = app.platform is the shared kernel and knows no business module or legacy code
@@ -53,11 +52,11 @@ source_modules =
 forbidden_modules =
     app.modules
     app.models
-    app.routers
     app.application
     app.pipeline
     app.ai
     app.attempts
+    app.security
 
 [importlinter:contract:ops-is-offline-tooling]
 name = app.ops is offline tooling and may import only app.platform and app.contracts
@@ -68,11 +67,11 @@ source_modules =
     app.ops
 forbidden_modules =
     app.modules
-    app.routers
     app.models
     app.application
     app.ai
     app.pipeline
+    app.security
 
 [importlinter:contract:kernel-and-contracts-not-on-ops]
 name = app.platform and app.contracts must not import app.ops

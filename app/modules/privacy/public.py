@@ -21,6 +21,7 @@ from app.modules.privacy.internal.crypto_shredding import (
     InMemoryKeyEncryptionService,
     KeyEncryptionService,
     KeyShreddedError,
+    blind_index_pepper,
     key_service,
     set_key_service,
 )
@@ -40,6 +41,7 @@ from app.modules.privacy.internal.scrub import (
     scrub_free_text_pii_records,
 )
 from app.modules.privacy.internal.service import (
+    AccountExistsError,
     ConsentRecord,
     EnrollmentResult,
     ErasureCertificateRecord,
@@ -63,6 +65,7 @@ from app.modules.privacy.internal.service import (
 
 __all__ = [
     "DEFAULT_MAX_AUDIT_DEPTH",
+    "AccountExistsError",
     "MINOR_AGE_LIMIT",
     "MIN_PEPPER_BYTES",
     "REDACTED_TEXT_MARKER",
@@ -88,6 +91,7 @@ __all__ = [
     "TenantRecord",
     "VaultTransitKeyEncryptionService",
     "authenticate_login",
+    "blind_index_pepper",
     "bind_user",
     "build_key_service",
     "compute_email_blind_index",

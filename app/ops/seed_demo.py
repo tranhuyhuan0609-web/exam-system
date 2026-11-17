@@ -11,6 +11,10 @@ Idempotent: every step looks before it writes, a second run changes nothing. It 
 * the assignment of that paper to the class (teacher, through the API), four error notes of the learner (one per
   stage of the two-correct-in-a-row rule) and the learner's learning plan (learner, through the API), so the web
   screens list real UUIDs from the database instead of sample ids;
+* with ``e2e_samples`` (the command line's default; ``--no-e2e-samples`` skips it), for the Pha 2 run: the
+  STUDENT_PRO handout ``de-cuong-on-tap-toan-12`` with a 4-page PDF (2-page preview for a FREE account) and the
+  teacher's paper "Kiểm tra 15 phút Toán 12 có tự luận (demo)" (single choice, short numeric, ESSAY) published
+  through ``similar/commit`` and assigned to the class with results shown at once;
 * the platform catalogues: ``ai_providers`` / ``ai_models``, ``subscription_plans``, the vertical pack ``K12_VN_KNTT``
   with its ``locale_bundles``.
 
@@ -40,8 +44,8 @@ from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.platform.auth_context import mint_hs256_token
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
+from app.platform.passwords import hash_password
 from app.platform.tenancy import tenant_transaction
-from app.security import hash_password
 
 TENANT_SLUG = "h2edu-demo"
 TENANT_NAME = "H2EDU Demo School"
@@ -820,6 +824,166 @@ async def _ensure_exam_import(tenant_id: uuid.UUID, teacher: dict[str, Any]) -> 
     return True
 
 
+# --- Pha 2 E2E: a paid handout with a PDF (2-page preview) and a paper with an ESSAY (AI essay grading) -----------
+
+HANDOUT_SLUG = "de-cuong-on-tap-toan-12"
+ESSAY_PAPER_TITLE = "Kiểm tra 15 phút Toán 12 có tự luận (demo)"
+
+
+def _demo_handout_pdf(pages: int = 4) -> bytes:
+    """A few pages of a revision handout, byte-identical on every run (the upload deduplicates), ASCII text only."""
+    import io
+
+    from reportlab.lib.pagesizes import A4  # type: ignore[import-untyped]
+    from reportlab.pdfgen import canvas  # type: ignore[import-untyped]
+
+    buffer = io.BytesIO()
+    page = canvas.Canvas(buffer, pagesize=A4, invariant=1)
+    for n in range(1, pages + 1):
+        page.drawString(50, A4[1] - 80, f"DE CUONG ON TAP TOAN 12 - Trang {n}/{pages}")
+        page.drawString(50, A4[1] - 120, "Cong thuc Bayes: P(A|B) = P(B|A) P(A) / P(B)")
+        page.showPage()
+    page.save()
+    return buffer.getvalue()
+
+
+async def _ensure_handout(tenant_id: uuid.UUID, author: dict[str, Any]) -> bool:
+    """A STUDENT_PRO document whose PDF a FREE account previews 2 pages of (`GET /content/{id}/preview.pdf`)."""
+    async with tenant_transaction(tenant_id) as session:
+        there = (
+            await session.execute(
+                text("SELECT 1 FROM content_items WHERE tenant_id = :t AND slug = :s"),
+                {"t": tenant_id, "s": HANDOUT_SLUG},
+            )
+        ).first()
+    if there is not None:
+        return False
+    headers = _headers(tenant_id, author)
+    pdf = _demo_handout_pdf()
+    created: dict[str, str] = {}
+
+    def create(client: Any) -> None:
+        uploaded = _ok(
+            client.post(
+                "/api/v1/documents", headers=headers, files={"file": ("de-cuong-toan-12.pdf", pdf, "application/pdf")}
+            )
+        )
+        made = _ok(
+            client.post(
+                "/api/v1/content",
+                headers=headers,
+                json={
+                    "content_type": "DOCUMENT",
+                    "slug": HANDOUT_SLUG,
+                    "title": "Đề cương ôn tập Toán 12 (PDF)",
+                    "summary_md": "Tài liệu PDF 4 trang; tài khoản Free xem trước 2 trang.",
+                    "access_tier": "STUDENT_PRO",
+                    "rights_status": "OWNED",
+                    "blocks": [
+                        {
+                            "block_order": 0,
+                            "block_type": "THEORY_SUMMARY",
+                            "payload_json": {
+                                "text": "Đề cương ôn tập công thức Bayes (bản PDF).",
+                                "pdf_asset_id": uploaded.json()["raw_asset_id"],
+                            },
+                        }
+                    ],
+                },
+            )
+        )
+        created.update(item=made.json()["item"]["id"], version=made.json()["version"]["id"])
+
+    await _through_api(create)
+    await _verify_content(tenant_id, uuid.UUID(created["item"]))
+    await _through_api(
+        lambda client: _ok(client.post(f"/api/v1/content-versions/{created['version']}/publish", headers=headers))
+    )
+    return True
+
+
+ESSAY_PAPER_QUESTIONS: tuple[dict[str, Any], ...] = (
+    {
+        "slot_no": 1,
+        "item_type": "SINGLE_CHOICE",
+        "stem_text": "Đạo hàm của hàm số $y = x^3 - 3x$ là",
+        "options": [
+            {"key": "A", "text": "$y' = 3x^2 - 3$"},
+            {"key": "B", "text": "$y' = 3x^2 + 3$"},
+            {"key": "C", "text": "$y' = x^2 - 3$"},
+            {"key": "D", "text": "$y' = 3x$"},
+        ],
+        "answer_schema": {"correct_option": "A"},
+        "points": "1",
+        "difficulty_level": "NB",
+        "solution_steps": "$y' = 3x^2 - 3$.",
+    },
+    {
+        "slot_no": 2,
+        "item_type": "SHORT_NUMERIC",
+        "stem_text": "Giá trị lớn nhất của hàm số $f(x) = -x^2 + 4x$ trên $\\mathbb{R}$ bằng bao nhiêu?",
+        "answer_schema": {"value": "4"},
+        "points": "1",
+        "difficulty_level": "TH",
+        "solution_steps": "$f(x) = 4 - (x - 2)^2 \\le 4$.",
+    },
+    {
+        "slot_no": 3,
+        "item_type": "ESSAY",
+        "stem_text": "Tìm các điểm cực trị của hàm số $y = x^3 - 3x$.",
+        "answer_schema": {
+            "rubric": "Tính $y'$ (1 điểm); giải $y' = 0$ được $x = \\pm 1$ (1 điểm); "
+            "kết luận cực đại tại $x = -1$, cực tiểu tại $x = 1$ (1 điểm)",
+            "max_points": 3,
+        },
+        "points": "3",
+        "difficulty_level": "VD",
+        "solution_steps": "$y' = 3x^2 - 3 = 0 \\iff x = \\pm 1$; $y'$ đổi dấu từ + sang - tại $x = -1$.",
+    },
+)
+
+
+async def _ensure_essay_paper(tenant_id: uuid.UUID, teacher: dict[str, Any], class_id: uuid.UUID) -> bool:
+    """A teacher's paper with an ESSAY, published through `similar/commit` and assigned to the demo class with the
+    results shown at once (IMMEDIATE), so the AI essay grading and the result page can be tried end to end."""
+    async with tenant_transaction(tenant_id) as session:
+        there = (
+            await session.execute(
+                text("SELECT 1 FROM assessments WHERE tenant_id = :t AND title = :n"),
+                {"t": tenant_id, "n": ESSAY_PAPER_TITLE},
+            )
+        ).first()
+    if there is not None:
+        return False
+    headers = _headers(tenant_id, teacher)
+
+    def create(client: Any) -> None:
+        made = _ok(
+            client.post(
+                "/api/v1/teacher/assessments/similar/commit",
+                headers=headers,
+                json={
+                    "title": ESSAY_PAPER_TITLE,
+                    "subject_code": "math",
+                    "grade_band": "GRADE_12",
+                    "duration_minutes": 15,
+                    "class_id": str(class_id),
+                    "questions": list(ESSAY_PAPER_QUESTIONS),
+                },
+            )
+        )
+        _ok(
+            client.patch(
+                f"/api/v1/assignments/{made.json()['assignment_id']}",
+                headers=headers,
+                json={"reveal_policy": "IMMEDIATE", "max_attempts": 3},
+            )
+        )
+
+    await _through_api(create)
+    return True
+
+
 async def _lookup_review_ids(tenant_id: uuid.UUID) -> dict[str, list[str]]:
     async with tenant_transaction(tenant_id) as session:
         imports = [
@@ -842,7 +1006,8 @@ async def _lookup_review_ids(tenant_id: uuid.UUID) -> dict[str, list[str]]:
     return {"exam_import_ids": imports, "c01_question_ids": questions}
 
 
-async def seed_demo(password: str | None = None) -> dict[str, Any]:
+async def seed_demo(password: str | None = None, *, e2e_samples: bool = False) -> dict[str, Any]:
+    """Seed (see the module docstring); `e2e_samples` adds the Pha 2 handout PDF and essay paper (the CLI does)."""
     password = password or os.environ.get("SEED_DEMO_PASSWORD") or DEFAULT_PASSWORD
     catalogues = await _ensure_catalogues()
     tenant_id = await _ensure_tenant()
@@ -862,6 +1027,10 @@ async def seed_demo(password: str | None = None) -> dict[str, Any]:
     classroom = await _ensure_assignment_and_plan(tenant_id, accounts["teacher"], learner, ids)
     c01 = await _ensure_c01_questions(tenant_id, accounts["content_author"], taxonomy_id)
     exam_import = await _ensure_exam_import(tenant_id, accounts["content_author"])
+    handout = essay_paper = False
+    if e2e_samples:
+        handout = await _ensure_handout(tenant_id, accounts["content_author"])
+        essay_paper = await _ensure_essay_paper(tenant_id, accounts["teacher"], ids["class_id"])
     review = await _lookup_review_ids(tenant_id)
     await engine.dispose()
     return {
@@ -879,6 +1048,8 @@ async def seed_demo(password: str | None = None) -> dict[str, Any]:
             "error_notes": notes,
             "c01_questions": c01,
             "exam_import": exam_import,
+            "handout_pdf": handout,
+            "essay_paper": essay_paper,
             **content,
             **classroom,
             **catalogues,
@@ -892,13 +1063,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--password", help="demo password for the four accounts (default: SEED_DEMO_PASSWORD or built-in)"
     )
+    parser.add_argument(
+        "--no-e2e-samples",
+        action="store_true",
+        help="skip the Pha 2 samples (STUDENT_PRO handout PDF, paper with an ESSAY assigned with results shown)",
+    )
     args = parser.parse_args(argv)
     if get_settings().app_env.lower() not in ("dev", "development", "test", "testing"):
         print(
             "seed_demo refuses to run outside APP_ENV=dev/test: its accounts share a public password", file=sys.stderr
         )
         return 2
-    report = asyncio.run(seed_demo(args.password))
+    report = asyncio.run(seed_demo(args.password, e2e_samples=not args.no_e2e_samples))
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 

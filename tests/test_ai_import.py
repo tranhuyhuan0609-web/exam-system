@@ -1,15 +1,11 @@
 import asyncio
 
 import pytest
-from sqlalchemy import select
 
-from app import worker
 from app.ai.pipeline import _trim_cross_question_overlap, clean_choice, run_pipeline
 from app.ai.provider import AIError, FigureImage, PageImage
 from app.ai.schemas import BoundingBox, ExtractedChoice, ExtractedQuestion, Solution
-from app.config import get_settings
-from app.infrastructure.storage import LocalStorage, get_storage
-from app.models import Exam, ExamQuestion, ImportJob, JobStatus, Question, UserRole
+from app.infrastructure.storage import LocalStorage
 from tests.factories import make_tree
 from tests.pdf_fixtures import PdfSketch
 
@@ -192,116 +188,12 @@ def upload(client, scope, data=None, filename="de.pdf"):
     )
 
 
-def test_upload_process_review_and_publish(admin_client, db, chapter_scope):
-    r = upload(admin_client, chapter_scope)
-    assert r.status_code == 303
-    job_id = int(r.headers["location"].rsplit("/", 1)[1])
-    job = db(lambda s: s.get(ImportJob, job_id))
-    assert job.status == JobStatus.QUEUED
-    assert job.stored_path.startswith("raw/") and asyncio.run(get_storage().exists(job.stored_path))
-
-    assert asyncio.run(worker.claim_next()) == job_id
-    asyncio.run(worker.process(job_id, provider=FakeProvider()))
-    job = db(lambda s: s.get(ImportJob, job_id))
-    assert job.status == JobStatus.DONE and len(job.drafts) == 3 and job.page_count == 2
-
-    page = admin_client.get(f"/admin/ai-imports/{job_id}")
-    assert page.status_code == 200
-    assert "Câu 1" in page.text and "Kết quả AI tính ra không khớp" in page.text
-    assert admin_client.get(f"/admin/ai-imports/{job_id}/pages/1.png").headers["content-type"] == "image/png"
-    assert admin_client.get(f"/admin/ai-imports/{job_id}/status").json()["status"] == "DONE"
-
-    # Fix Câu 2 by hand: pick B and rewrite the explanation; the warning goes away.
-    admin_client.post(
-        f"/admin/ai-imports/{job_id}/drafts/1",
-        data={
-            "content": "Câu hỏi 2 đã sửa",
-            "choice_content": ["a", "b", "c", "d"],
-            "correct": "1",
-            "explanation": "Giải lại",
-            "difficulty": "APPLICATION",
-            "type": "MULTIPLE_CHOICE",
-        },
-    )
-    draft = db(lambda s: s.get(ImportJob, job_id)).drafts[1]
-    assert (draft["content"], draft["correct"], draft["flags"], draft["edited"]) == ("Câu hỏi 2 đã sửa", 1, [], True)
-
-    # Publish all three, including the short-answer question.
-    r = admin_client.post(
-        f"/admin/ai-imports/{job_id}/publish",
-        data={"selected": ["0", "1", "2"], "create_exam": "on", "exam_title": "Buổi 12", "duration_minutes": "20"},
-        follow_redirects=False,
-    )
-    assert r.status_code == 303
-    questions = db(lambda s: s.scalars(select(Question).order_by(Question.id)))
-    assert [q.content for q in questions] == ["Câu hỏi 1: tính $p_1$", "Câu hỏi 2 đã sửa", "Câu hỏi 3: tính $p_3$"]
-    assert questions[0].image_path.startswith("figures/") and questions[1].image_path is None
-    assert [c["is_correct"] for c in questions[1].choices] == [False, True, False, False]
-    assert (questions[2].question_type.value, questions[2].accepted_answers, questions[2].choices) == (
-        "SHORT_ANSWER",
-        ["30"],
-        [],
-    )
-    exam = db(lambda s: s.scalar(select(Exam)))
-    assert (exam.title, exam.duration_seconds, exam.is_published) == ("Buổi 12", 1200, False)
-    assert len(db(lambda s: s.scalars(select(ExamQuestion)))) == 3
-
-    # Figures are public under /media/figures; questions record where they came from.
-    assert all(q.source_type.value == "AI_UPLOAD" and q.is_verified and len(q.content_hash) == 64 for q in questions)
-    # Publishing twice does not duplicate questions.
-    assert admin_client.get(f"/media/{questions[0].image_path}").status_code == 200
-    admin_client.post(f"/admin/ai-imports/{job_id}/publish", data={"selected": ["0", "1", "2"]})
-    assert len(db(lambda s: s.scalars(select(Question.id)))) == 3
 
 
-def test_word_file_without_libreoffice_fails_with_a_clear_message(admin_client, db, chapter_scope, monkeypatch):
-    monkeypatch.setattr(get_settings(), "soffice_path", "definitely-not-installed-soffice")
-    r = upload(admin_client, chapter_scope, data=b"PK\x03\x04 fake docx", filename="de.docx")
-    job_id = int(r.headers["location"].rsplit("/", 1)[1])
-    asyncio.run(worker.process(job_id, provider=FakeProvider()))
-    job = db(lambda s: s.get(ImportJob, job_id))
-    assert job.status == JobStatus.FAILED
-    assert "LibreOffice" in job.error
-    # A failed job can be re-queued.
-    admin_client.post(f"/admin/ai-imports/{job_id}/retry")
-    assert db(lambda s: s.get(ImportJob, job_id)).status == JobStatus.QUEUED
 
 
-def test_upload_validation_and_access(admin_client, client, make_user, chapter_scope):
-    assert (
-        "Hãy chọn file PDF"
-        in admin_client.post(
-            "/admin/ai-imports", data={"scope": chapter_scope}, files={"file": ("de.exe", b"MZ", "application/x")}
-        ).text
-    )
-    assert (
-        "Vui lòng chọn môn"
-        in admin_client.post(
-            "/admin/ai-imports", data={"scope": ""}, files={"file": ("de.pdf", make_pdf(), "application/pdf")}
-        ).text
-    )
-    admin_client.post("/logout")
-    make_user("hs@example.com", role=UserRole.STUDENT)
-    client.post("/login", data={"email": "hs@example.com", "password": "password123"})
-    assert client.get("/admin/ai-imports").status_code == 403
-    assert client.get("/admin/ai-imports/1/pages/1.png").status_code == 403
 
 
-def test_a_job_waits_for_quota_instead_of_failing(admin_client, db, chapter_scope, monkeypatch):
-    from app.ai.provider import AIQuotaExhausted
-
-    class OutOfQuota(FakeProvider):
-        async def extract(self, pages):
-            raise AIQuotaExhausted("hết quota")
-
-    monkeypatch.setattr(worker, "_paused_until", 0.0)
-    job_id = int(upload(admin_client, chapter_scope).headers["location"].rsplit("/", 1)[1])
-    asyncio.run(worker.process(job_id, provider=OutOfQuota()))
-    job = db(lambda s: s.get(ImportJob, job_id))
-    assert job.status == JobStatus.QUEUED and job.error is None and "Chờ quota AI" in job.stage
-    assert worker._paused_until > 0  # the loop rests before claiming the next job
-    asyncio.run(worker.ai_jobs_loop(once=True))  # paused: returns without touching the queue
-    assert db(lambda s: s.get(ImportJob, job_id)).status == JobStatus.QUEUED
 
 
 def test_a_whole_exam_is_read_in_one_call_and_split_only_when_that_fails(tmp_path):

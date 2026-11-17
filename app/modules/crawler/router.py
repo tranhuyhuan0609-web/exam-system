@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
 from app.infrastructure.ai_solver import AiSolver
+from app.modules.crawler.internal.crawl_queue import discover_and_enqueue, start_site_crawl
 from app.modules.crawler.internal.fetch_import import CrawlFetchError, HostResolver, fetch_and_import
 from app.modules.crawler.internal.politeness import DEFAULT_MIN_INTERVAL_SEC
 from app.modules.crawler.internal.redirects import RobotsPolicy
@@ -25,10 +26,12 @@ from app.modules.crawler.internal.service import (
     CrawlerSourceView,
     CrawlerValidationError,
     enqueue_crawl_job,
+    list_crawler_sources,
     pause_crawler_source,
     register_crawler_source,
     validate_crawl_target,
 )
+from app.modules.parsers.public import site_configs
 from app.modules.questions.public import default_numeric_checker
 from app.platform.auth_context import (
     ActorContext,
@@ -235,6 +238,49 @@ def _build_robots_map(raw: dict[str, str | None] | None) -> dict[str, RobotsPoli
     for host, content in raw.items():
         out[host] = RobotsPolicy.not_found() if content is None else RobotsPolicy.with_content(content)
     return out
+
+
+class CrawlerSourceListItemResponse(CrawlerSourceResponse):
+    url_count: int
+    last_fetched_at: datetime | None
+
+
+class CrawlerSourceListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[CrawlerSourceListItemResponse]
+    total: int
+
+
+@router.get("", response_model=CrawlerSourceListResponse)
+async def list_sources_endpoint(
+    request: Request,
+    policy_status: Annotated[str | None, Query(max_length=30)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    credentials: OptionalBearer = None,
+) -> JSONResponse:
+    """The crawler sources of the caller's tenant (never another tenant's), newest first; `policy_status` filters
+    (e.g. ACTIVE, PAUSED_MANUAL)."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id)
+    if isinstance(auth, JSONResponse):
+        return auth
+    async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW) as session:
+        found = await list_crawler_sources(session, tenant_id=auth.tenant_id, policy_status=policy_status, limit=limit)
+    body = CrawlerSourceListResponse(
+        items=[
+            CrawlerSourceListItemResponse(
+                **_serialize_source(i.source).model_dump(), url_count=i.url_count, last_fetched_at=i.last_fetched_at
+            )
+            for i in found
+        ],
+        total=len(found),
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=jsonable_encoder(body),
+        headers={"X-Correlation-ID": correlation_id},
+    )
 
 
 @router.post("", response_model=CrawlerSourceResponse, status_code=status.HTTP_201_CREATED)
@@ -524,3 +570,138 @@ async def fetch_and_import_endpoint(
         content=jsonable_encoder(body),
         headers={"X-Correlation-ID": correlation_id},
     )
+
+
+# --- site adapters (vietjack, loigiaihay, hoc247, tuyensinh247): the V1 crawler's sources, on the V11.3 guards ---
+
+
+class SiteAdapterResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    adapter_key: str
+    name: str
+    base_url: str
+    parser: str
+    seed_count: int
+    refresh_days: int
+    allowed_domain: str
+
+
+class SiteCrawlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seed_urls: list[str] | None = Field(default=None, max_length=500)
+
+
+class SiteCrawlResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: uuid.UUID
+    queued_count: int
+    queued: list[str]
+
+
+class DiscoverRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=8, max_length=1024)
+
+
+class DiscoverResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: uuid.UUID
+    url: str
+    http_status: int
+    found: int
+    queued_count: int
+    queued: list[str]
+    already_known: int
+    drift_detected: bool
+
+
+def _crawl_error(exc: Exception, instance: str, correlation_id: str) -> JSONResponse:
+    if isinstance(exc, CrawlerNotFoundError):
+        return _problem_response(
+            code=PlatformErrorCode.NOT_FOUND, detail=str(exc), status_code=404, instance=instance,
+            correlation_id=correlation_id,
+        )  # fmt: skip
+    if isinstance(exc, CrawlerPolicyBlockedError):
+        return _problem_response(
+            code=PlatformErrorCode.FORBIDDEN, detail=str(exc), status_code=403, instance=instance,
+            correlation_id=correlation_id, extensions={"policy_code": exc.code},
+        )  # fmt: skip
+    if isinstance(exc, CrawlFetchError):
+        return _problem_response(
+            code=PlatformErrorCode.VALIDATION_ERROR, detail=str(exc), status_code=502, instance=instance,
+            correlation_id=correlation_id, extensions={"policy_code": "UPSTREAM_FETCH_FAILED"},
+        )  # fmt: skip
+    return _problem_response(
+        code=PlatformErrorCode.VALIDATION_ERROR, detail=str(exc), status_code=422, instance=instance,
+        correlation_id=correlation_id, extensions={"policy_code": getattr(exc, "code", "INVALID")},
+    )  # fmt: skip
+
+
+@router.get("/site-adapters", response_model=list[SiteAdapterResponse])
+async def list_site_adapters_endpoint(request: Request, credentials: OptionalBearer = None) -> JSONResponse:
+    """The site adapters a source can name in `adapter_key` (configs/sites/<site_id>.yaml)."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id)
+    if isinstance(auth, JSONResponse):
+        return auth
+    body = [
+        SiteAdapterResponse(
+            adapter_key=key, name=site.name, base_url=site.base_url, parser=site.parser, seed_count=len(site.seeds),
+            refresh_days=site.refresh_days, allowed_domain=site.base_url.split("/")[2],
+        )  # fmt: skip
+        for key, site in sorted(site_configs().items())
+    ]
+    return JSONResponse(content=jsonable_encoder(body), headers={"X-Correlation-ID": correlation_id})
+
+
+@router.post("/{source_id}/site-crawl", response_model=SiteCrawlResponse)
+async def start_site_crawl_endpoint(
+    source_id: uuid.UUID, payload: SiteCrawlRequest, request: Request, credentials: OptionalBearer = None
+) -> JSONResponse:
+    """Queue the seeds of the source's site adapter (or `seed_urls`); the worker then walks the table of contents
+    and imports each question page as DRAFTs. The caller becomes the author of what the crawl stores."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id, _IMPORT_ROLES)
+    if isinstance(auth, JSONResponse):
+        return auth
+    try:
+        queued = await start_site_crawl(
+            tenant_id=auth.tenant_id, source_id=source_id, requested_by=auth.user_id, seed_urls=payload.seed_urls
+        )
+    except (CrawlerNotFoundError, CrawlerPolicyBlockedError, CrawlerValidationError) as exc:
+        return _crawl_error(exc, str(request.url.path), correlation_id)
+    body = SiteCrawlResponse(source_id=source_id, queued_count=len(queued), queued=list(queued))
+    return JSONResponse(content=jsonable_encoder(body), headers={"X-Correlation-ID": correlation_id})
+
+
+@router.post("/{source_id}/discover", response_model=DiscoverResponse)
+async def discover_endpoint(
+    source_id: uuid.UUID,
+    payload: DiscoverRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+    network: CrawlNetwork = Depends(get_crawl_network),  # noqa: B008
+) -> JSONResponse:
+    """Fetch one listing page of a site source (every crawl guard) and queue the pages it links to."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id, _IMPORT_ROLES)
+    if isinstance(auth, JSONResponse):
+        return auth
+    try:
+        found = await discover_and_enqueue(
+            tenant_id=auth.tenant_id, source_id=source_id, url=payload.url, requested_by=auth.user_id,
+            resolve_host=network.resolve_host, transport=network.transport,
+        )  # fmt: skip
+    except (CrawlerNotFoundError, CrawlerPolicyBlockedError, CrawlerValidationError, CrawlFetchError) as exc:
+        return _crawl_error(exc, str(request.url.path), correlation_id)
+    body = DiscoverResponse(
+        source_id=found.source_id, url=found.url, http_status=found.http_status, found=found.found,
+        queued_count=len(found.queued), queued=list(found.queued), already_known=found.already_known,
+        drift_detected=found.drift_detected,
+    )  # fmt: skip
+    return JSONResponse(content=jsonable_encoder(body), headers={"X-Correlation-ID": correlation_id})

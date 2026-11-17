@@ -6,18 +6,22 @@ version and stores the grading key in its own table. None of these routes ever r
 
 from __future__ import annotations
 
+import re
+import unicodedata
 import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.ai_solver import AiSolver
+from app.infrastructure.pdf_typesetter import PdfTypesetError, Renderer, chromium_pdf, render_exam_pdf
 from app.modules.assembly.internal.from_pdf import DURATIONS_MINUTES, TeacherPaperError, create_paper_from_pdf
+from app.modules.assembly.internal.printing import attach_figures, load_printable_paper
 from app.modules.assembly.internal.service import (
     AssemblyShortageFailed,
     AssessmentConflictError,
@@ -31,6 +35,13 @@ from app.modules.assembly.internal.service import (
     list_assessments,
     pool_summary,
     publish_assessment,
+)
+from app.modules.assembly.internal.similar import (
+    ApprovedQuestion,
+    SimilarDraft,
+    SimilarQuestion,
+    build_similar_draft,
+    commit_similar_paper,
 )
 from app.modules.questions.public import default_numeric_checker
 from app.platform.auth_context import (
@@ -457,6 +468,355 @@ async def post_teacher_paper_from_pdf(
             class_id=class_id,
             starts_at=starts_at,
             due_at=due_at,
+            correlation_id=correlation_id,
+        )
+    except TeacherPaperError as exc:
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422,
+            extensions={"reason": exc.code},
+        )  # fmt: skip
+    except (AssessmentNotFoundError, AssessmentConflictError, PublishGateBlockedError) as exc:
+        return _service_error(exc, request, correlation_id)
+    class_url = None if result.class_id is None else f"/teacher/classes/{result.class_id}"
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=TeacherPaperResponse(
+            assessment_id=result.assessment_id,
+            assessment_version_id=result.assessment_version_id,
+            assignment_id=result.assignment_id,
+            title=result.title,
+            question_count=result.question_count,
+            skipped_question_count=result.skipped_question_count,
+            duration_minutes=result.duration_minutes,
+            exam_room_url=class_url,
+            assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
+        ).model_dump(mode="json"),
+        headers={"X-Correlation-Id": correlation_id},
+    )
+
+
+# --- print a paper (Pha 1.1) ------------------------------------------------------------------------------------------
+
+
+def get_pdf_renderer() -> Renderer:
+    """Headless Chromium (Playwright); tests override this dependency."""
+    return chromium_pdf
+
+
+def _ascii_filename(title: str, suffix: str) -> str:
+    base = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode("ascii")
+    base = re.sub(r"[^A-Za-z0-9]+", "-", base).strip("-").lower()[:80] or "de-thi"
+    return f"{base}{suffix}.pdf"
+
+
+@router.get(
+    "/assessments/{assessment_id}/pdf",
+    responses={200: {"content": {"application/pdf": {}}, "description": "the paper as an A4 PDF"}},
+)
+async def get_assessment_pdf(
+    assessment_id: uuid.UUID,
+    request: Request,
+    include_solutions: Annotated[bool, Query()] = False,
+    credentials: OptionalBearer = None,
+    renderer: Renderer = Depends(get_pdf_renderer),  # noqa: B008
+) -> Any:
+    """The published paper as a clean A4 PDF to print for the class; `include_solutions=true` adds the key table and
+    the worked solutions. A teacher prints the papers they published or assigned, an administrator any paper of the
+    tenant; a learner never (403), and another paper answers 404."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    tenant_wide = bool({r.upper() for r in actor.roles} & TENANT_WIDE_ROLES)
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            paper = await load_printable_paper(
+                session,
+                assessment_id=assessment_id,
+                tenant_id=actor.tenant_id,
+                user_id=actor.user_id,
+                tenant_wide=tenant_wide,
+                include_solutions=include_solutions,
+            )
+    except AssessmentNotFoundError as exc:
+        return _service_error(exc, request, correlation_id)
+    # figures are read from storage and the paper is printed with no transaction open
+    paper = await attach_figures(paper)
+    try:
+        pdf = await render_exam_pdf(
+            title=paper.title,
+            subtitle=paper.school_name,
+            minutes=paper.duration_minutes,
+            parts=paper.parts,
+            solutions=paper.include_solutions,
+            footer=f"{paper.school_name} · {paper.title}",
+            renderer=renderer,
+        )
+    except PdfTypesetError as exc:
+        return _problem(
+            PlatformErrorCode.INTERNAL_ERROR, str(exc), request, correlation_id, status_override=503,
+            extensions={"reason": "PDF_RENDERER_UNAVAILABLE"},
+        )  # fmt: skip
+    filename = _ascii_filename(paper.title, "-dap-an" if include_solutions else "")
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Correlation-Id": correlation_id,
+        },
+    )
+
+
+# --- SIMILAR: a new paper with the structure of a teacher's paper (Pha 1.3) ---------------------------------------
+
+
+class SimilarOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=10)
+    text: str = Field(max_length=5000)
+
+
+class SimilarQuestionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_type: str
+    stem_text: str
+    options: list[SimilarOption]
+    answer_schema: dict[str, Any] | None
+    solution_steps: str | None
+    difficulty_level: str
+    taxonomy_node_id: uuid.UUID | None
+    content_hash: str
+    structural_hash: str
+
+
+class SimilarCandidateResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    variant_no: int
+    question: SimilarQuestionResponse
+    verification_flag: Literal["VERIFIED", "DISPUTED", "UNVERIFIED", "INVALID"]
+    dispute_reasons: list[str]
+    checker_answer: dict[str, Any] | None
+    numeric_check: str | None
+
+
+class SimilarSlotResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slot_no: int
+    section_code: str
+    item_type: str
+    points: Decimal
+    has_figure: bool
+    figure_asset_ids: list[uuid.UUID]
+    slot_flag: Literal["HAS_FIGURE"] | None
+    original_label: str
+    original: SimilarQuestionResponse
+    candidates: list[SimilarCandidateResponse]
+
+
+class SimilarSectionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section_code: str
+    item_type: str
+    question_count: int
+    points: Decimal
+
+
+class SimilarPaperDraftResponse(BaseModel):
+    """The original's structure, slot by slot, with the proposed questions and their checks (nothing is stored)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_filename: str
+    subject_code: str
+    grade_band: str
+    variation_count: int
+    slot_count: int
+    total_points: Decimal
+    sections: list[SimilarSectionSummary]
+    slots: list[SimilarSlotResponse]
+    warnings: list[str]
+
+
+class SimilarApprovedQuestion(BaseModel):
+    """One slot as the teacher approved it: a candidate (possibly edited) or the original."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slot_no: int = Field(ge=1, le=200)
+    item_type: Literal["SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY"]
+    stem_text: str = Field(min_length=1, max_length=20_000)
+    options: list[SimilarOption] = Field(default_factory=list, max_length=6)
+    answer_schema: dict[str, Any]
+    points: Decimal = Field(gt=0, le=10)
+    difficulty_level: Literal["NB", "TH", "VD", "VDC"] = "TH"
+    taxonomy_node_id: uuid.UUID | None = None
+    solution_steps: str | None = Field(default=None, max_length=20_000)
+    figure_asset_ids: list[uuid.UUID] = Field(default_factory=list, max_length=4)
+
+
+class SimilarCommitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    subject_code: str = Field(min_length=1, max_length=50)
+    grade_band: str = Field(default="GRADE_12", min_length=1, max_length=30)
+    duration_minutes: int = 45
+    class_id: uuid.UUID | None = None
+    starts_at: datetime | None = None
+    due_at: datetime | None = None
+    questions: list[SimilarApprovedQuestion] = Field(min_length=1, max_length=200)
+
+
+def _similar_question(q: SimilarQuestion) -> SimilarQuestionResponse:
+    return SimilarQuestionResponse(
+        item_type=q.item_type,
+        stem_text=q.stem_text,
+        options=[SimilarOption(key=k, text=t) for k, t in q.options],
+        answer_schema=q.answer_schema,
+        solution_steps=q.solution_steps,
+        difficulty_level=q.difficulty_level,
+        taxonomy_node_id=q.taxonomy_node_id,
+        content_hash=q.content_hash,
+        structural_hash=q.structural_hash,
+    )
+
+
+def _similar_draft_response(draft: SimilarDraft) -> SimilarPaperDraftResponse:
+    sections: dict[tuple[str, str], SimilarSectionSummary] = {}
+    for s in draft.slots:
+        cell = sections.setdefault(
+            (s.section_code, s.item_type),
+            SimilarSectionSummary(section_code=s.section_code, item_type=s.item_type, question_count=0, points=0),
+        )
+        cell.question_count += 1
+        cell.points += s.points
+    return SimilarPaperDraftResponse(
+        source_filename=draft.source_filename,
+        subject_code=draft.subject_code,
+        grade_band=draft.grade_band,
+        variation_count=draft.variation_count,
+        slot_count=len(draft.slots),
+        total_points=sum((s.points for s in draft.slots), Decimal("0")),
+        sections=list(sections.values()),
+        slots=[
+            SimilarSlotResponse(
+                slot_no=s.slot_no,
+                section_code=s.section_code,
+                item_type=s.item_type,
+                points=s.points,
+                has_figure=s.has_figure,
+                figure_asset_ids=list(s.figure_asset_ids),
+                slot_flag=s.slot_flag,  # type: ignore[arg-type]
+                original_label=s.original_label,
+                original=_similar_question(s.original),
+                candidates=[
+                    SimilarCandidateResponse(
+                        variant_no=c.variant_no,
+                        question=_similar_question(c.question),
+                        verification_flag=c.verification_flag,  # type: ignore[arg-type]
+                        dispute_reasons=list(c.dispute_reasons),
+                        checker_answer=c.checker_answer,
+                        numeric_check=c.numeric_check,
+                    )
+                    for c in s.candidates
+                ],
+            )
+            for s in draft.slots
+        ],
+        warnings=list(draft.warnings),
+    )
+
+
+@router.post("/teacher/assessments/similar/draft", response_model=SimilarPaperDraftResponse)
+async def post_similar_draft(
+    request: Request,
+    file: Annotated[UploadFile, File(description="the original paper, .pdf or .docx")],
+    subject_code: Annotated[str, Form(min_length=1, max_length=50)],
+    grade_band: Annotated[str, Form(min_length=1, max_length=30)] = "GRADE_12",
+    variation_count: Annotated[int, Form(ge=1, le=3)] = 1,
+    credentials: OptionalBearer = None,
+    solver: AiSolver = Depends(get_paper_solver),  # noqa: B008
+) -> Any:
+    """Read the original paper slot by slot and propose a similar question for each one, checked independently
+    (SymPy for SHORT_NUMERIC, a second solve that never sees the key, A08 hashes against the original). Nothing is
+    stored except the figures of the slots kept as they are. 422 `reason`: INVALID_FILE, NO_QUESTIONS_FOUND."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    raw = await file.read(MAX_PDF_BYTES + 1)
+    if len(raw) > MAX_PDF_BYTES:
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR, f"the file is larger than {MAX_PDF_BYTES} bytes", request,
+            correlation_id, extensions={"reason": "FILE_TOO_LARGE"},
+        )  # fmt: skip
+    try:
+        # no transaction here: the function opens short ones for the reads, never around the AI
+        draft = await build_similar_draft(
+            tenant_id=actor.tenant_id,
+            raw_file=raw,
+            filename=file.filename or "de-goc.pdf",
+            subject_code=subject_code,
+            grade_band=grade_band,
+            variation_count=variation_count,
+            solver=solver,
+            numeric_checker=default_numeric_checker(),
+        )
+    except TeacherPaperError as exc:
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422,
+            extensions={"reason": exc.code},
+        )  # fmt: skip
+    return _similar_draft_response(draft)
+
+
+@router.post(
+    "/teacher/assessments/similar/commit", response_model=TeacherPaperResponse, status_code=status.HTTP_201_CREATED
+)
+async def post_similar_commit(body: SimilarCommitRequest, request: Request, credentials: OptionalBearer = None) -> Any:
+    """Store the approved questions (the teacher's review decision), publish a paper with the original's order and
+    points, and assign it to `class_id` when given. 422 `reason`: INVALID_QUESTION, INVALID_DURATION, ..."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    tenant_wide = bool({r.upper() for r in actor.roles} & TENANT_WIDE_ROLES)
+    approved = [
+        ApprovedQuestion(
+            slot_no=q.slot_no,
+            item_type=q.item_type,
+            stem_text=q.stem_text,
+            options=tuple((o.key, o.text) for o in q.options),
+            answer_schema=q.answer_schema,
+            points=q.points,
+            difficulty_level=q.difficulty_level,
+            taxonomy_node_id=q.taxonomy_node_id,
+            solution_steps=q.solution_steps,
+            figure_asset_ids=tuple(q.figure_asset_ids),
+        )
+        for q in body.questions
+    ]
+    try:
+        result = await commit_similar_paper(
+            tenant_id=actor.tenant_id,
+            teacher_id=actor.user_id,
+            teacher_membership_id=actor.membership_id,
+            tenant_wide=tenant_wide,
+            title=body.title,
+            subject_code=body.subject_code,
+            grade_band=body.grade_band,
+            duration_minutes=body.duration_minutes,
+            questions=approved,
+            class_id=body.class_id,
+            starts_at=body.starts_at,
+            due_at=body.due_at,
             correlation_id=correlation_id,
         )
     except TeacherPaperError as exc:

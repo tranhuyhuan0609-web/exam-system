@@ -22,7 +22,7 @@ from app.infrastructure.pdf_engine import (
     slice_pdf,
     stamp_pages,
 )
-from app.infrastructure.storage import Storage, get_bronze_storage
+from app.infrastructure.storage import Storage, StorageError, get_bronze_storage
 from app.modules.assets.internal.access import (
     MAX_SIGNED_URL_TTL_SECONDS,
     PREVIEW_MAX_PAGES,
@@ -219,10 +219,7 @@ def _slice_pdf_preview_bytes(pdf_bytes: bytes, max_pages: int = PREVIEW_MAX_PAGE
     sliced = slice_pdf(pdf_bytes, 0, take - 1)
 
     def _banner(index: int, width: float, height: float) -> list[TextStamp]:
-        banner = (
-            f"PREVIEW ({index + 1}/{take} of {total_pages} pages) · "
-            "Upgrade to PRO to unlock full document"
-        )
+        banner = f"PREVIEW ({index + 1}/{take} of {total_pages} pages) · Upgrade to PRO to unlock full document"
         footer_rect = Rect(16, max(4, height - 22), max(40, width - 16), height - 4)
         return [
             TextStamp(
@@ -472,9 +469,7 @@ async def _create_or_update_preview_asset(
         preview_sha256 = fallback_sha256
         preview_size = parent_row.size_bytes
 
-    existing = (
-        await session.execute(select(Asset).where(Asset.object_key == preview_key))
-    ).scalar_one_or_none()
+    existing = (await session.execute(select(Asset).where(Asset.object_key == preview_key))).scalar_one_or_none()
     if existing is not None:
         return existing
 
@@ -730,6 +725,33 @@ async def get_asset_by_id(session: AsyncSession, *, asset_id: uuid.UUID) -> Asse
     if row is None:
         raise AssetNotFoundError(f"asset {asset_id} not found")
     return _to_view(row)
+
+
+@dataclass(frozen=True, slots=True)
+class AssetLocation:
+    """Where the bytes of an asset the tenant may see are stored: read them with `fetch_asset_bytes`."""
+
+    asset_id: uuid.UUID
+    object_key: str
+    mime_type: str
+
+
+async def locate_asset(session: AsyncSession, *, asset_id: uuid.UUID) -> AssetLocation:
+    """The storage location of an asset visible under the transaction's RLS, for server-side use only (a figure
+    printed into a PDF, the source of a preview): never a way around the signed-URL rules for a client. The bytes are
+    fetched afterwards, with `fetch_asset_bytes`, once the transaction is closed (storage is network I/O)."""
+    row = (await session.execute(select(Asset).where(Asset.id == asset_id))).scalar_one_or_none()
+    if row is None:
+        raise AssetNotFoundError(f"asset {asset_id} not found")
+    return AssetLocation(asset_id=row.id, object_key=row.object_key, mime_type=row.mime_type)
+
+
+async def fetch_asset_bytes(location: AssetLocation, *, storage: Storage | None = None) -> bytes:
+    active = storage or get_bronze_storage()
+    try:
+        return await active.get(location.object_key)
+    except StorageError as exc:
+        raise AssetNotFoundError(f"asset {location.asset_id} has no stored bytes") from exc
 
 
 async def register_bronze_asset_from_bytes(

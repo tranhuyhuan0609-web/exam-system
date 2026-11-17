@@ -50,7 +50,7 @@ class Grade(Base):
     __tablename__ = "grades"
     __table_args__ = (
         CheckConstraint(
-            "grade_reason IN ('INITIAL', 'APPEAL_REGRADE', 'ERRATA_REGRADE', 'MANUAL_OVERRIDE')",
+            "grade_reason IN ('INITIAL', 'APPEAL_REGRADE', 'ERRATA_REGRADE', 'MANUAL_OVERRIDE', 'RUBRIC_AI')",
             name="ck_grades_grade_reason",
         ),
         UniqueConstraint("attempt_id", "revision_no", name="uq_grades_attempt_id_revision_no"),

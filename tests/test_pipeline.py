@@ -393,40 +393,8 @@ def test_ai_normalises_and_writes_missing_solutions(db, physics):
     assert db(lambda s: s.get(Question, item.question_id)).explanation == item.explanation
 
 
-def test_unlabelled_pages_wait_for_an_admin(admin_client, db, physics):
-    store = MemoryRawStore()
-    html = LGH_PAGE.replace("bài 1 kết nối", "bài 7 kết nối")  # our tree has no "Bài 7"
-    url = LGH_URL.replace("bai-1", "bai-7")
-    db(lambda s: ingest_document(s, _deps(store), _doc("loigiaihay", url, html)))
-    assert set(db(lambda s: s.scalars(select(CrawledQuestion.status)))) == {CrawlItemStatus.NEEDS_REVIEW}
-    page = admin_client.get("/admin/crawler/items?status=NEEDS_REVIEW").text
-    assert "Chưa gắn được chương/bài." in page and "Chu kì của con lắc" in page
-    target = physics["Bài 2: Mô tả"]
-    admin_client.post(
-        "/admin/crawler/map", data={"site_id": "loigiaihay", "source_url": url, "category_id": str(target)}
-    )
-    assert set(db(lambda s: s.scalars(select(CrawledQuestion.status)))) == {CrawlItemStatus.PUBLISHED}
-    assert set(db(lambda s: s.scalars(select(Question.category_id)))) == {target}
-    assert db(lambda s: s.get(CrawlCategoryMap, ("loigiaihay", url))).by_admin
-    assert "Đã vào ngân hàng: 2" in admin_client.get("/admin/crawler").text
 
 
-def test_admin_queues_a_run_and_rejects_items(admin_client, db, physics):
-    admin_client.post("/admin/crawler/loigiaihay/run", data={"max_pages": "5"})
-    admin_client.post("/admin/crawler/loigiaihay/run", data={"max_pages": "5"})  # already queued: refused
-    from app.models import CrawlRun
-
-    runs = db(lambda s: s.scalars(select(CrawlRun)))
-    assert len(runs) == 1 and runs[0].max_pages == 5 and runs[0].trigger == "manual"
-    store = MemoryRawStore()
-    db(
-        lambda s: ingest_document(
-            s, _deps(store), _doc("loigiaihay", LGH_URL.replace("bai-1", "bai-9"), LGH_PAGE.replace("bài 1", "bài 9"))
-        )
-    )
-    ids = [str(i) for i in db(lambda s: s.scalars(select(CrawledQuestion.id)))]
-    admin_client.post("/admin/crawler/items/action", data={"action": "reject", "ids": ids})
-    assert set(db(lambda s: s.scalars(select(CrawledQuestion.status)))) == {CrawlItemStatus.REJECTED}
 
 
 # ---------------------------------------------------------------- helpers

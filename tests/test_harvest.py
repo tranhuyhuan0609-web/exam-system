@@ -4,10 +4,8 @@ import asyncio
 import json
 from datetime import UTC, datetime
 
-from fastapi.testclient import TestClient
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
-from app.main import app
 from app.models import LibraryDocument, LibraryKind
 from app.pipeline.adapters.memory import MemoryRawStore
 from app.pipeline.harvest import files, sources, trivia
@@ -70,31 +68,6 @@ def test_openalex_pages_follow_the_cursor_and_file_papers_by_field(monkeypatch):
     assert asyncio.run(openalex(last_page, item, "p:50"))[1] == "*"
 
 
-def test_a_work_found_by_two_sources_is_kept_once_and_listed_with_its_link(db, make_user):
-    first = [_record("doi:10.1/abc", file_url="https://j.example/1.pdf", license="cc-by", year=2024)]
-    assert db(lambda s: save_records(s, first)) == 1
-    again = [_record("doi:10.1/abc", source="crossref"), _record("openlibrary:OL1W", source="openlibrary")]
-    assert db(lambda s: save_records(s, again)) == 1  # the DOI is known
-    doc = db(lambda s: s.scalar(select(LibraryDocument).where(LibraryDocument.source_file_id == "doi:10.1/abc")))
-    assert doc.source == "openalex" and doc.storage_key == "" and doc.license_note == "cc-by · OpenAlex"
-
-    make_user("hs@example.com")
-    student = TestClient(app)
-    student.post("/login", data={"email": "hs@example.com", "password": "password123"})
-    assert "Giáo dục học" not in student.get("/library").text  # no file held yet: not shown, no link out
-    db(
-        lambda s: s.execute(
-            update(LibraryDocument)
-            .where(LibraryDocument.id == doc.id)
-            .values(storage_key="open/x.pdf", mime="application/pdf")
-        )
-    )
-    # The front page lists top-level folders (the by-kind sections were replaced by exam-category sections).
-    assert "Giáo dục học" in student.get("/library").text
-    folder = student.get("/library", params={"folder": "Giáo dục học"}).text
-    assert "Giáo dục STEM" in folder and "2024" in folder and "/view" in folder and "journal.example" not in folder
-    assert "Giáo dục STEM" in student.get("/library", params={"q": "stem"}).text
-    assert "Giáo dục STEM" not in student.get("/library", params={"q": "100%"}).text  # % is not a wildcard
 
 
 def test_open_pdfs_are_stored_and_links_without_a_pdf_are_dropped(db, monkeypatch):

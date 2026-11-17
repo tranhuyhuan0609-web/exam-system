@@ -6,16 +6,30 @@ before it is stored; answers are written to `question_version_answers` and never
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.modules.parsers.public import (
+    BULK_IMPORT_MAX_QUESTIONS,
+    BULK_IMPORT_TEMPLATE_MEDIA_TYPES,
+    BulkImportFileError,
+    bulk_import_template,
+    parse_bulk_import_file,
+)
+from app.modules.questions.internal.bulk_import import (
+    BulkImportItem,
+    BulkImportPreviewItem,
+    confirm_bulk_import,
+    preview_bulk_import,
+)
 from app.modules.questions.internal.service import (
     OptionInput,
     PublishGateBlockedError,
@@ -382,6 +396,226 @@ async def get_questions(
         next_cursor=page.next_cursor,
         has_more=page.has_more,
         limit=page.limit,
+    )
+
+
+# --- bulk import from a template (Excel / Word / text, no AI) ----------------------------------------------------
+
+# A content author or an administrator fills the bank from a file; a reviewer reviews, a teacher never writes the bank.
+BULK_IMPORT_ROLES = EDITOR_ROLES - {"REVIEWER"}
+BULK_IMPORT_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
+class BulkImportOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=10)
+    text: str = Field(max_length=5000)
+
+
+class BulkImportQuestionIn(BaseModel):
+    """One question as the preview gave it (the author may have corrected it); it is checked again on confirm."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(default="", max_length=40)
+    item_type: Literal["SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY"]
+    stem_text: str = Field(min_length=1, max_length=20_000)
+    options: list[BulkImportOption] = Field(default_factory=list, max_length=6)
+    answer_schema: dict[str, Any]
+    difficulty_level: DifficultyName = "TH"
+    explanation: str = Field(default="", max_length=20_000)
+
+
+class BulkImportPreviewQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int
+    label: str
+    item_type: str
+    stem_text: str
+    options: list[BulkImportOption]
+    answer_schema: dict[str, Any] | None
+    difficulty_level: str
+    explanation: str
+    content_hash: str
+    errors: list[str]
+    warnings: list[str]
+    duplicate_question_id: uuid.UUID | None
+    duplicate_of_index: int | None
+    importable: bool
+
+
+class BulkImportPreviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    total_count: int
+    importable_count: int
+    error_count: int
+    duplicate_count: int
+    questions: list[BulkImportPreviewQuestion]
+
+
+class BulkImportConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    questions: list[BulkImportQuestionIn] = Field(min_length=1, max_length=BULK_IMPORT_MAX_QUESTIONS)
+    rights_status: Literal["OWNED", "LICENSED", "ALLOWED_DERIVATIVE", "PENDING_REVIEW"] = "PENDING_REVIEW"
+    taxonomy_node_id: uuid.UUID | None = None
+    exam_framework_tags: list[str] = Field(default_factory=lambda: ["SGK_KNTT"], max_length=10)
+    submit_for_review: bool = False
+
+
+class BulkImportRejected(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    reason: str
+
+
+class BulkImportConfirmResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    created_count: int
+    duplicate_count: int
+    rejected_count: int
+    question_ids: list[uuid.UUID]
+    duplicate_question_ids: list[uuid.UUID]
+    rejected: list[BulkImportRejected]
+    review_task_ids: list[uuid.UUID]
+
+
+def _bulk_actor(
+    request: Request, credentials: HTTPAuthorizationCredentials | None
+) -> tuple[ActorContext | None, str, JSONResponse | None]:
+    actor, correlation_id, err = _authenticate(request, credentials)
+    if err is None and actor is not None and not ({r.upper() for r in actor.roles} & BULK_IMPORT_ROLES):
+        err = _problem(
+            PlatformErrorCode.FORBIDDEN, "a content author or administrator role is required", request, correlation_id
+        )
+    return (None, correlation_id, err) if err is not None else (actor, correlation_id, None)
+
+
+def _preview_question(p: BulkImportPreviewItem) -> BulkImportPreviewQuestion:
+    return BulkImportPreviewQuestion(
+        index=p.index,
+        label=p.item.label,
+        item_type=p.item.item_type,
+        stem_text=p.item.stem_text,
+        options=[BulkImportOption(key=k, text=t) for k, t in p.item.options],
+        answer_schema=None if p.item.answer_schema is None else dict(p.item.answer_schema),
+        difficulty_level=p.item.difficulty_level,
+        explanation=p.item.explanation,
+        content_hash=p.content_hash,
+        errors=list(p.errors),
+        warnings=list(p.warnings),
+        duplicate_question_id=p.duplicate_question_id,
+        duplicate_of_index=p.duplicate_of_index,
+        importable=p.importable,
+    )
+
+
+@router.get("/questions/bulk-import/template.{kind}")
+async def get_bulk_import_template(
+    kind: Literal["xlsx", "docx", "txt"], request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """The sample file to fill (every sample question imports as-is)."""
+    _, _, err = _bulk_actor(request, credentials)
+    if err is not None:
+        return err
+    content = await asyncio.to_thread(bulk_import_template, kind)
+    return Response(
+        content=content,
+        media_type=BULK_IMPORT_TEMPLATE_MEDIA_TYPES[kind],
+        headers={"Content-Disposition": f'attachment; filename="mau-nhap-cau-hoi.{kind}"'},
+    )
+
+
+@router.post("/questions/bulk-import/preview", response_model=BulkImportPreviewResponse)
+async def post_bulk_import_preview(
+    request: Request,
+    file: Annotated[UploadFile, File(description=".xlsx, .docx or .txt, at most 500 questions")],
+    default_difficulty: Annotated[DifficultyName, Form()] = "TH",
+    credentials: OptionalBearer = None,
+) -> Any:
+    """Read the file and check every question (its own rules, the bank's rules, duplicates). Nothing is stored."""
+    actor, correlation_id, err = _bulk_actor(request, credentials)
+    if err is not None:
+        return err
+    assert actor is not None
+    data = await file.read(BULK_IMPORT_MAX_UPLOAD_BYTES + 1)
+    filename = file.filename or "upload"
+    try:
+        if len(data) > BULK_IMPORT_MAX_UPLOAD_BYTES:
+            raise BulkImportFileError("File quá lớn (tối đa 5 MB).")
+        parsed = await asyncio.to_thread(parse_bulk_import_file, filename, data)
+    except BulkImportFileError as exc:
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR,
+            str(exc),
+            request,
+            correlation_id,
+            status_override=422,
+            extensions={"reason": "INVALID_IMPORT_FILE"},
+        )
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        items = await preview_bulk_import(
+            session, tenant_id=actor.tenant_id, parsed=parsed, default_difficulty=default_difficulty
+        )
+    return BulkImportPreviewResponse(
+        filename=filename,
+        total_count=len(items),
+        importable_count=sum(1 for i in items if i.importable),
+        error_count=sum(1 for i in items if i.errors),
+        duplicate_count=sum(1 for i in items if not i.errors and not i.importable),
+        questions=[_preview_question(i) for i in items],
+    )
+
+
+@router.post("/questions/bulk-import/confirm", response_model=BulkImportConfirmResponse)
+async def post_bulk_import_confirm(
+    body: BulkImportConfirmRequest, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """Store the kept questions as DRAFTs (deduplicated); with `submit_for_review` each one is queued for review."""
+    actor, correlation_id, err = _bulk_actor(request, credentials)
+    if err is not None:
+        return err
+    assert actor is not None
+    items = [
+        BulkImportItem(
+            label=q.label,
+            item_type=q.item_type,
+            stem_text=q.stem_text,
+            options=tuple((o.key, o.text) for o in q.options),
+            answer_schema=q.answer_schema,
+            difficulty_level=q.difficulty_level,
+            explanation=q.explanation,
+        )
+        for q in body.questions
+    ]
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            result = await confirm_bulk_import(
+                session,
+                tenant_id=actor.tenant_id,
+                created_by=actor.user_id,
+                items=items,
+                rights_status=body.rights_status,
+                taxonomy_node_id=body.taxonomy_node_id,
+                exam_framework_tags=body.exam_framework_tags,
+                submit_for_review=body.submit_for_review,
+            )
+    except (QuestionNotFoundError, QuestionValidationFailedError) as exc:
+        return _service_error(exc, request, correlation_id)
+    return BulkImportConfirmResponse(
+        created_count=len(result.created_question_ids),
+        duplicate_count=len(result.duplicate_question_ids),
+        rejected_count=len(result.rejected),
+        question_ids=list(result.created_question_ids),
+        duplicate_question_ids=list(result.duplicate_question_ids),
+        rejected=[BulkImportRejected(label=label, reason=reason) for label, reason in result.rejected],
+        review_task_ids=list(result.review_task_ids),
     )
 
 

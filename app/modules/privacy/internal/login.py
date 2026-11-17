@@ -19,8 +19,8 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.modules.privacy.internal.blind_index import compute_email_blind_index
 from app.modules.privacy.internal.crypto_shredding import blind_index_pepper
+from app.platform.passwords import DUMMY_HASH, verify_password
 from app.platform.tenancy import DbRole, set_role
-from app.security import DUMMY_HASH, verify_password
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,25 @@ from app.modules.generation.internal.gap_filler import (
     record_sympy_verification_and_queue_review,
     register_generated_candidate,
 )
+from app.modules.generation.internal.similar import (
+    DISPUTED as SIMILAR_DISPUTED,
+)
+from app.modules.generation.internal.similar import (
+    MAX_VARIATIONS as SIMILAR_MAX_VARIATIONS,
+)
+from app.modules.generation.internal.similar import (
+    UNVERIFIED as SIMILAR_UNVERIFIED,
+)
+from app.modules.generation.internal.similar import (
+    VERIFIED as SIMILAR_VERIFIED,
+)
+from app.modules.generation.internal.similar import (
+    SimilarVariant,
+    SourceSlot,
+    check_variants,
+    same_answer,
+    write_similar,
+)
 
 if TYPE_CHECKING:
     from app.modules.generation.internal.service import (
@@ -62,6 +81,15 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "SIMILAR_DISPUTED",
+    "SIMILAR_MAX_VARIATIONS",
+    "SIMILAR_UNVERIFIED",
+    "SIMILAR_VERIFIED",
+    "SimilarVariant",
+    "SourceSlot",
+    "check_variants",
+    "same_answer",
+    "write_similar",
     "ALLOWED_ANCHOR_RIGHTS",
     "ALLOWED_DIFFICULTIES",
     "AnchorInput",

@@ -40,6 +40,13 @@ from app.modules.crawler.internal.ssrf import (
 )
 
 if TYPE_CHECKING:
+    from app.modules.crawler.internal.crawl_queue import (
+        CrawlPassStats,
+        DiscoverResult,
+        discover_and_enqueue,
+        process_crawl_queue_once,
+        start_site_crawl,
+    )
     from app.modules.crawler.internal.service import (
         CrawlerNotFoundError,
         CrawlerPolicyBlockedError,
@@ -73,8 +80,17 @@ _SERVICE_EXPORTS = frozenset(
 )
 
 
+_QUEUE_EXPORTS = frozenset(
+    {"CrawlPassStats", "DiscoverResult", "discover_and_enqueue", "process_crawl_queue_once", "start_site_crawl"}
+)
+
+
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid importing ORM models."""
+    if name in _QUEUE_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.crawler.internal.crawl_queue"), name)
+        globals()[name] = value
+        return value
     if name in _SERVICE_EXPORTS:
         service_mod = importlib.import_module("app.modules.crawler.internal.service")
         value = getattr(service_mod, name)
@@ -84,6 +100,11 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "CrawlPassStats",
+    "DiscoverResult",
+    "discover_and_enqueue",
+    "process_crawl_queue_once",
+    "start_site_crawl",
     "ALLOWED_RIGHTS_STATUSES",
     "DEFAULT_ALLOWED_PATH_PREFIXES",
     "DEFAULT_ALLOWED_PORTS",

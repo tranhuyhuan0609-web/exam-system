@@ -40,6 +40,7 @@ class RawQuestion:
     source_label: str | None = None  # "Câu 3", a URL fragment: only for reports
     image_png: bytes | None = None  # the question as printed (page region): the solver reads it as well as the text
     figure_pngs: tuple[bytes, ...] = ()  # its figures, cut from the file: stored with the question and shown with it
+    source_solution: str | None = None  # the worked solution the source printed (a site's "Lời giải"), if any
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +172,7 @@ async def store_prepared(
         else []
     )
     rationale: dict[str, Any] = {
-        "solution_steps": result.solution_steps,
+        "solution_steps": result.solution_steps or prepared.raw.source_solution,
         "answer_source": result.answer_source,
         "topic_source": result.topic_source,
         "ai_solved": result.answer_source == "AI",

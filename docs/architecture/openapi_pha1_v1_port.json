@@ -1,0 +1,2703 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "V1 -> V11.3 port: Pha 1 + Pha 2 + Pha 3 crawler endpoints",
+    "version": "2026-11-17c"
+  },
+  "paths": {
+    "/api/v1/auth/register": {
+      "post": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Register",
+        "description": "A learner creates their own account (role LEARNER) in the school of an invite code and gets its JWT.\n\nThe e-mail is kept by F04 (`privacy.public`): blind index + crypto-shredded PII. An e-mail that already has an\naccount answers 409 (sign in instead). Join the class with `POST /api/v1/classes/join-by-code` afterwards.",
+        "operationId": "register_api_v1_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/classes/invite/{invite_code}": {
+      "get": {
+        "tags": [
+          "classes"
+        ],
+        "summary": "Get Class Invite Endpoint",
+        "description": "The class an invite code names (no sign-in needed): its name, academic year and school only.",
+        "operationId": "get_class_invite_endpoint_api_v1_classes_invite__invite_code__get",
+        "parameters": [
+          {
+            "name": "invite_code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Invite Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassInviteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/classes/join-by-code": {
+      "post": {
+        "tags": [
+          "classes"
+        ],
+        "summary": "Join Class By Code Endpoint",
+        "description": "The signed-in learner joins the class of the code (their JWT's tenant and membership, never the body's).",
+        "operationId": "join_class_by_code_endpoint_api_v1_classes_join_by_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinByCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinByCodeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/assessments/{assessment_id}/pdf": {
+      "get": {
+        "tags": [
+          "assembly"
+        ],
+        "summary": "Get Assessment Pdf",
+        "description": "The published paper as a clean A4 PDF to print for the class; `include_solutions=true` adds the key table and\nthe worked solutions. A teacher prints the papers they published or assigned, an administrator any paper of the\ntenant; a learner never (403), and another paper answers 404.",
+        "operationId": "get_assessment_pdf_api_v1_assessments__assessment_id__pdf_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assessment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assessment Id"
+            }
+          },
+          {
+            "name": "include_solutions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Solutions"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the paper as an A4 PDF",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Assessment Pdf Api V1 Assessments  Assessment Id  Pdf Get"
+                }
+              },
+              "application/pdf": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/content/{content_item_id}/preview.pdf": {
+      "get": {
+        "tags": [
+          "content"
+        ],
+        "summary": "Get Content Preview Pdf",
+        "description": "The first 2 pages of a published document, with a preview banner, for any member who can see the item\n(its own tenant's or a published system item). The full PDF is never served here.",
+        "operationId": "get_content_preview_pdf_api_v1_content__content_item_id__preview_pdf_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "content_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Content Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "at most the first 2 pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Content Preview Pdf Api V1 Content  Content Item Id  Preview Pdf Get"
+                }
+              },
+              "application/pdf": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/teacher/assessments/similar/draft": {
+      "post": {
+        "tags": [
+          "assembly"
+        ],
+        "summary": "Post Similar Draft",
+        "description": "Read the original paper slot by slot and propose a similar question for each one, checked independently\n(SymPy for SHORT_NUMERIC, a second solve that never sees the key, A08 hashes against the original). Nothing is\nstored except the figures of the slots kept as they are. 422 `reason`: INVALID_FILE, NO_QUESTIONS_FOUND.",
+        "operationId": "post_similar_draft_api_v1_teacher_assessments_similar_draft_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_post_similar_draft_api_v1_teacher_assessments_similar_draft_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarPaperDraftResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/teacher/assessments/similar/commit": {
+      "post": {
+        "tags": [
+          "assembly"
+        ],
+        "summary": "Post Similar Commit",
+        "description": "Store the approved questions (the teacher's review decision), publish a paper with the original's order and\npoints, and assign it to `class_id` when given. 422 `reason`: INVALID_QUESTION, INVALID_DURATION, ...",
+        "operationId": "post_similar_commit_api_v1_teacher_assessments_similar_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimilarCommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeacherPaperResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/questions/bulk-import/template.{kind}": {
+      "get": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Get Bulk Import Template",
+        "description": "The sample file to fill (every sample question imports as-is).",
+        "operationId": "get_bulk_import_template_api_v1_questions_bulk_import_template__kind__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "xlsx",
+                "docx",
+                "txt"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Bulk Import Template Api V1 Questions Bulk Import Template  Kind  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/questions/bulk-import/preview": {
+      "post": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Post Bulk Import Preview",
+        "description": "Read the file and check every question (its own rules, the bank's rules, duplicates). Nothing is stored.",
+        "operationId": "post_bulk_import_preview_api_v1_questions_bulk_import_preview_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_post_bulk_import_preview_api_v1_questions_bulk_import_preview_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkImportPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/questions/bulk-import/confirm": {
+      "post": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Post Bulk Import Confirm",
+        "description": "Store the kept questions as DRAFTs (deduplicated); with `submit_for_review` each one is queued for review.",
+        "operationId": "post_bulk_import_confirm_api_v1_questions_bulk_import_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkImportConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkImportConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/attempts/{attempt_id}/grade": {
+      "get": {
+        "tags": [
+          "grading"
+        ],
+        "summary": "Get Attempt Grade",
+        "description": "The current grade of an attempt: for the learner who sat it once the grade may be shown (released, or the\nassignment's reveal policy allows it, or a self-practice sitting), for the class's teacher and the tenant's\nadministrators. 404: no such attempt for the caller, or not graded yet; 409 `GRADE_NOT_RELEASED`: graded, not\nshown to the learner yet.",
+        "operationId": "get_attempt_grade_api_v1_attempts__attempt_id__grade_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptGradeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/crawler/sources": {
+      "get": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "List Sources Endpoint",
+        "description": "The crawler sources of the caller's tenant (never another tenant's), newest first; `policy_status` filters\n(e.g. ACTIVE, PAUSED_MANUAL).",
+        "operationId": "list_sources_endpoint_api_v1_crawler_sources_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "policy_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 30
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Policy Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlerSourceListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/crawler/sources/site-adapters": {
+      "get": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "List Site Adapters Endpoint",
+        "description": "The site adapters a source can name in `adapter_key` (configs/sites/<site_id>.yaml).",
+        "operationId": "list_site_adapters_endpoint_api_v1_crawler_sources_site_adapters_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SiteAdapterResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Site Adapters Endpoint Api V1 Crawler Sources Site Adapters Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/crawler/sources/{source_id}/site-crawl": {
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Start Site Crawl Endpoint",
+        "description": "Queue the seeds of the source's site adapter (or `seed_urls`); the worker then walks the table of contents\nand imports each question page as DRAFTs. The caller becomes the author of what the crawl stores.",
+        "operationId": "start_site_crawl_endpoint_api_v1_crawler_sources__source_id__site_crawl_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteCrawlRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteCrawlResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/crawler/sources/{source_id}/discover": {
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Discover Endpoint",
+        "description": "Fetch one listing page of a site source (every crawl guard) and queue the pages it links to.",
+        "operationId": "discover_endpoint_api_v1_crawler_sources__source_id__discover_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AttemptGradeResponse": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Attempt Id"
+          },
+          "grade_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Grade Id"
+          },
+          "revision_no": {
+            "type": "integer",
+            "title": "Revision No"
+          },
+          "grade_reason": {
+            "type": "string",
+            "title": "Grade Reason"
+          },
+          "total_score": {
+            "type": "number",
+            "title": "Total Score"
+          },
+          "max_score": {
+            "type": "number",
+            "title": "Max Score"
+          },
+          "section_breakdown": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ResultSectionResponse"
+            },
+            "type": "object",
+            "title": "Section Breakdown"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResultItemResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "graded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Graded At"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          },
+          "visible_because": {
+            "type": "string",
+            "enum": [
+              "RELEASED",
+              "REVEAL_POLICY",
+              "SELF_PRACTICE",
+              "STAFF"
+            ],
+            "title": "Visible Because"
+          },
+          "pending_essay_count": {
+            "type": "integer",
+            "title": "Pending Essay Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "grade_id",
+          "revision_no",
+          "grade_reason",
+          "total_score",
+          "max_score",
+          "section_breakdown",
+          "items",
+          "graded_at",
+          "released_at",
+          "visible_because",
+          "pending_essay_count"
+        ],
+        "title": "AttemptGradeResponse",
+        "description": "The current grade of an attempt as a result page reads it (scores as numbers)."
+      },
+      "Body_post_bulk_import_preview_api_v1_questions_bulk_import_preview_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": ".xlsx, .docx or .txt, at most 500 questions"
+          },
+          "default_difficulty": {
+            "type": "string",
+            "enum": [
+              "NB",
+              "TH",
+              "VD",
+              "VDC"
+            ],
+            "title": "Default Difficulty",
+            "default": "TH"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_post_bulk_import_preview_api_v1_questions_bulk_import_preview_post"
+      },
+      "Body_post_similar_draft_api_v1_teacher_assessments_similar_draft_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "the original paper, .pdf or .docx"
+          },
+          "subject_code": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Subject Code"
+          },
+          "grade_band": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 1,
+            "title": "Grade Band",
+            "default": "GRADE_12"
+          },
+          "variation_count": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Variation Count",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "subject_code"
+        ],
+        "title": "Body_post_similar_draft_api_v1_teacher_assessments_similar_draft_post"
+      },
+      "BulkImportConfirmRequest": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportQuestionIn"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Questions"
+          },
+          "rights_status": {
+            "type": "string",
+            "enum": [
+              "OWNED",
+              "LICENSED",
+              "ALLOWED_DERIVATIVE",
+              "PENDING_REVIEW"
+            ],
+            "title": "Rights Status",
+            "default": "PENDING_REVIEW"
+          },
+          "taxonomy_node_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxonomy Node Id"
+          },
+          "exam_framework_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Exam Framework Tags"
+          },
+          "submit_for_review": {
+            "type": "boolean",
+            "title": "Submit For Review",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "questions"
+        ],
+        "title": "BulkImportConfirmRequest"
+      },
+      "BulkImportConfirmResponse": {
+        "properties": {
+          "created_count": {
+            "type": "integer",
+            "title": "Created Count"
+          },
+          "duplicate_count": {
+            "type": "integer",
+            "title": "Duplicate Count"
+          },
+          "rejected_count": {
+            "type": "integer",
+            "title": "Rejected Count"
+          },
+          "question_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Question Ids"
+          },
+          "duplicate_question_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Duplicate Question Ids"
+          },
+          "rejected": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportRejected"
+            },
+            "type": "array",
+            "title": "Rejected"
+          },
+          "review_task_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Review Task Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "created_count",
+          "duplicate_count",
+          "rejected_count",
+          "question_ids",
+          "duplicate_question_ids",
+          "rejected",
+          "review_task_ids"
+        ],
+        "title": "BulkImportConfirmResponse"
+      },
+      "BulkImportOption": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "text"
+        ],
+        "title": "BulkImportOption"
+      },
+      "BulkImportPreviewQuestion": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "item_type": {
+            "type": "string",
+            "title": "Item Type"
+          },
+          "stem_text": {
+            "type": "string",
+            "title": "Stem Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportOption"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "answer_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Schema"
+          },
+          "difficulty_level": {
+            "type": "string",
+            "title": "Difficulty Level"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation"
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "duplicate_question_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Question Id"
+          },
+          "duplicate_of_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Of Index"
+          },
+          "importable": {
+            "type": "boolean",
+            "title": "Importable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "label",
+          "item_type",
+          "stem_text",
+          "options",
+          "answer_schema",
+          "difficulty_level",
+          "explanation",
+          "content_hash",
+          "errors",
+          "warnings",
+          "duplicate_question_id",
+          "duplicate_of_index",
+          "importable"
+        ],
+        "title": "BulkImportPreviewQuestion"
+      },
+      "BulkImportPreviewResponse": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count"
+          },
+          "importable_count": {
+            "type": "integer",
+            "title": "Importable Count"
+          },
+          "error_count": {
+            "type": "integer",
+            "title": "Error Count"
+          },
+          "duplicate_count": {
+            "type": "integer",
+            "title": "Duplicate Count"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportPreviewQuestion"
+            },
+            "type": "array",
+            "title": "Questions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "filename",
+          "total_count",
+          "importable_count",
+          "error_count",
+          "duplicate_count",
+          "questions"
+        ],
+        "title": "BulkImportPreviewResponse"
+      },
+      "BulkImportQuestionIn": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Label",
+            "default": ""
+          },
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "SINGLE_CHOICE",
+              "CLUSTER_TRUE_FALSE",
+              "SHORT_NUMERIC",
+              "ESSAY"
+            ],
+            "title": "Item Type"
+          },
+          "stem_text": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Stem Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportOption"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Options"
+          },
+          "answer_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Answer Schema"
+          },
+          "difficulty_level": {
+            "type": "string",
+            "enum": [
+              "NB",
+              "TH",
+              "VD",
+              "VDC"
+            ],
+            "title": "Difficulty Level",
+            "default": "TH"
+          },
+          "explanation": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Explanation",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "stem_text",
+          "answer_schema"
+        ],
+        "title": "BulkImportQuestionIn",
+        "description": "One question as the preview gave it (the author may have corrected it); it is checked again on confirm."
+      },
+      "BulkImportRejected": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "reason"
+        ],
+        "title": "BulkImportRejected"
+      },
+      "ClassInviteResponse": {
+        "properties": {
+          "invite_code": {
+            "type": "string",
+            "title": "Invite Code"
+          },
+          "class_name": {
+            "type": "string",
+            "title": "Class Name"
+          },
+          "academic_year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Academic Year"
+          },
+          "school_name": {
+            "type": "string",
+            "title": "School Name"
+          },
+          "tenant_slug": {
+            "type": "string",
+            "title": "Tenant Slug"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "invite_code",
+          "class_name",
+          "academic_year",
+          "school_name",
+          "tenant_slug"
+        ],
+        "title": "ClassInviteResponse",
+        "description": "What a confirmation page shows before the learner signs in: never the roster or the teacher."
+      },
+      "ClassMemberResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "class_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Class Id"
+          },
+          "membership_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Membership Id"
+          },
+          "role_in_class": {
+            "type": "string",
+            "title": "Role In Class"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Joined At"
+          },
+          "left_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "class_id",
+          "membership_id",
+          "role_in_class",
+          "status",
+          "joined_at",
+          "left_at"
+        ],
+        "title": "ClassMemberResponse"
+      },
+      "CrawlerSourceListItemResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "base_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Uri"
+          },
+          "adapter_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter Key"
+          },
+          "rights_status": {
+            "type": "string",
+            "title": "Rights Status"
+          },
+          "policy_status": {
+            "type": "string",
+            "title": "Policy Status"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Domains"
+          },
+          "allowed_path_prefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Path Prefixes"
+          },
+          "min_interval_sec": {
+            "type": "number",
+            "title": "Min Interval Sec"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "url_count": {
+            "type": "integer",
+            "title": "Url Count"
+          },
+          "last_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fetched At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "name",
+          "base_uri",
+          "adapter_key",
+          "rights_status",
+          "policy_status",
+          "allowed_domains",
+          "allowed_path_prefixes",
+          "min_interval_sec",
+          "created_at",
+          "url_count",
+          "last_fetched_at"
+        ],
+        "title": "CrawlerSourceListItemResponse"
+      },
+      "CrawlerSourceListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CrawlerSourceListItemResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CrawlerSourceListResponse"
+      },
+      "DiscoverRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 8,
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "DiscoverRequest"
+      },
+      "DiscoverResponse": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "http_status": {
+            "type": "integer",
+            "title": "Http Status"
+          },
+          "found": {
+            "type": "integer",
+            "title": "Found"
+          },
+          "queued_count": {
+            "type": "integer",
+            "title": "Queued Count"
+          },
+          "queued": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Queued"
+          },
+          "already_known": {
+            "type": "integer",
+            "title": "Already Known"
+          },
+          "drift_detected": {
+            "type": "boolean",
+            "title": "Drift Detected"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "url",
+          "http_status",
+          "found",
+          "queued_count",
+          "queued",
+          "already_known",
+          "drift_detected"
+        ],
+        "title": "DiscoverResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "JoinByCodeRequest": {
+        "properties": {
+          "invite_code": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 1,
+            "title": "Invite Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "invite_code"
+        ],
+        "title": "JoinByCodeRequest"
+      },
+      "JoinByCodeResponse": {
+        "properties": {
+          "class_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Class Id"
+          },
+          "class_name": {
+            "type": "string",
+            "title": "Class Name"
+          },
+          "academic_year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Academic Year"
+          },
+          "member": {
+            "$ref": "#/components/schemas/ClassMemberResponse"
+          },
+          "already_member": {
+            "type": "boolean",
+            "title": "Already Member"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "class_id",
+          "class_name",
+          "academic_year",
+          "member",
+          "already_member"
+        ],
+        "title": "JoinByCodeResponse"
+      },
+      "RegisterRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "birth_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birth Year"
+          },
+          "invite_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Code"
+          },
+          "tenant_slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Slug"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "RegisterRequest"
+      },
+      "RegisterResponse": {
+        "properties": {
+          "access_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Token"
+          },
+          "token_type": {
+            "type": "string",
+            "title": "Token Type",
+            "default": "bearer"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
+          },
+          "account_status": {
+            "type": "string",
+            "title": "Account Status"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "tenant_slug": {
+            "type": "string",
+            "title": "Tenant Slug"
+          },
+          "membership_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Membership Id"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles"
+          },
+          "entitlement_tier": {
+            "type": "string",
+            "title": "Entitlement Tier"
+          },
+          "invite_class_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Class Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in",
+          "account_status",
+          "tenant_id",
+          "tenant_slug",
+          "membership_id",
+          "user_id",
+          "roles",
+          "entitlement_tier",
+          "invite_class_id"
+        ],
+        "title": "RegisterResponse",
+        "description": "The new learner; `access_token` is null while a learner under 16 waits for a parental consent."
+      },
+      "ResultItemResponse": {
+        "properties": {
+          "question_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Version Id"
+          },
+          "section_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Code"
+          },
+          "item_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Type"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "is_correct": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Correct"
+          },
+          "points": {
+            "type": "number",
+            "title": "Points"
+          },
+          "earned_points": {
+            "type": "number",
+            "title": "Earned Points"
+          },
+          "max_points": {
+            "type": "number",
+            "title": "Max Points"
+          },
+          "rubric_feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Feedback"
+          },
+          "reference_solution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Solution"
+          },
+          "graded_by_ai": {
+            "type": "boolean",
+            "title": "Graded By Ai"
+          },
+          "difficulty_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difficulty Level"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_version_id",
+          "section_code",
+          "item_type",
+          "status",
+          "is_correct",
+          "points",
+          "earned_points",
+          "max_points",
+          "rubric_feedback",
+          "reference_solution",
+          "graded_by_ai",
+          "difficulty_level"
+        ],
+        "title": "ResultItemResponse"
+      },
+      "ResultSectionResponse": {
+        "properties": {
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "max_points": {
+            "type": "number",
+            "title": "Max Points"
+          },
+          "item_count": {
+            "type": "integer",
+            "title": "Item Count"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "score",
+          "max_points",
+          "item_count"
+        ],
+        "title": "ResultSectionResponse"
+      },
+      "SimilarApprovedQuestion": {
+        "properties": {
+          "slot_no": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Slot No"
+          },
+          "item_type": {
+            "type": "string",
+            "enum": [
+              "SINGLE_CHOICE",
+              "CLUSTER_TRUE_FALSE",
+              "SHORT_NUMERIC",
+              "ESSAY"
+            ],
+            "title": "Item Type"
+          },
+          "stem_text": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Stem Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarOption"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Options"
+          },
+          "answer_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Answer Schema"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Points"
+          },
+          "difficulty_level": {
+            "type": "string",
+            "enum": [
+              "NB",
+              "TH",
+              "VD",
+              "VDC"
+            ],
+            "title": "Difficulty Level",
+            "default": "TH"
+          },
+          "taxonomy_node_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxonomy Node Id"
+          },
+          "solution_steps": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solution Steps"
+          },
+          "figure_asset_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Figure Asset Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot_no",
+          "item_type",
+          "stem_text",
+          "answer_schema",
+          "points"
+        ],
+        "title": "SimilarApprovedQuestion",
+        "description": "One slot as the teacher approved it: a candidate (possibly edited) or the original."
+      },
+      "SimilarCandidateResponse": {
+        "properties": {
+          "variant_no": {
+            "type": "integer",
+            "title": "Variant No"
+          },
+          "question": {
+            "$ref": "#/components/schemas/SimilarQuestionResponse"
+          },
+          "verification_flag": {
+            "type": "string",
+            "enum": [
+              "VERIFIED",
+              "DISPUTED",
+              "UNVERIFIED",
+              "INVALID"
+            ],
+            "title": "Verification Flag"
+          },
+          "dispute_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dispute Reasons"
+          },
+          "checker_answer": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checker Answer"
+          },
+          "numeric_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numeric Check"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variant_no",
+          "question",
+          "verification_flag",
+          "dispute_reasons",
+          "checker_answer",
+          "numeric_check"
+        ],
+        "title": "SimilarCandidateResponse"
+      },
+      "SimilarCommitRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "subject_code": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Subject Code"
+          },
+          "grade_band": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 1,
+            "title": "Grade Band",
+            "default": "GRADE_12"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "title": "Duration Minutes",
+            "default": 45
+          },
+          "class_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Id"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarApprovedQuestion"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Questions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "subject_code",
+          "questions"
+        ],
+        "title": "SimilarCommitRequest"
+      },
+      "SimilarOption": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "text"
+        ],
+        "title": "SimilarOption"
+      },
+      "SimilarPaperDraftResponse": {
+        "properties": {
+          "source_filename": {
+            "type": "string",
+            "title": "Source Filename"
+          },
+          "subject_code": {
+            "type": "string",
+            "title": "Subject Code"
+          },
+          "grade_band": {
+            "type": "string",
+            "title": "Grade Band"
+          },
+          "variation_count": {
+            "type": "integer",
+            "title": "Variation Count"
+          },
+          "slot_count": {
+            "type": "integer",
+            "title": "Slot Count"
+          },
+          "total_points": {
+            "type": "string",
+            "title": "Total Points"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarSectionSummary"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarSlotResponse"
+            },
+            "type": "array",
+            "title": "Slots"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_filename",
+          "subject_code",
+          "grade_band",
+          "variation_count",
+          "slot_count",
+          "total_points",
+          "sections",
+          "slots",
+          "warnings"
+        ],
+        "title": "SimilarPaperDraftResponse",
+        "description": "The original's structure, slot by slot, with the proposed questions and their checks (nothing is stored)."
+      },
+      "SimilarQuestionResponse": {
+        "properties": {
+          "item_type": {
+            "type": "string",
+            "title": "Item Type"
+          },
+          "stem_text": {
+            "type": "string",
+            "title": "Stem Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarOption"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "answer_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Schema"
+          },
+          "solution_steps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solution Steps"
+          },
+          "difficulty_level": {
+            "type": "string",
+            "title": "Difficulty Level"
+          },
+          "taxonomy_node_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxonomy Node Id"
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash"
+          },
+          "structural_hash": {
+            "type": "string",
+            "title": "Structural Hash"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_type",
+          "stem_text",
+          "options",
+          "answer_schema",
+          "solution_steps",
+          "difficulty_level",
+          "taxonomy_node_id",
+          "content_hash",
+          "structural_hash"
+        ],
+        "title": "SimilarQuestionResponse"
+      },
+      "SimilarSectionSummary": {
+        "properties": {
+          "section_code": {
+            "type": "string",
+            "title": "Section Code"
+          },
+          "item_type": {
+            "type": "string",
+            "title": "Item Type"
+          },
+          "question_count": {
+            "type": "integer",
+            "title": "Question Count"
+          },
+          "points": {
+            "type": "string",
+            "title": "Points"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section_code",
+          "item_type",
+          "question_count",
+          "points"
+        ],
+        "title": "SimilarSectionSummary"
+      },
+      "SimilarSlotResponse": {
+        "properties": {
+          "slot_no": {
+            "type": "integer",
+            "title": "Slot No"
+          },
+          "section_code": {
+            "type": "string",
+            "title": "Section Code"
+          },
+          "item_type": {
+            "type": "string",
+            "title": "Item Type"
+          },
+          "points": {
+            "type": "string",
+            "title": "Points"
+          },
+          "has_figure": {
+            "type": "boolean",
+            "title": "Has Figure"
+          },
+          "figure_asset_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Figure Asset Ids"
+          },
+          "slot_flag": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "HAS_FIGURE"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Flag"
+          },
+          "original_label": {
+            "type": "string",
+            "title": "Original Label"
+          },
+          "original": {
+            "$ref": "#/components/schemas/SimilarQuestionResponse"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarCandidateResponse"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot_no",
+          "section_code",
+          "item_type",
+          "points",
+          "has_figure",
+          "figure_asset_ids",
+          "slot_flag",
+          "original_label",
+          "original",
+          "candidates"
+        ],
+        "title": "SimilarSlotResponse"
+      },
+      "SiteAdapterResponse": {
+        "properties": {
+          "adapter_key": {
+            "type": "string",
+            "title": "Adapter Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "parser": {
+            "type": "string",
+            "title": "Parser"
+          },
+          "seed_count": {
+            "type": "integer",
+            "title": "Seed Count"
+          },
+          "refresh_days": {
+            "type": "integer",
+            "title": "Refresh Days"
+          },
+          "allowed_domain": {
+            "type": "string",
+            "title": "Allowed Domain"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter_key",
+          "name",
+          "base_url",
+          "parser",
+          "seed_count",
+          "refresh_days",
+          "allowed_domain"
+        ],
+        "title": "SiteAdapterResponse"
+      },
+      "SiteCrawlRequest": {
+        "properties": {
+          "seed_urls": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed Urls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SiteCrawlRequest"
+      },
+      "SiteCrawlResponse": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "queued_count": {
+            "type": "integer",
+            "title": "Queued Count"
+          },
+          "queued": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Queued"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "queued_count",
+          "queued"
+        ],
+        "title": "SiteCrawlResponse"
+      },
+      "TeacherPaperResponse": {
+        "properties": {
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "assessment_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Version Id"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "question_count": {
+            "type": "integer",
+            "title": "Question Count"
+          },
+          "skipped_question_count": {
+            "type": "integer",
+            "title": "Skipped Question Count"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "title": "Duration Minutes"
+          },
+          "exam_room_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exam Room Url"
+          },
+          "assignment_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "assessment_id",
+          "assessment_version_id",
+          "assignment_id",
+          "title",
+          "question_count",
+          "skipped_question_count",
+          "duration_minutes",
+          "exam_room_url",
+          "assignment_url"
+        ],
+        "title": "TeacherPaperResponse",
+        "description": "What the teacher gets back: the paper and its room, never a question or an answer."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

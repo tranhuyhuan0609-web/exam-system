@@ -22,7 +22,7 @@ from app.platform.branding import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-STATIC_DIR = ROOT / "app" / "static"
+STATIC_DIR = ROOT / "app" / "platform" / "assets"
 TEMPLATES_DIR = ROOT / "app" / "templates"
 
 
@@ -56,15 +56,9 @@ def test_logo_and_favicon_assets_exist_with_expected_dimensions_and_transparency
 
 
 def test_templates_use_h2edu_and_no_legacy_exam_system_brand() -> None:
-    base_html = (TEMPLATES_DIR / "base.html").read_text(encoding="utf-8")
-    index_html = (TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
-    assert "BRAND_NAME" in base_html
-    assert "BRAND_SLOGAN" in base_html
-    assert "BRAND_TAB_TITLE" in base_html
-    assert "BRAND_SEO_DESCRIPTION" in base_html
-    assert "BRAND_HERO_TITLE" in index_html
-    assert "BRAND_HERO_SUBTITLE" in index_html
-
-    for tpl in TEMPLATES_DIR.rglob("*.html"):
+    # the V1 site pages are gone (Next.js is the UI); the printed-paper templates that remain carry no stale brand
+    printed = [*TEMPLATES_DIR.rglob("*.html"), *(ROOT / "app" / "infrastructure" / "templates").rglob("*.html")]
+    assert printed
+    for tpl in printed:
         text = tpl.read_text(encoding="utf-8")
         assert "Exam System" not in text, f"stale brand string in {tpl.relative_to(ROOT)}"

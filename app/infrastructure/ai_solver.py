@@ -372,6 +372,15 @@ class AiSolver:
                 return parsed, provider
         raise AiProviderError("; ".join(failures) or "no AI provider is configured")
 
+    async def ask_json(self, prompt: str, images: Sequence[bytes] = ()) -> tuple[dict[str, Any], str]:
+        """One JSON object from the configured providers (same rotation and timeouts as `solve`), with the provider
+        that answered. For callers with their own prompt (similar questions, essay grading); raises
+        `AiProviderError` when no provider is configured or none gave a JSON object. Never call it inside a DB
+        transaction."""
+        if not self.has_provider:
+            raise AiProviderError("no AI provider is configured")
+        return await self._ask(prompt, images)
+
     def _check_numeric(self, parsed: Mapping[str, Any], value: str | None) -> str | None:
         expr = parsed.get("numeric_expression")
         if self.numeric_checker is None or value is None or not isinstance(expr, str) or not expr.strip():

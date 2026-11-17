@@ -48,6 +48,10 @@ class PrivacyNotFoundError(LookupError):
     """The row does not exist or belongs to another tenant (the two are indistinguishable on purpose)."""
 
 
+class AccountExistsError(ValueError):
+    """Self-registration with an e-mail that already has an account."""
+
+
 class MembershipConflictError(ValueError):
     """The user already has a membership in this tenant."""
 
@@ -189,22 +193,29 @@ async def enroll_member(
     pseudonym_handle: str | None = None,
     roles: Iterable[str] | None = None,
     entitlement_tier: str = "FREE",
+    password_hash: str | None = None,
+    require_new_user: bool = False,
 ) -> EnrollmentResult:
     """Add a person to the tenant, creating the user (and their key) when the e-mail is new.
 
     The e-mail is never stored in clear: only its blind index, and inside the PII ciphertext. For a new
     learner under 16 no PII is stored at all until a parental consent is recorded.
+
+    `password_hash` is stored only on a user created now; `require_new_user` (self-registration) refuses an e-mail
+    that already has an account with `AccountExistsError`, so nobody can attach a password or a membership to it.
     """
     blind = compute_email_blind_index(email, pepper)
     minor = is_user_minor(birth_year, today)
     status = initial_user_status(birth_year, today)
     registered = (
         await session.execute(
-            text("SELECT user_id, created FROM f04_register_user(:b, NULL, NULL, :ps, :by, :st)"),
-            {"b": blind, "ps": pseudonym_handle or "Learner", "by": birth_year, "st": status},
+            text("SELECT user_id, created FROM f04_register_user(:b, :h, NULL, :ps, :by, :st)"),
+            {"b": blind, "h": password_hash, "ps": pseudonym_handle or "Learner", "by": birth_year, "st": status},
         )
     ).one()
     user_id, created = registered.user_id, registered.created
+    if require_new_user and not created:
+        raise AccountExistsError("an account with this e-mail already exists: sign in instead")
 
     values: dict[str, Any] = {"tenant_id": tenant_id, "user_id": user_id, "entitlement_tier": entitlement_tier}
     if roles is not None:

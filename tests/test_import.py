@@ -1,13 +1,11 @@
 import html
 import io
-import json
 import unicodedata
 
 import pytest
-from sqlalchemy import select
 
 from app.import_templates import SAMPLE_QUESTIONS, sample_docx, sample_text, sample_xlsx
-from app.models import Difficulty, Exam, ExamQuestion, Question
+from app.models import Difficulty
 from app.question_import import ImportFileError, parse_file, parse_text
 from tests.factories import make_tree
 
@@ -147,82 +145,9 @@ def confirm_from_preview(client, preview_html: str, selected, **extra):
     return client.post("/admin/questions/import/confirm", data=data, follow_redirects=False)
 
 
-def test_import_preview_saves_nothing_and_confirm_creates_questions_and_exam(admin_client, db, lesson_scope):
-    subject_id, chapter_id = lesson_scope
-    preview = upload(admin_client, f"c:{chapter_id}", sample_text().encode(), create_exam="on", duration_minutes="20")
-    assert preview.status_code == 200
-    assert "Xem trước" in preview.text
-    assert db(lambda s: s.scalar(select(Question.id))) is None
-
-    r = confirm_from_preview(
-        admin_client,
-        preview.text,
-        selected=[0, 1, 2, 3],
-        scope=f"c:{chapter_id}",
-        create_exam="on",
-        exam_title="de",
-        duration_minutes="20",
-    )
-    assert r.status_code == 303
-    questions = db(lambda s: s.scalars(select(Question).order_by(Question.id)))
-    assert len(questions) == 4
-    assert all((q.root_id, q.category_id) == (subject_id, chapter_id) for q in questions)
-    assert [q.difficulty for q in questions] == [
-        Difficulty.UNDERSTANDING,
-        Difficulty.RECOGNITION,
-        Difficulty.UNDERSTANDING,
-        Difficulty.APPLICATION,
-    ]
-    assert [q.question_type.value for q in questions] == [
-        "MULTIPLE_CHOICE",
-        "MULTIPLE_CHOICE",
-        "TRUE_FALSE",
-        "SHORT_ANSWER",
-    ]
-    assert [c["is_correct"] for c in questions[2].choices] == [True, False, True, False]
-    assert questions[3].choices == [] and questions[3].accepted_answers == ["50"]
-    assert all(len({c["id"] for c in q.choices}) == 4 for q in questions[:3])
-
-    exam = db(lambda s: s.scalar(select(Exam)))
-    assert (exam.title, exam.duration_seconds, exam.is_published) == ("de", 1200, False)
-    assert r.headers["location"] == f"/admin/exams/{exam.id}"
-    order = db(lambda s: s.scalars(select(ExamQuestion.question_id).order_by(ExamQuestion.position)))
-    assert order == [q.id for q in questions]
 
 
-def test_import_flags_duplicates_and_rejects_tampered_payload(admin_client, db, lesson_scope):
-    _, chapter_id = lesson_scope
-    scope = f"c:{chapter_id}"
-    first = upload(admin_client, scope, sample_text().encode())
-    confirm_from_preview(admin_client, first.text, selected=[0, 1, 2, 3], scope=scope)
-
-    again = upload(admin_client, scope, sample_text().encode())
-    assert "Trùng" in again.text
-    assert again.text.count('name="selected" value=') == 4
-    assert "checked" not in again.text.split('name="selected"')[1].split(">")[0]
-
-    # A payload edited in the browser is re-validated: an invalid question is skipped.
-    bad = json.dumps([{"label": "x", "content": "Hỏi", "choices": ["a"], "correct": 0}])
-    r = admin_client.post(
-        "/admin/questions/import/confirm",
-        data={"scope": scope, "default_difficulty": "RECOGNITION", "payload": bad, "selected": ["0"]},
-    )
-    assert "Không có câu hợp lệ" in r.text
-    assert len(db(lambda s: s.scalars(select(Question.id)))) == 4
 
 
-def test_import_form_errors(admin_client, lesson_scope):
-    _, chapter_id = lesson_scope
-    r = upload(admin_client, "", b"Cau 1: x\nA. a\nB. b\nDap an: A")
-    assert r.status_code == 400
-    assert "Vui lòng chọn môn" in r.text
-    r = upload(admin_client, f"c:{chapter_id}", b"%PDF", filename="de.pdf")
-    assert r.status_code == 400
-    assert "Chỉ hỗ trợ" in r.text
 
 
-def test_template_downloads(admin_client):
-    for ext in ("xlsx", "docx", "txt"):
-        r = admin_client.get(f"/admin/questions/import/template.{ext}")
-        assert r.status_code == 200
-        assert "attachment" in r.headers["content-disposition"]

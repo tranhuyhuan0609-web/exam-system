@@ -50,6 +50,7 @@ from app.modules.crawler.internal.service import (
     _load_crawler_source,
     record_crawl_fetch_and_evaluate_drift,
 )
+from app.modules.crawler.internal.site_adapter import has_site_adapter, read_site_page
 from app.modules.crawler.internal.ssrf import SSRFDNSRebindingError, is_public_address
 from app.modules.questions.public import (
     RawQuestion,
@@ -178,6 +179,41 @@ def _verify(policy: Any, host: str, url: str, addresses: Sequence[str], robots: 
         raise CrawlerPolicyBlockedError(exc.reason_code, str(exc)) from exc
 
 
+async def fetch_permitted_page(
+    policy: Any,
+    url: str,
+    *,
+    resolve_host: HostResolver | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    politeness: DomainPolitenessLimiter | None = None,
+) -> FetchedPage:
+    """One page through every guard (DNS answers all public and pinned, robots.txt obeyed, the per-domain interval,
+    no redirect followed, the body capped). Call it with no transaction open: it is network I/O."""
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host:
+        raise CrawlerValidationError("INVALID_URL", "the URL has no host")
+    resolver = resolve_host or system_resolver
+    try:
+        addresses = list(await asyncio.to_thread(resolver, host))
+    except OSError as exc:
+        raise CrawlFetchError(f"DNS lookup of {host} failed: {exc}") from exc
+    offline = transport is not None
+    _verify(policy, host, url, addresses, RobotsPolicy.not_found())  # no request leaves for a bad address
+    async with httpx.AsyncClient(transport=transport, timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=False) as client:
+        pinned = [_verify(policy, host, url, addresses, RobotsPolicy.not_found()).ssrf_result.pinned_ip]
+        robots = await _robots(client, url, pinned=pinned, offline=offline)
+        hop = _verify(policy, host, url, pinned, robots)
+        decision = (politeness or _POLITENESS).try_acquire(hop.host)
+        if not decision.allowed_now:
+            raise CrawlerPolicyBlockedError(
+                "POLITENESS_RATE_LIMITED", f"wait {decision.wait_seconds:.2f}s before crawling {decision.domain}"
+            )
+        page = await _get(client, url, pinned=pinned, max_bytes=MAX_PAGE_BYTES, offline=offline)
+    if 300 <= page.status < 400:
+        raise CrawlFetchError(f"HTTP {page.status}: redirects are not followed, crawl the target URL itself")
+    return page
+
+
 async def fetch_and_import(
     *,
     tenant_id: uuid.UUID,
@@ -205,31 +241,19 @@ async def fetch_and_import(
     rights = source.rights_status if source.rights_status in QUESTION_RIGHTS else "PENDING_REVIEW"
 
     # phase 2: network, extraction and AI, with no transaction open
-    resolver = resolve_host or system_resolver
-    try:
-        addresses = list(await asyncio.to_thread(resolver, host))
-    except OSError as exc:
-        raise CrawlFetchError(f"DNS lookup of {host} failed: {exc}") from exc
-    offline = transport is not None
-    _verify(policy, host, url, addresses, RobotsPolicy.not_found())  # no request leaves for a bad address
-    async with httpx.AsyncClient(transport=transport, timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        pinned = [_verify(policy, host, url, addresses, RobotsPolicy.not_found()).ssrf_result.pinned_ip]
-        robots = await _robots(client, url, pinned=pinned, offline=offline)
-        hop = _verify(policy, host, url, pinned, robots)
-        decision = (politeness or _POLITENESS).try_acquire(hop.host)
-        if not decision.allowed_now:
-            raise CrawlerPolicyBlockedError(
-                "POLITENESS_RATE_LIMITED", f"wait {decision.wait_seconds:.2f}s before crawling {decision.domain}"
-            )
-        page = await _get(client, url, pinned=pinned, max_bytes=MAX_PAGE_BYTES, offline=offline)
-
-    if 300 <= page.status < 400:
-        raise CrawlFetchError(f"HTTP {page.status}: redirects are not followed, crawl the target URL itself")
+    page = await fetch_permitted_page(
+        policy, url, resolve_host=resolve_host, transport=transport, politeness=politeness
+    )
     warnings: list[str] = []
     found: list[RawQuestion] = []
+    adapter_skipped: tuple[tuple[str, str], ...] = ()
     if page.status == 200:
         try:
-            found = extract_questions(page.body, page.content_type)
+            if has_site_adapter(source.adapter_key):  # a site adapter (vietjack, loigiaihay...) reads its own layout
+                adapted = await asyncio.to_thread(read_site_page, str(source.adapter_key), page.body, url)
+                found, adapter_skipped = list(adapted.questions), adapted.skipped
+            else:
+                found = extract_questions(page.body, page.content_type)
         except ExtractionError as exc:
             warnings.append(f"EXTRACTION_FAILED:{exc}")
     active = solver or AiSolver(numeric_checker=_numeric_checker())
@@ -240,7 +264,7 @@ async def fetch_and_import(
     # phase 3: record the fetch and store the questions (short transaction)
     created: list[uuid.UUID] = []
     duplicates: list[uuid.UUID] = []
-    skipped: list[tuple[str, str]] = []
+    skipped: list[tuple[str, str]] = list(adapter_skipped)
     prefix = f"CRAWL-{str(source_id)[:8].upper()}-{hashlib.sha256(url.encode()).hexdigest()[:6].upper()}"
     async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
         outcome = await record_crawl_fetch_and_evaluate_drift(

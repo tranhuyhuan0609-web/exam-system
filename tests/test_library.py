@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
-from app.config import get_settings
 from app.infrastructure.storage import get_bronze_storage, get_storage
 from app.main import app
 from app.models import Category, ImportJob, LibraryDocument, LibraryKind, LibraryStatus, User, UserRole
@@ -129,59 +128,10 @@ def _pro(db, email):
     db(lambda s: s.execute(update(User).where(User.email == email).values(pro_until=func.now() + timedelta(days=30))))
 
 
-def test_free_accounts_read_a_few_documents_a_day_and_never_download(make_user, db, library, monkeypatch):
-    monkeypatch.setattr(get_settings(), "free_docs_per_day", 1)
-    student = _login(make_user, "hs@example.com")
-    front = student.get("/library").text
-    assert "FULL ĐỀ THI" in unicodedata.normalize("NFC", front)
-    root = student.get("/library", params={"section": "de-thi"}).text
-    assert (
-        "9. FULL ĐỀ THI THPTQG2024" in unicodedata.normalize("NFC", root) and "Khối 10" not in root
-    )  # pending: hidden
-    assert "còn 1/1 lượt xem" in root
-    math, chem = library["Đề Toán mã 101"], library["Đề Hóa học mã 201"]
-    pdf = student.get(f"/library/{math}/view")
-    assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
-    assert pdf.headers["content-disposition"].startswith("inline")
-    assert student.get(f"/library/{math}/view").status_code == 200  # the same document again: no new read
-    assert student.get(f"/library/{chem}/view").status_code == 403  # daily limit reached
-    assert student.get(f"/library/{math}/download").status_code == 403  # downloadable exam, but a student
-    assert student.get(f"/library/{library['Chuyên đề hàm số']}/view").status_code == 404  # waiting for review
-
-    _pro(db, "hs@example.com")  # student Pro: unlimited reading, still no downloads
-    assert student.get(f"/library/{chem}/view").status_code == 200
-    assert student.get(f"/library/{math}/download").status_code == 403
-    assert "Tải về" not in student.get("/library", params={"folder": f"{EXAMS}/Môn Toán"}).text
 
 
-def test_teacher_pro_downloads_exam_papers_but_not_books(admin_client, make_user, db, library):
-    teacher = _login(make_user, "gv@example.com", UserRole.TEACHER)
-    math = library["Đề Toán mã 101"]
-    assert teacher.get(f"/library/{math}/download").status_code == 403  # no Pro yet
-    _pro(db, "gv@example.com")
-    assert teacher.get(f"/library/{math}/download").status_code == 200
-    assert "Tải về" in teacher.get("/library", params={"folder": f"{EXAMS}/Môn Toán"}).text
-    admin_client.post("/admin/library/bulk", data={"ids": [str(math)], "action": "kind:BOOK"})
-    assert teacher.get(f"/library/{math}/download").status_code == 403  # books: read online only
-    assert teacher.get(f"/library/{math}/view").status_code == 200
-    assert admin_client.get(f"/library/{math}/download").status_code == 200  # admins: everything
 
 
-def test_admin_reviews_and_restricts_downloads(admin_client, make_user, db, library):
-    page = admin_client.get("/admin/library").text
-    assert "Chuyên đề hàm số" in page  # the pending tab by default
-    doc_id = library["Chuyên đề hàm số"]
-    admin_client.post("/admin/library/bulk", data={"ids": [str(doc_id)], "action": "publish"})
-    admin_client.post("/admin/library/bulk", data={"ids": [str(library["Đề Toán mã 101"])], "action": "view_only"})
-    teacher = _login(make_user, "gv@example.com", UserRole.TEACHER)
-    db(
-        lambda s: s.execute(
-            update(User).where(User.email == "gv@example.com").values(pro_until=func.now() + timedelta(days=30))
-        )
-    )
-    assert teacher.get(f"/library/{doc_id}/view").status_code == 200
-    assert teacher.get(f"/library/{library['Đề Toán mã 101']}/download").status_code == 403
-    assert "Tải về" not in teacher.get("/library", params={"folder": f"{EXAMS}/Môn Toán"}).text
 
 
 def test_drive_sync_stops_when_google_blocks_automated_downloads(db):
@@ -212,28 +162,3 @@ BOOKS = DriveSource.model_validate(
 )
 
 
-def test_copyrighted_books_are_listed_never_copied_and_crawling_goes_on_without_the_consumer(admin_client, db):
-    from app.pipeline.use_cases.drive_sync import crawl_drive, ingest_library_event
-
-    drive, events = FakeDrive(), []
-
-    async def emit(event):  # what goes to Kafka (raw.library.ingestion)
-        events.append(event)
-
-    async def nothing_known(file_id):
-        return None
-
-    store = MemoryRawStore()
-    stats = asyncio.run(crawl_drive(BOOKS, drive, get_bronze_storage(), store, emit, nothing_known, pause=0))
-    assert stats["indexed"] == 1 and stats["new"] == 1 and stats["more"] == 1  # one download per run here
-    book = next(e for e in events if e["index_only"])
-    assert book["name"] == "SGK Toán 10.pdf" and "storage_key" not in book and "x-book" not in drive.downloads
-
-    for event in events:  # the library consumer, later and independently
-        db(lambda s, e=event: ingest_library_event(s, e, BOOKS, get_bronze_storage(), get_storage()))
-    listed = db(lambda s: s.scalar(select(LibraryDocument).where(LibraryDocument.source_file_id == "x-book")))
-    assert listed.status == LibraryStatus.HIDDEN and listed.storage_key == "" and "bản quyền" in listed.license_note
-    admin_client.post("/admin/library/bulk", data={"ids": [str(listed.id)], "action": "publish"})
-    assert db(lambda s: s.get(LibraryDocument, listed.id)).status == LibraryStatus.HIDDEN  # no file to publish
-    assert admin_client.get(f"/library/{listed.id}/view").status_code == 404
-    assert "chỉ mục lục" in admin_client.get("/admin/library", params={"status": "HIDDEN"}).text

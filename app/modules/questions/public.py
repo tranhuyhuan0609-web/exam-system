@@ -1,5 +1,11 @@
 """Public API for app.modules.questions (C01 Typed Question Authoring & Versioning)."""
 
+from app.modules.questions.internal.audit import (
+    AuditCandidate,
+    list_audit_candidates,
+    repair_draft_text,
+    set_topic_if_missing,
+)
 from app.modules.questions.internal.authoring import (
     DifficultyLevel,
     QuestionAuthoringError,
@@ -14,7 +20,7 @@ from app.modules.questions.internal.authoring import (
     publish_version,
     validate_question_draft,
 )
-from app.modules.questions.internal.figures import pictures_for
+from app.modules.questions.internal.figures import media_for, pictures_for, store_figure_assets
 from app.modules.questions.internal.machine_ingest import (
     MachineIngestOutcome,
     PreparedQuestion,
@@ -46,6 +52,7 @@ from app.modules.questions.internal.service import (
     VersionSummary,
     create_next_version,
     create_question,
+    difficulty_levels_of,
     find_question_by_content,
     get_question,
     get_question_detail,
@@ -60,7 +67,13 @@ from app.modules.questions.internal.service import (
 )
 
 __all__ = [
+    "AuditCandidate",
+    "list_audit_candidates",
+    "repair_draft_text",
+    "set_topic_if_missing",
+    "media_for",
     "pictures_for",
+    "store_figure_assets",
     "MachineIngestOutcome",
     "PreparedQuestion",
     "solve_many",
@@ -97,6 +110,7 @@ __all__ = [
     "assert_version_mutable",
     "create_next_version",
     "create_question",
+    "difficulty_levels_of",
     "find_question_by_content",
     "edit_draft_version",
     "fork_next_version",

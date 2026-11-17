@@ -2,14 +2,13 @@ import asyncio
 import random
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from app.application.paper import PaperError, arrange, draw_matrix, parse_matrix, validate_rules
 from app.db import SessionLocal
 from app.models import (
     Difficulty,
     Exam,
-    ExamAttempt,
     Question,
     QuestionSource,
     QuestionType,
@@ -140,26 +139,6 @@ def test_seen_questions_are_used_last(bank):
     assert not {q.id for q in recognition} & first
 
 
-def test_student_attempts_get_drawn_paper_frozen_per_attempt(client, make_user, db, bank):
-    make_user("hs@example.com")
-    client.post("/login", data={"email": "hs@example.com", "password": "password123"})
-    page = client.get(f"/exams/{bank['exam']}")
-    assert ">7<" in page.text  # question count comes from the matrix
-
-    loc = client.post(f"/exams/{bank['exam']}/start", follow_redirects=False).headers["location"]
-    attempt_id = int(loc.rsplit("/", 1)[1])
-    paper = client.get(f"/api/attempts/{attempt_id}/paper").json()
-    assert [q["type"] for q in paper["questions"]] == ["MULTIPLE_CHOICE"] * 5 + ["TRUE_FALSE", "SHORT_ANSWER"]
-    # F5: the same paper comes back.
-    assert client.get(f"/api/attempts/{attempt_id}/paper").json()["questions"] == paper["questions"]
-
-    # Shuffled options keep their ids, so the correct option is still graded as correct.
-    answers = {}
-    for q in paper["questions"]:
-        if q["type"] == "MULTIPLE_CHOICE":
-            answers[str(q["id"])] = next(c["id"] for c in q["choices"] if c["id"].endswith("A"))
-    result = client.post(f"/api/attempts/{attempt_id}/submit", json={"answers": answers}).json()
-    assert result["correct_count"] == 5
 
 
 def test_option_shuffling_actually_happens(bank, db):
@@ -176,55 +155,5 @@ def test_option_shuffling_actually_happens(bank, db):
     assert [c["id"] for c in shuffled_choices(tf, True, random.Random(0))] == list("abcdef")  # a)–d) stay
 
 
-def test_admin_saves_matrix_and_publishing_requires_a_fillable_matrix(admin_client, db, bank):
-    exam_id = bank["exam"]
-    r = admin_client.post(
-        f"/admin/exams/{exam_id}/matrix",
-        data={
-            "rule_scope": [f"c:{bank['c1']}", ""],
-            "rule_difficulty": ["RECOGNITION", ""],
-            "rule_type": ["MULTIPLE_CHOICE", "SHORT_ANSWER"],
-            "rule_count": ["4", "2"],
-        },
-    )
-    assert "mỗi lượt làm sẽ bốc 6 câu" in r.text
-    exam = db(lambda s: s.get(Exam, exam_id))
-    assert [rule["count"] for rule in exam.matrix] == [4, 2]
-
-    # Published exam: a matrix that cannot be filled is rejected and not saved.
-    r = admin_client.post(
-        f"/admin/exams/{exam_id}/matrix",
-        data={
-            "rule_scope": [""],
-            "rule_difficulty": ["APPLICATION"],
-            "rule_type": ["MULTIPLE_CHOICE"],
-            "rule_count": ["3"],
-        },
-    )
-    assert r.status_code == 400 and "không bốc đủ câu" in r.text
-    assert [rule["count"] for rule in db(lambda s: s.get(Exam, exam_id)).matrix] == [4, 2]
-
-    # Scope from another subject is refused.
-    r = admin_client.post(
-        f"/admin/exams/{exam_id}/matrix",
-        data={"rule_scope": ["c:999"], "rule_difficulty": [""], "rule_type": [""], "rule_count": ["1"]},
-    )
-    assert "phạm vi phải thuộc môn của đề" in r.text
-
-    page = admin_client.get(f"/admin/exams/{exam_id}")
-    assert "Ma trận đề (6 câu mỗi lượt)" in page.text and "Có 6 câu" in page.text
 
 
-def test_retry_draws_new_questions_for_the_same_student(client, make_user, db, bank):
-    make_user("hs@example.com")
-    client.post("/login", data={"email": "hs@example.com", "password": "password123"})
-    ids = []
-    for _ in range(2):
-        loc = client.post(f"/exams/{bank['exam']}/start", follow_redirects=False).headers["location"]
-        attempt_id = int(loc.rsplit("/", 1)[1])
-        paper = client.get(f"/api/attempts/{attempt_id}/paper").json()
-        ids.append({q["id"] for q in paper["questions"] if q["type"] == "MULTIPLE_CHOICE"})
-        client.post(f"/api/attempts/{attempt_id}/submit", json={"answers": {}})
-    assert len(db(lambda s: s.scalars(select(ExamAttempt)))) == 2
-    # 10 MC questions in the bank, 5 per paper: the second paper avoids every MC question of the first.
-    assert not ids[0] & ids[1]

@@ -22,3 +22,4 @@ markers = ["golden: before/after comparison on the real exam corpus (needs GOLDE
 "app/domain/k12_curriculum_data.py" = ["E501"]
 "scripts/full_k12_data.py" = ["E501"]
 "tests/test_pipeline*.py" = ["E501"]  # HTML fixtures in the shape of the source sites
+"tests/test_web_site_adapters.py" = ["E501"]  # the same fixtures, ported to the parsers module

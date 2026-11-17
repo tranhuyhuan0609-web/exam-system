@@ -22,14 +22,17 @@ from .internal.access import (
     resolve_asset_download_plan,
 )
 from .internal.service import (
+    AssetLocation,
     AssetView,
     FinalizeAssetResult,
     SignedDownloadResult,
     UploadSessionInitResult,
+    fetch_asset_bytes,
     finalize_asset_upload,
     get_asset_by_id,
     get_asset_signed_url,
     initiate_asset_upload_session,
+    locate_asset,
     register_bronze_asset_from_bytes,
 )
 
@@ -60,6 +63,9 @@ __all__ = [
     "get_asset_signed_url",
     "initiate_asset_upload_session",
     "initiate_upload_session",
+    "AssetLocation",
+    "fetch_asset_bytes",
+    "locate_asset",
     "register_bronze_asset_from_bytes",
     "resolve_asset_download_plan",
 ]

@@ -5,13 +5,12 @@ import asyncio
 import json
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
 
 from app.ai.schemas import Solution
 from app.application.categories import create_category
 from app.application.similar import make_variants
 from app.main import app
-from app.models import Exam, ExamQuestion, ImportJob, JobStatus, Question, UserRole
+from app.models import ImportJob, JobStatus, UserRole
 from app.worker import claim_next
 
 PAPER = [
@@ -144,58 +143,6 @@ def _setup(db, make_user):
     return root, teacher
 
 
-def test_a_teacher_reviews_the_similar_papers_and_gives_them_as_tests(db, make_user):
-    root, teacher = _setup(db, make_user)
-    upload = teacher.post(
-        "/teacher/make/similar",
-        data={"root_id": root, "versions": 2},
-        files={"file": ("de-toan.pdf", b"%PDF-1.4 x", "application/pdf")},
-        follow_redirects=False,
-    )
-    job_id = int(upload.headers["location"].rsplit("/", 1)[1])
-    job = db(lambda s: s.get(ImportJob, job_id))
-    assert (job.purpose, job.versions, job.status) == ("SIMILAR", 2, JobStatus.QUEUED)
-    assert 'http-equiv="refresh"' in teacher.get(f"/teacher/make/similar/{job_id}").text  # still working
-
-    variants = asyncio.run(make_variants(PAPER[:2], 2, [Writer()], None))
-    db(
-        lambda s: s.execute(
-            update(ImportJob).where(ImportJob.id == job_id).values(status=JobStatus.DONE, variants=variants)
-        )
-    )
-    page = teacher.get(f"/teacher/make/similar/{job_id}").text
-    assert "Đề 1" in page and "Đề 2" in page and "Cần xem: AI giải lại ra 11" in page
-
-    form = {
-        "version": ["1", "2"],
-        "title": "Kiểm tra 15 phút",
-        "starts_at": "2030-01-01T08:00",
-        "ends_at": "2030-01-01T09:00",
-        "minutes": 15,
-        "shuffle": "1",
-        "q3_drop": "1",
-    }
-    for k, d in enumerate(variants):
-        form |= {f"q{k}_content": d["content"], f"q{k}_explanation": d["explanation"]}
-        if d["type"] == "MULTIPLE_CHOICE":
-            form |= {f"q{k}_correct": str(d["correct"])} | {f"q{k}_choice{j}": c for j, c in enumerate(d["choices"])}
-        else:
-            form[f"q{k}_answer"] = d["answers"][0]
-    form["q0_content"] = "Tính $1+4$ (đã sửa)."
-    created = teacher.post(f"/teacher/make/similar/{job_id}/create", data=form, follow_redirects=False)
-    assert created.status_code == 303 and created.headers["location"] == "/teacher"
-    exams = db(lambda s: s.scalars(select(Exam).order_by(Exam.id)))
-    assert [e.title for e in exams] == ["Kiểm tra 15 phút – Đề 1", "Kiểm tra 15 phút – Đề 2"]
-    assert all(e.visibility.value == "PRIVATE" and e.access_code for e in exams)
-    sizes = [db(lambda s, e=e: s.scalars(select(ExamQuestion).where(ExamQuestion.exam_id == e.id))) for e in exams]
-    assert [len(x) for x in sizes] == [2, 1]  # one question of paper 2 dropped
-    questions = db(lambda s: s.scalars(select(Question).order_by(Question.id)))
-    assert questions[0].content == "Tính $1+4$ (đã sửa)." and not any(q.is_verified for q in questions)
-
-    make_user("gv2@example.com", role=UserRole.TEACHER)
-    other = TestClient(app)
-    other.post("/login", data={"email": "gv2@example.com", "password": "password123"})
-    assert other.get(f"/teacher/make/similar/{job_id}").status_code == 404
 
 
 def test_a_teachers_paper_goes_before_the_library_queue(db, make_user):

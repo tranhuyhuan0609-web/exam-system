@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.modules.access.internal.evaluator import MembershipStatus
+from app.modules.access.internal.registration import RegistrationError, register_learner
 from app.modules.access.internal.service import (
     RoleConflictError,
     UnknownPermissionError,
@@ -28,7 +29,12 @@ from app.modules.access.internal.service import (
     permissions_for_roles,
     require_role_codes,
 )
-from app.modules.privacy.public import authenticate_login, get_membership, set_membership_roles
+from app.modules.privacy.public import (
+    AccountExistsError,
+    authenticate_login,
+    get_membership,
+    set_membership_roles,
+)
 from app.platform.auth_context import (
     ActorContext,
     AuthTokenError,
@@ -321,6 +327,117 @@ async def login(body: LoginRequest, request: Request) -> Any:
             user_id=principal.user_id,
             roles=list(principal.roles),
             entitlement_tier=principal.entitlement_tier,
+        ).model_dump(mode="json"),
+        headers={"X-Correlation-Id": correlation_id, "Cache-Control": "no-store"},
+    )
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+    display_name: str | None = Field(default=None, max_length=120)
+    birth_year: int | None = None
+    invite_code: str | None = Field(default=None, max_length=30)
+    tenant_slug: str | None = Field(default=None, max_length=80)
+
+
+class RegisterResponse(BaseModel):
+    """The new learner; `access_token` is null while a learner under 16 waits for a parental consent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    access_token: str | None
+    token_type: str = "bearer"
+    expires_in: int | None
+    account_status: str
+    tenant_id: uuid.UUID
+    tenant_slug: str
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    roles: list[str]
+    entitlement_tier: str
+    invite_class_id: uuid.UUID | None
+
+
+_REGISTER_STATUS = {"INVITE_NOT_FOUND": 404, "REGISTRATION_CLOSED": 403, "TENANT_REQUIRED": 422}
+
+
+@router.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+async def register(body: RegisterRequest, request: Request) -> Any:
+    """A learner creates their own account (role LEARNER) in the school of an invite code and gets its JWT.
+
+    The e-mail is kept by F04 (`privacy.public`): blind index + crypto-shredded PII. An e-mail that already has an
+    account answers 409 (sign in instead). Join the class with `POST /api/v1/classes/join-by-code` afterwards.
+    """
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    settings = get_settings()
+    client_ip = client_ip_of(request, settings.trusted_proxies)
+    throttle = get_login_throttle()
+    decision = await throttle.check(client_ip, body.email)
+    if not decision.allowed:
+        blocked = problem(
+            PlatformErrorCode.RATE_LIMIT_EXCEEDED, "too many attempts, try again later", request, correlation_id
+        )
+        blocked.headers["Retry-After"] = str(decision.retry_after_seconds)
+        return blocked
+    try:
+        learner = await register_learner(
+            email=body.email,
+            password=body.password,
+            display_name=body.display_name,
+            birth_year=body.birth_year,
+            invite_code=body.invite_code,
+            tenant_slug=body.tenant_slug,
+        )
+    except RegistrationError as exc:
+        if exc.code == "INVITE_NOT_FOUND":
+            await throttle.record_failure(client_ip, body.email)
+        return problem_json(
+            code=PlatformErrorCode.VALIDATION_ERROR,
+            detail=str(exc),
+            instance=request.url.path,
+            correlation_id=correlation_id,
+            status_override=_REGISTER_STATUS.get(exc.code, 422),
+            extensions={"reason": exc.code},
+        )
+    except AccountExistsError as exc:
+        await throttle.record_failure(client_ip, body.email)
+        return problem_json(
+            code=PlatformErrorCode.VALIDATION_ERROR,
+            detail=str(exc),
+            instance=request.url.path,
+            correlation_id=correlation_id,
+            status_override=409,
+            extensions={"reason": "EMAIL_TAKEN"},
+        )
+    token: str | None = None
+    if learner.account_status == MembershipStatus.ACTIVE:
+        token = mint_hs256_token(
+            secret=settings.secret_key,
+            user_id=learner.user_id,
+            tenant_id=learner.tenant_id,
+            membership_id=learner.membership_id,
+            roles=learner.roles,
+            entitlement_tier=learner.entitlement_tier,
+            session_id=f"register-{uuid.uuid4().hex[:12]}",
+            issued_at=int(time.time()),
+            ttl_seconds=settings.access_token_ttl_seconds,
+        )
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=RegisterResponse(
+            access_token=token,
+            expires_in=settings.access_token_ttl_seconds if token else None,
+            account_status=learner.account_status,
+            tenant_id=learner.tenant_id,
+            tenant_slug=learner.tenant_slug,
+            membership_id=learner.membership_id,
+            user_id=learner.user_id,
+            roles=list(learner.roles),
+            entitlement_tier=learner.entitlement_tier,
+            invite_class_id=learner.invite_class_id,
         ).model_dump(mode="json"),
         headers={"X-Correlation-Id": correlation_id, "Cache-Control": "no-store"},
     )

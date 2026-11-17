@@ -13,6 +13,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.modules.classes.internal.invites import (
+    InviteOtherTenantError,
+    join_class_by_invite,
+    normalize_invite_code,
+    resolve_class_invite,
+)
 from app.modules.classes.internal.roster import ClassMemberStatus, ClassRole, ClassroomPolicyError
 from app.modules.classes.internal.service import (
     ClassConflictError,
@@ -37,8 +43,10 @@ from app.platform.auth_context import (
     AuthTokenError,
     TenantSpoofingError,
 )
+from app.platform.client_ip import client_ip_of
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
+from app.platform.login_throttle import get_login_throttle
 from app.platform.pagination import resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
 
@@ -491,5 +499,149 @@ async def remove_class_member_endpoint(
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content=jsonable_encoder(_serialize_member(member)),
+        headers={"X-Correlation-ID": correlation_id},
+    )
+
+
+# --- invite links (F01): a learner opens /lop-hoc/tham-gia/<invite_code> -------------------------------------------
+
+_JOIN_ROLES = frozenset({"LEARNER", "STUDENT"})
+# a wrong code counts against the caller's address like a failed sign-in, so codes cannot be enumerated
+_INVITE_THROTTLE_KEY = "invite-code-lookup"
+
+
+class ClassInviteResponse(BaseModel):
+    """What a confirmation page shows before the learner signs in: never the roster or the teacher."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    invite_code: str
+    class_name: str
+    academic_year: str | None
+    school_name: str
+    tenant_slug: str
+
+
+class JoinByCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invite_code: str = Field(min_length=1, max_length=30)
+
+
+class JoinByCodeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_id: uuid.UUID
+    class_name: str
+    academic_year: str | None
+    member: ClassMemberResponse
+    already_member: bool
+
+
+async def _resolve_invite_or_problem(request: Request, raw_code: str, correlation_id: str) -> Any:
+    settings = get_settings()
+    ip = client_ip_of(request, settings.trusted_proxies)
+    throttle = get_login_throttle()
+    decision = await throttle.check(ip, _INVITE_THROTTLE_KEY)
+    if not decision.allowed:
+        blocked = _problem_response(
+            code=PlatformErrorCode.RATE_LIMIT_EXCEEDED,
+            detail="too many wrong invite codes, try again later",
+            status_code=429,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+        )
+        blocked.headers["Retry-After"] = str(decision.retry_after_seconds)
+        return blocked
+    preview = await resolve_class_invite(raw_code)
+    if preview is None:
+        if normalize_invite_code(raw_code) is not None:
+            await throttle.record_failure(ip, _INVITE_THROTTLE_KEY)
+        return _problem_response(
+            code=PlatformErrorCode.NOT_FOUND,
+            detail="this invite link is not valid or the class is closed",
+            status_code=404,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+            extensions={"reason": "INVITE_NOT_FOUND"},
+        )
+    return preview
+
+
+@router.get("/classes/invite/{invite_code}", response_model=ClassInviteResponse)
+async def get_class_invite_endpoint(invite_code: str, request: Request) -> JSONResponse:
+    """The class an invite code names (no sign-in needed): its name, academic year and school only."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    resolved = await _resolve_invite_or_problem(request, invite_code, correlation_id)
+    if isinstance(resolved, JSONResponse):
+        return resolved
+    body = ClassInviteResponse(
+        invite_code=invite_code.strip(),
+        class_name=resolved.class_name,
+        academic_year=resolved.academic_year,
+        school_name=resolved.tenant_name,
+        tenant_slug=resolved.tenant_slug,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=jsonable_encoder(body),
+        headers={"X-Correlation-ID": correlation_id, "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/classes/join-by-code", response_model=JoinByCodeResponse)
+async def join_class_by_code_endpoint(
+    payload: JoinByCodeRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+) -> JSONResponse:
+    """The signed-in learner joins the class of the code (their JWT's tenant and membership, never the body's)."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id)
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not any(role.upper() in _JOIN_ROLES for role in auth.roles):
+        return _problem_response(
+            code=PlatformErrorCode.FORBIDDEN,
+            detail="only a learner account joins a class with an invite code",
+            status_code=403,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+        )
+    resolved = await _resolve_invite_or_problem(request, payload.invite_code, correlation_id)
+    if isinstance(resolved, JSONResponse):
+        return resolved
+    try:
+        async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW) as session:
+            joined = await join_class_by_invite(
+                session, tenant_id=auth.tenant_id, membership_id=auth.membership_id, preview=resolved
+            )
+    except InviteOtherTenantError as exc:
+        return _problem_response(
+            code=PlatformErrorCode.VALIDATION_ERROR,
+            detail=str(exc),
+            status_code=409,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+            extensions={"reason": "INVITE_OTHER_TENANT", "tenant_slug": exc.tenant_slug},
+        )
+    except (ClassNotFoundError, ClassValidationError) as exc:
+        return _problem_response(
+            code=PlatformErrorCode.NOT_FOUND,
+            detail=str(exc),
+            status_code=404,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+        )
+    body = JoinByCodeResponse(
+        class_id=joined.preview.class_id,
+        class_name=joined.preview.class_name,
+        academic_year=joined.preview.academic_year,
+        member=_serialize_member(joined.member),
+        already_member=joined.already_member,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=jsonable_encoder(body),
         headers={"X-Correlation-ID": correlation_id},
     )

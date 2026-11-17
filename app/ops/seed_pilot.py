@@ -12,7 +12,8 @@ It builds, in the migrated database,
   6 short numeric: the THPTQG 2025+ shape) under the shared MATH > BAYES topic;
 * three sample papers "Đề mẫu THPTQG 2025+ · Toán · Mã đề 101/102/103" (the same 22 questions in three different
   orders), assembled and published through the real API so every rule applies;
-* one class per teacher (``PILOT-GV01`` ...) with the learners in it and the first sample paper already assigned.
+* one class per teacher (found by name; a new one gets a random invite code ``PILOT-XXXXXXXXXX``) with the
+  learners in it and the first sample paper already assigned.
 
 Run it as the database owner (the role migrations use), after ``alembic upgrade head``.
 """
@@ -36,8 +37,8 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.ops import seed_demo
+from app.platform.passwords import hash_password
 from app.platform.tenancy import tenant_transaction
-from app.security import hash_password
 
 DEFAULT_TENANT = "pilot"
 DEFAULT_DOMAIN = "pilot.example.com"
@@ -165,16 +166,27 @@ async def _ensure_accounts(
     return accounts
 
 
-async def _ensure_class(
-    tenant_id: uuid.UUID, teacher: uuid.UUID, code: str, name: str, learners: list[uuid.UUID]
-) -> uuid.UUID:
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I: read aloud in a classroom
+INVITE_LENGTH = 10
+
+
+def new_invite_code(prefix: str = "PILOT") -> str:
+    """A class invite code nobody can guess (`invite_code` lets anyone with it register into the school)."""
+    return f"{prefix}-" + "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LENGTH))
+
+
+async def _ensure_class(tenant_id: uuid.UUID, teacher: uuid.UUID, name: str, learners: list[uuid.UUID]) -> uuid.UUID:
+    """The teacher's pilot class, found by (tenant, name); a new one gets a random invite code (an existing class keeps
+    the code it was given)."""
     async with tenant_transaction(tenant_id) as session:
         row = (
             await session.execute(
-                text("SELECT id FROM classes WHERE tenant_id = :t AND invite_code = :c"), {"t": tenant_id, "c": code}
+                text("SELECT id FROM classes WHERE tenant_id = :t AND name = :n ORDER BY created_at LIMIT 1"),
+                {"t": tenant_id, "n": name},
             )
         ).first()
         if row is None:
+            code = new_invite_code()
             row = (
                 await session.execute(
                     text(
@@ -324,11 +336,9 @@ async def seed_pilot(
         report["papers"] = sorted(versions)
         classes: dict[str, uuid.UUID] = {}
         for teacher in teachers:
-            number = teacher["key"].removeprefix("gv")
             classes[teacher["key"]] = await _ensure_class(
                 tenant_id,
                 teacher["membership_id"],
-                f"PILOT-GV{number}",
                 f"Lớp thử nghiệm {teacher['name']}",
                 learners,
             )

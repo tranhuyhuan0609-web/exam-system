@@ -1262,7 +1262,7 @@ def merge_pdfs(parts: Sequence[PathOrBytes]) -> tuple[bytes, list[int]]:
 
 
 #: Bundled Unicode font (DejaVu Sans, Bitstream Vera licence) with the whole Vietnamese alphabet.
-DEFAULT_STAMP_FONT = Path(__file__).resolve().parents[1] / "static" / "fonts" / "DejaVuSans.ttf"
+DEFAULT_STAMP_FONT = Path(__file__).resolve().parents[1] / "platform" / "assets" / "fonts" / "DejaVuSans.ttf"
 _FALLBACK_FONT = "Helvetica"  # base-14, Latin-1 only; used when the bundled font is missing
 _STAMP_MIN_SIZE = 4.0
 _registered_fonts: dict[str, str] = {}

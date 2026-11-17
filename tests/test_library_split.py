@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app.config import get_settings
 from app.infrastructure.storage import get_bronze_storage, get_storage
@@ -110,35 +110,8 @@ def test_sync_cuts_a_bundle_into_one_document_and_one_ai_import_per_exam(db):
     assert bundle.import_job_id == jobs[0].id and second.import_job_id == jobs[1].id
 
 
-def test_admin_splits_a_stored_document_again(admin_client, db):
-    db(lambda s: sync_drive(s, SOURCE, BundleDrive(), get_bronze_storage(), MemoryRawStore(), get_storage()))
-    bundle_id = db(lambda s: s.scalar(select(LibraryDocument.id).where(LibraryDocument.parent_id.is_(None))))
-    page = admin_client.post("/admin/library/bulk", data={"ids": [str(bundle_id)], "action": "split"}).text
-    assert "Đã tách được 2 đề." in page
-    # Splitting again replaces the parts rather than adding more.
-    assert db(lambda s: s.scalars(select(LibraryDocument.title).where(LibraryDocument.parent_id == bundle_id))) == [
-        "Đề số 1",
-        "Đề số 2",
-    ]
-    # The parts' AI imports had not started: they are replaced too, one per new part, not added to.
-    jobs = db(lambda s: s.scalars(select(ImportJob)))
-    parts = db(lambda s: s.scalars(select(LibraryDocument).where(LibraryDocument.parent_id == bundle_id)))
-    assert len(jobs) == 2 and {p.import_job_id for p in parts} == {j.id for j in jobs}
 
 
-def test_splitting_a_stored_bundle_replaces_its_waiting_whole_file_import(admin_client, db):
-    db(lambda s: sync_drive(s, SOURCE, BundleDrive(), get_bronze_storage(), MemoryRawStore(), get_storage()))
-
-    async def as_before_splitting_existed(s):  # one import for the whole bundle, no parts
-        bundle = await s.scalar(select(LibraryDocument).where(LibraryDocument.parent_id.is_(None)))
-        await s.execute(delete(LibraryDocument).where(LibraryDocument.parent_id == bundle.id))
-        await s.execute(delete(ImportJob).where(ImportJob.id != bundle.import_job_id))
-        return bundle.id
-
-    bundle_id = db(as_before_splitting_existed)
-    admin_client.post("/admin/library/bulk", data={"ids": [str(bundle_id)], "action": "split"})
-    names = sorted(j.original_filename for j in db(lambda s: s.scalars(select(ImportJob))))
-    assert names == ["Tuyển tập đề Toán – Đề số 1.pdf", "Tuyển tập đề Toán – Đề số 2.pdf"]
 
 
 def _scanned(texts: list[str]) -> bytes:

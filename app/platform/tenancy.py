@@ -74,3 +74,12 @@ async def system_job_transaction(
             await set_role(session, role)
         await set_system_job(session, job)
         yield session
+
+
+async def active_tenant_ids(role: DbRole = DbRole.APP_RW) -> list[uuid.UUID]:
+    """The ACTIVE tenants, for a background job that works tenant by tenant inside normal RLS (`tenants` is the
+    registry every runtime role may read; it has no row policy)."""
+    async with SessionLocal() as session, session.begin():
+        await set_role(session, role)
+        rows = await session.execute(text("SELECT id FROM tenants WHERE status = 'ACTIVE' ORDER BY id"))
+        return list(rows.scalars())

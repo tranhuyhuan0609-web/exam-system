@@ -3,13 +3,12 @@
 import asyncio
 
 import pytest
-from sqlalchemy import update
 
 from app import worker
-from app.models import AttemptStatus, ExamAttempt
 from app.modules.outbox.public import ConsumerRegistry, RelayStats
 from app.platform.tenancy import DbRole
-from tests.test_attempts import attempt_id_from, exam_id, start, student  # noqa: F401  (fixtures)
+
+V113_LOOPS = ["v113_expiry_loop", "outbox_relay_loop", "v113_essay_loop", "v113_audit_loop", "v113_crawl_loop"]
 
 
 def names(loops) -> list[str]:
@@ -19,12 +18,12 @@ def names(loops) -> list[str]:
 def test_the_v113_loops_always_run():
     for enabled, backlog in ((True, False), (False, True), (False, False)):
         loops = names(worker.select_loops(legacy_enabled=enabled, backlog=backlog))
-        assert loops[:2] == ["v113_expiry_loop", "outbox_relay_loop"]
+        assert loops[: len(V113_LOOPS)] == V113_LOOPS
 
 
 def test_all_v1_loops_run_when_the_legacy_flag_is_on():
     loops = names(worker.select_loops(legacy_enabled=True, backlog=False))
-    assert loops[2:] == [
+    assert loops[len(V113_LOOPS) :] == [
         "ai_jobs_loop",
         "ai_jobs_loop",
         "auto_submit_loop",
@@ -36,8 +35,8 @@ def test_all_v1_loops_run_when_the_legacy_flag_is_on():
 
 def test_with_the_flag_off_v1_only_drains_its_backlog_and_never_audits_the_bank():
     drain = names(worker.select_loops(legacy_enabled=False, backlog=True))
-    assert drain[2:] == ["ai_jobs_loop", "auto_submit_loop", "essay_grading_loop"]
-    assert names(worker.select_loops(legacy_enabled=False, backlog=False)) == ["v113_expiry_loop", "outbox_relay_loop"]
+    assert drain[len(V113_LOOPS) :] == ["ai_jobs_loop", "auto_submit_loop", "essay_grading_loop"]
+    assert names(worker.select_loops(legacy_enabled=False, backlog=False)) == V113_LOOPS
 
 
 def test_expiry_sweeps_in_batches_until_one_comes_back_short(monkeypatch):
@@ -74,18 +73,6 @@ def test_the_relay_runs_once_a_consumer_is_registered(monkeypatch):
     monkeypatch.setattr(worker, "default_registry", registry)
     monkeypatch.setattr(worker, "run_outbox_relay", fake)
     assert asyncio.run(worker.outbox_relay_once()) == 3
-
-
-def test_legacy_backlog_follows_the_v1_attempts(student, db, exam_id):  # noqa: F811
-    assert asyncio.run(worker.legacy_backlog()) is False
-    attempt_id = attempt_id_from(start(student, exam_id))
-    assert asyncio.run(worker.legacy_backlog()) is True, "an attempt in progress is V1 work left to finish"
-    db(
-        lambda s: s.execute(
-            update(ExamAttempt).where(ExamAttempt.id == attempt_id).values(status=AttemptStatus.SUBMITTED)
-        )
-    )
-    assert asyncio.run(worker.legacy_backlog()) is False
 
 
 @pytest.mark.parametrize("flag", [True, False])

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.grading.internal.result_view import get_attempt_grade_view
 from app.modules.grading.internal.service import (
     AppealRecord,
     GradeRecord,
@@ -157,6 +158,79 @@ def _service_error(exc: Exception, request: Request, correlation_id: str) -> JSO
             extensions={"reason": exc.code},
         )
     return _problem(PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id)
+
+
+class ResultItemResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_version_id: str | None
+    section_code: str | None
+    item_type: str | None
+    status: str | None
+    is_correct: bool | None
+    points: float
+    earned_points: float
+    max_points: float
+    rubric_feedback: str | None
+    reference_solution: str | None
+    graded_by_ai: bool
+    difficulty_level: str | None
+
+
+class ResultSectionResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")  # also keeps the stored strings `earned`, `max`, `items`
+
+    score: float
+    max_points: float
+    item_count: int
+
+
+class AttemptGradeResponse(BaseModel):
+    """The current grade of an attempt as a result page reads it (scores as numbers)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_id: uuid.UUID
+    grade_id: uuid.UUID
+    revision_no: int
+    grade_reason: str
+    total_score: float
+    max_score: float
+    section_breakdown: dict[str, ResultSectionResponse]
+    items: list[ResultItemResponse]
+    graded_at: datetime
+    released_at: datetime | None
+    visible_because: Literal["RELEASED", "REVEAL_POLICY", "SELF_PRACTICE", "STAFF"]
+    pending_essay_count: int
+
+
+@router.get("/attempts/{attempt_id}/grade", response_model=AttemptGradeResponse)
+async def get_attempt_grade(attempt_id: uuid.UUID, request: Request, credentials: OptionalBearer = None) -> Any:
+    """The current grade of an attempt: for the learner who sat it once the grade may be shown (released, or the
+    assignment's reveal policy allows it, or a self-practice sitting), for the class's teacher and the tenant's
+    administrators. 404: no such attempt for the caller, or not graded yet; 409 `GRADE_NOT_RELEASED`: graded, not
+    shown to the learner yet."""
+    actor, correlation_id, err = _authenticate(request, credentials, grader=False)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            view = await get_attempt_grade_view(
+                session,
+                attempt_id,
+                tenant_id=actor.tenant_id,
+                user_id=actor.user_id,
+                membership_id=actor.membership_id,
+                roles={r.upper() for r in actor.roles},
+            )
+    except (GradingNotFoundError, GradingConflictError) as exc:
+        return _service_error(exc, request, correlation_id)
+    return AttemptGradeResponse(
+        **{f: getattr(view, f) for f in AttemptGradeResponse.model_fields if f not in ("section_breakdown", "items")},
+        section_breakdown={k: ResultSectionResponse(**v) for k, v in view.section_breakdown.items()},
+        items=[ResultItemResponse(**i) for i in view.items],
+    )
 
 
 @router.post("/attempts/{attempt_id}/grade", response_model=GradeResponse, status_code=status.HTTP_201_CREATED)

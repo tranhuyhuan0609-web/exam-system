@@ -16,6 +16,7 @@ from app.infrastructure.pdf_engine import (
     TextLine,
     cluster_rects,
 )
+from app.modules.parsers.internal.tcvn3 import looks_like_tcvn3, repair_tcvn3_text
 
 # Strict Roman numeral tokens (uppercase only) + Arabic numbers so normal prose like "Câu vì" never splits.
 _ROMAN_NUMERALS: dict[str, int] = {
@@ -130,7 +131,9 @@ _SYMBOL_PUA_MAP: dict[str, str] = {
 }
 
 # Unmistakable TCVN3 markers (characters outside standard UTF-8 Vietnamese words) and absence of UTF-8 Vietnamese accents.  # noqa: E501
-_TCVN3_TRIGGER_RE = re.compile(r"(?:ÑEÀ|KIEÅM|®|[\u00b5-\u00b9\u00a8\u00a9\u00ab\u00ac\u00ae\u00df\u00e4-\u00f9\u00fb\u00fe])")  # noqa: E501
+_TCVN3_TRIGGER_RE = re.compile(
+    r"(?:ÑEÀ|KIEÅM|®|[\u00b5-\u00b9\u00a8\u00a9\u00ab\u00ac\u00ae\u00df\u00e4-\u00f9\u00fb\u00fe])"
+)  # noqa: E501
 _UTF8_VIET_LOWER_RE = re.compile(r"[àáâãèéêìíòóôõùúýăđĩũơư\u1ea0-\u1ef9]")
 _TCVN3_DIGRAPH_MAP: dict[str, str] = {
     "ÑEÀ": "ĐỀ",
@@ -221,6 +224,8 @@ def _normalize_line_text(text: str) -> str:
     text = text.replace("\xa0", " ").replace("\u200b", "")
     if not _UTF8_VIET_LOWER_RE.search(text) and _TCVN3_TRIGGER_RE.search(text):
         text = _TCVN3_SINGLE_PASS_RE.sub(lambda m: _TCVN3_DIGRAPH_MAP[m.group(0)], text)
+    elif looks_like_tcvn3(text):  # TCVN3 (ABC) proper: ".VnTime" papers read as Latin-1 ("®iÖn trë")
+        text = repair_tcvn3_text(text)
     text = unicodedata.normalize("NFC", text)
     return re.sub(r"[ \t]+", " ", text).strip()
 
@@ -543,9 +548,7 @@ def _merge_visual_rows(lines: list[TextLine]) -> list[TextLine]:
     return sorted(merged_lines, key=lambda ln: (ln.rect.y0, ln.rect.x0))
 
 
-def _extract_mcq_options_from_line(
-    line_text: str, *, allow_non_a_start: bool
-) -> tuple[str, list[tuple[str, str]]]:
+def _extract_mcq_options_from_line(line_text: str, *, allow_non_a_start: bool) -> tuple[str, list[tuple[str, str]]]:
     matches = list(_MCQ_OPTION_SPLIT_RE.finditer(line_text))
     if not matches:
         return line_text.strip(), []
@@ -719,8 +722,10 @@ def _finalize_question(
     is_short_section = "trả lời ngắn" in sec_hint or "tra loi ngan" in sec_hint or "short" in sec_hint
     is_tf_section = "đúng sai" in sec_hint or "dung sai" in sec_hint or "true_false" in sec_hint
 
-    if len(wq.tf_by_key) == 4 and set(wq.tf_by_key.keys()) == {"a", "b", "c", "d"} and (
-        is_tf_section or not wq.has_numbered_subparts
+    if (
+        len(wq.tf_by_key) == 4
+        and set(wq.tf_by_key.keys()) == {"a", "b", "c", "d"}
+        and (is_tf_section or not wq.has_numbered_subparts)
     ):
         item_type = "CLUSTER_TRUE_FALSE"
         options = tuple(wq.tf_by_key[k] for k in ("a", "b", "c", "d"))
@@ -730,12 +735,12 @@ def _finalize_question(
         options = tuple(wq.options_by_key[k] for k in ordered_keys)
         if paired and len(paired.strip()) <= 4:
             paired = paired.strip().upper()
-    elif not wq.has_numbered_subparts and not (wq.points is not None and wq.points >= 1.5) and (
-        is_short_section
-        or (
-            paired is not None
-            and len(paired) <= 16
-            and _NUMERIC_ONLY_RE.fullmatch(paired.strip()) is not None
+    elif (
+        not wq.has_numbered_subparts
+        and not (wq.points is not None and wq.points >= 1.5)
+        and (
+            is_short_section
+            or (paired is not None and len(paired) <= 16 and _NUMERIC_ONLY_RE.fullmatch(paired.strip()) is not None)
         )
     ):
         item_type = "SHORT_NUMERIC"
@@ -878,9 +883,8 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
             width_pt, height_pt = pdf.page_size(page_idx)
 
             raw_peek = pdf.lines(page_idx)
-            has_official_header_p1 = (
-                page_idx == 0
-                and any(_OFFICIAL_HEADER_MARKER_RE.search(_normalize_line_text(ln.text)) for ln in raw_peek[:14])
+            has_official_header_p1 = page_idx == 0 and any(
+                _OFFICIAL_HEADER_MARKER_RE.search(_normalize_line_text(ln.text)) for ln in raw_peek[:14]
             )
 
             page_tables = [t for t in pdf.tables(page_idx) if _is_real_text_table(t)]
@@ -894,9 +898,7 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
 
             exclude_rects = fig_rects + table_rects
             filtered_lines = [
-                ln
-                for ln in pdf.lines(page_idx, exclude=exclude_rects)
-                if not _is_stray_diagram_label(ln, fig_rects)
+                ln for ln in pdf.lines(page_idx, exclude=exclude_rects) if not _is_stray_diagram_label(ln, fig_rects)
             ]
             visual_lines = _merge_visual_rows(filtered_lines)
 
@@ -1113,9 +1115,7 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 page_questions_order.append(current_q)
             if page_no == current_q.page_number:
                 current_q.primary_rects.append(item.rect)
-            q_end_y_on_page[current_q.question_no] = max(
-                q_end_y_on_page.get(current_q.question_no, 0.0), item.y1
-            )
+            q_end_y_on_page[current_q.question_no] = max(q_end_y_on_page.get(current_q.question_no, 0.0), item.y1)
 
             ans_line = _INLINE_ANSWER_LINE_RE.match(txt)
             if ans_line:
@@ -1141,9 +1141,7 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 if prefix:
                     if current_q.option_order:
                         last_key = current_q.option_order[-1]
-                        current_q.options_by_key[last_key] = (
-                            f"{current_q.options_by_key[last_key]} {prefix}".strip()
-                        )
+                        current_q.options_by_key[last_key] = f"{current_q.options_by_key[last_key]} {prefix}".strip()
                     else:
                         current_q.stem_lines.append(prefix)
                 for key, val in inline_opts:
@@ -1152,9 +1150,7 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                     current_q.options_by_key[key] = val
             elif current_q.option_order:
                 last_key = current_q.option_order[-1]
-                current_q.options_by_key[last_key] = (
-                    f"{current_q.options_by_key[last_key]} {txt}".strip()
-                )
+                current_q.options_by_key[last_key] = f"{current_q.options_by_key[last_key]} {txt}".strip()
             else:
                 current_q.stem_lines.append(txt)
 

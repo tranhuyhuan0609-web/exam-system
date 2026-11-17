@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +21,11 @@ from app.modules.authoring.public import (
     load_asset_catalog,
     materialize_version_blocks,
     validate_content_version,
+)
+from app.modules.content.internal.preview import (
+    ContentPreviewNotFoundError,
+    build_content_preview,
+    locate_content_preview,
 )
 from app.modules.content.internal.service import (
     ContentConflictError,
@@ -309,3 +314,36 @@ async def post_publish_content_version(
         event_id=result.event_id,
         linked_asset_ids=list(result.linked_asset_ids),
     )
+
+
+@router.get(
+    "/content/{content_item_id}/preview.pdf",
+    responses={200: {"content": {"application/pdf": {}}, "description": "at most the first 2 pages"}},
+)
+async def get_content_preview_pdf(
+    content_item_id: uuid.UUID, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """The first 2 pages of a published document, with a preview banner, for any member who can see the item
+    (its own tenant's or a published system item). The full PDF is never served here."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    try:
+        actor = verify_actor(request, credentials)
+    except AuthTokenError as exc:
+        return _problem(PlatformErrorCode.UNAUTHORIZED, str(exc), request, correlation_id)
+    except TenantSpoofingError as exc:
+        return _problem(PlatformErrorCode.FORBIDDEN, str(exc), request, correlation_id)
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            source = await locate_content_preview(session, item_id=content_item_id)
+        preview = await build_content_preview(source)  # storage and slicing with no transaction open
+    except ContentPreviewNotFoundError as exc:
+        return _problem(PlatformErrorCode.NOT_FOUND, str(exc), request, correlation_id)
+    headers = {
+        "Content-Disposition": f'inline; filename="xem-thu-{content_item_id}.pdf"',
+        "Cache-Control": "private, max-age=300",
+        "X-Correlation-Id": correlation_id,
+        "X-Access-Tier": preview.source.access_tier,
+    }
+    if preview.total_pages is not None:
+        headers["X-Total-Pages"] = str(preview.total_pages)
+    return Response(content=preview.pdf, media_type="application/pdf", headers=headers)

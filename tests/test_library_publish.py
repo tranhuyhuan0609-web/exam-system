@@ -211,16 +211,3 @@ def test_chromium_prints_the_paper():
     assert "Câu 1." in text and "Họ, tên thí sinh" in text and "Trang 1/1" in text
 
 
-def test_the_paper_and_its_answer_copy_point_at_each_other(db, admin_client):
-    job_id, _, _ = _library_import(db, [_draft(n) for n in range(1, 7)])
-    printer = FakePrinter()
-    exam_id = _publish(db, job_id, printer)
-    copies = {
-        d.title: d.id
-        for d in db(lambda s: s.scalars(select(LibraryDocument).where(LibraryDocument.exam_id == exam_id)))
-    }
-    paper, answers = copies["THPTQG-Toán-001"], copies["THPTQG-Toán-001 – Đáp án"]
-    page = admin_client.get("/library", params={"section": "de-thi", "folder": "Đề thi 2024/Toán (mã đề 10x)"}).text
-    assert f'href="/library/{answers}/view" target="_blank" rel="noopener">📝 Đáp án' in page
-    assert f'href="/library/{paper}/view" target="_blank" rel="noopener">📄 Đề' in page
-    assert printer.footers == ["Đề THPTQG-Toán-001", "THPTQG-Toán-001 – Đáp án · đáp án của đề THPTQG-Toán-001"]

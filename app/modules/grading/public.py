@@ -8,6 +8,13 @@ from app.modules.grading.internal.consumer import (
     grade_closed_attempt,
     register_grading_consumers,
 )
+from app.modules.grading.internal.essay_ai import (
+    MAX_AI_TRIES as ESSAY_MAX_AI_TRIES,
+)
+from app.modules.grading.internal.essay_ai import (
+    grade_pending_essays_once,
+    round_points,
+)
 from app.modules.grading.internal.scoring import (
     TF4_SCORING_MAP,
     AnswerKey,
@@ -41,6 +48,9 @@ from app.modules.grading.internal.service import (
 )
 
 __all__ = [
+    "ESSAY_MAX_AI_TRIES",
+    "grade_pending_essays_once",
+    "round_points",
     "GRADED_ON_EVENTS",
     "GRADING_CONSUMER_NAME",
     "TF4_SCORING_MAP",

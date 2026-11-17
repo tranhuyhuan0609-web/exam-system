@@ -1066,3 +1066,16 @@ async def ingest_question(
             raise
         return IngestedQuestion(question=question, version=version, created=True)
     raise QuestionConflictError("STABLE_CODE_TAKEN", f"stable_code {stable_code!r} is taken twice over")
+
+
+async def difficulty_levels_of(session: AsyncSession, version_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """`{question_version_id: difficulty_level}` for the versions the transaction may see (a result report's
+    breakdown by level); no answer is read."""
+    if not version_ids:
+        return {}
+    rows = await session.execute(
+        select(QuestionVersion.id, Question.difficulty_level)
+        .join(Question, Question.id == QuestionVersion.question_id)
+        .where(QuestionVersion.id.in_(list(version_ids)))
+    )
+    return {r.id: r.difficulty_level for r in rows}

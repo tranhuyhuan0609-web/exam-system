@@ -1,19 +1,19 @@
+"""The API process: the V11.3 /api/v1 modules only (the V1 server-rendered site is gone; Next.js is the only UI).
+
+Every error is JSON (FastAPI's handlers). Sign-in is a JWT (`POST /api/v1/auth/login`): no session cookie is set.
+"""
+
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, Request, Response, status
-from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
-from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import get_settings
 from app.db import SessionLocal
-from app.deps import LoginRequired, SessionDep, get_current_user
 from app.modules.access.router import router as access_router
 from app.modules.ai_gateway.router import router as ai_gateway_router
 from app.modules.analytics.router import router as analytics_router
@@ -63,7 +63,6 @@ from app.modules.teacher_copilot.router import router as teacher_copilot_router
 from app.modules.tutor.router import router as tutor_router
 from app.modules.vertical_packs.router import router as vertical_packs_router
 from app.platform.branding import BRAND_NAME, BRAND_SEO_DESCRIPTION
-from app.templating import templates
 
 settings = get_settings()
 # PII keys: the process-wide default stays in memory (dev, tests) unless KEY_SERVICE_BACKEND names a durable one.
@@ -137,15 +136,6 @@ app = FastAPI(
     openapi_url="/openapi.json" if is_dev else None,
 )
 app.add_middleware(CSRFProtectMiddleware)
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=settings.secret_key,
-    session_cookie="exam_session",
-    max_age=settings.session_max_age_seconds,
-    same_site="lax",  # keeps the cookie off cross-site POSTs (basic CSRF protection)
-    https_only=settings.session_https_only,
-)
-app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 # Local storage only: question figures and 2-page PDF previews are public; uploads and pages are never mounted.
 if settings.storage_backend == "local":
     _figures = Path(settings.data_dir) / "media" / "figures"
@@ -154,21 +144,6 @@ if settings.storage_backend == "local":
     _previews = Path(settings.data_dir) / "media" / "previews"
     _previews.mkdir(parents=True, exist_ok=True)
     app.mount("/media/previews", StaticFiles(directory=_previews), name="previews")
-
-if settings.legacy_html_enabled:
-    # imported only here: a pilot with LEGACY_HTML_ENABLED=false never loads the V1 router tree
-    from app.routers import admin, auth, library, maker, plans, student, teacher
-
-    for _legacy_router in (
-        student.router,
-        teacher.router,
-        maker.router,
-        library.router,
-        plans.router,
-        auth.router,
-        admin.router,
-    ):
-        app.include_router(_legacy_router)
 
 # V11.3 /api/v1 modules (JWT bearer auth; tenant context bound per transaction for RLS).
 for _module_router in (
@@ -223,34 +198,15 @@ for _module_router in (
     app.include_router(_module_router)
 
 
-@app.exception_handler(LoginRequired)
-async def login_required_handler(request: Request, exc: LoginRequired):
-    return RedirectResponse(f"/login?next={quote(exc.next_url)}", status.HTTP_303_SEE_OTHER)
-
-
-@app.exception_handler(StarletteHTTPException)
-async def html_error_handler(request: Request, exc: StarletteHTTPException):
-    # JSON errors for API/health endpoints, a friendly HTML page for everything else.
-    if request.url.path.startswith(("/api/", "/health")):
-        return await http_exception_handler(request, exc)
-    async with SessionLocal() as session:
-        user = await get_current_user(request, session)
-    return templates.TemplateResponse(
-        request,
-        "error.html",
-        {"user": user, "status_code": exc.status_code, "detail": exc.detail},
-        status_code=exc.status_code,
-    )
-
-
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
 
 
 @app.get("/health/db")
-async def health_db(session: SessionDep) -> dict:
-    await session.execute(text("SELECT 1"))
+async def health_db() -> dict:
+    async with SessionLocal() as session:
+        await session.execute(text("SELECT 1"))
     return {"status": "ok", "database": "up"}
 
 

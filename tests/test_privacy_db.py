@@ -149,16 +149,6 @@ def test_the_legacy_table_was_renamed_with_its_keys_and_foreign_keys():
     assert run(_scalar(on_new_users, children=legacy_children)) == 0
 
 
-def test_the_legacy_login_still_works(client, make_user):
-    make_user("legacy@example.com", "password123")
-    response = client.post(
-        "/login", data={"email": "legacy@example.com", "password": "password123"}, follow_redirects=False
-    )
-    assert response.status_code in (302, 303)
-    assert run(_scalar("SELECT count(*) FROM legacy_users WHERE email = 'legacy@example.com'")) == 1
-    assert run(_scalar("SELECT count(*) FROM users")) == 0
-
-
 @pytest.mark.parametrize("table", ["memberships", "parental_consents", "erasure_certificates"])
 def test_tenant_tables_use_the_strict_policy(table):
     assert run(_scalar("SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE relname = :t", t=table))

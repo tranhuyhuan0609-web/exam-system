@@ -182,6 +182,43 @@ async def _load_crawler_source(
     return _source_view(row)
 
 
+@dataclass(frozen=True, slots=True)
+class CrawlerSourceListItem:
+    source: CrawlerSourceView
+    url_count: int
+    last_fetched_at: datetime | None
+
+
+async def list_crawler_sources(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    policy_status: str | None = None,
+    limit: int = 200,
+) -> list[CrawlerSourceListItem]:
+    """The WEB_CRAWLER sources of the tenant, newest first, with how many URLs each holds and when one was last
+    fetched (RLS keeps the list to the transaction's tenant; `tenant_id` is checked too)."""
+    rows = (
+        (
+            await session.execute(
+                text(
+                    "SELECT s.id, s.tenant_id, s.source_type, s.name, s.base_uri, s.adapter_key, s.config_json, "
+                    "       s.rights_status, s.policy_status, s.created_at, "
+                    "       count(u.id) AS url_count, max(u.last_fetched_at) AS last_fetched_at "
+                    "FROM sources s LEFT JOIN crawl_urls u ON u.source_id = s.id AND u.tenant_id = s.tenant_id "
+                    "WHERE s.tenant_id = :tid AND s.source_type = 'WEB_CRAWLER' "
+                    "  AND (CAST(:ps AS varchar) IS NULL OR s.policy_status = CAST(:ps AS varchar)) "
+                    "GROUP BY s.id ORDER BY s.created_at DESC, s.id LIMIT :n"
+                ),
+                {"tid": tenant_id, "ps": policy_status, "n": max(1, min(limit, 500))},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return [CrawlerSourceListItem(_source_view(r), int(r["url_count"]), r["last_fetched_at"]) for r in rows]
+
+
 def _build_policy(src: CrawlerSourceView) -> CrawlSourcePolicy:
     if src.policy_status != "ACTIVE":
         raise CrawlerPolicyBlockedError("SOURCE_PAUSED", f"crawler source status is {src.policy_status}")

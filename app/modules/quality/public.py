@@ -6,6 +6,14 @@ from app.modules.quality.internal.answers import (
     canonicalize_numeric_answer,
     enforce_subject_lock,
 )
+from app.modules.quality.internal.audit_jobs import (
+    AuditPassStats,
+    AuditState,
+    heal_text,
+    run_audit_jobs_once,
+    run_job1_healer,
+    run_job2_double_blind,
+)
 from app.modules.quality.internal.sympy_runner import (
     DISALLOWED_CHARACTER,
     DISALLOWED_IDENTIFIER,
@@ -29,6 +37,12 @@ from app.modules.quality.internal.sympy_runner import (
 from app.modules.quality.internal.sympy_sandbox_worker import ALLOWED_SYMPY_NAMES
 
 __all__ = [
+    "AuditPassStats",
+    "AuditState",
+    "heal_text",
+    "run_audit_jobs_once",
+    "run_job1_healer",
+    "run_job2_double_blind",
     "ALLOWED_SYMPY_NAMES",
     "DEFAULT_MATH_PROBABILITY_KEYWORDS",
     "DISALLOWED_CHARACTER",

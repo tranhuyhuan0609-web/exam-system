@@ -48,7 +48,7 @@ from app.modules.drive_sync.internal.service import (
     DriveSyncValidationError,
 )
 from app.modules.ingestion.public import IngestionValidationError, submit_import
-from app.modules.parsers.public import extract_exam_structure_from_asset
+from app.modules.parsers.public import extract_docx_plain_text, extract_exam_structure_from_asset, split_study_guide
 from app.modules.questions.public import (
     PreparedQuestion,
     RawQuestion,
@@ -70,7 +70,8 @@ SOLVE_CONCURRENCY = 4
 MODES = ("AUTO", "QUESTIONS", "DOCUMENTS")
 QUESTION_RIGHTS = frozenset({"OWNED", "LICENSED", "ALLOWED_DERIVATIVE"})
 _FOLDER_ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
-_DOCUMENT_TEXT_CHARS = 8000
+_DOCUMENT_TEXT_CHARS = 100_000  # a topic file is kept whole and cut into blocks
+_DOCUMENT_PAGES = 40
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,13 +199,41 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:60] or "tai-lieu"
 
 
-def _pdf_text(raw: bytes, *, pages: int = 5) -> str:
+def _pdf_text(raw: bytes, *, pages: int = _DOCUMENT_PAGES) -> str:
     try:
         with PDFEngineAdapter.open(raw) as pdf:
             text_out = "\n".join(pdf.text(i) for i in range(min(pages, pdf.page_count)))
     except (PDFEngineError, PDFPasswordRequired):
         return ""
     return re.sub(r"[ \t]+", " ", text_out).strip()[:_DOCUMENT_TEXT_CHARS]
+
+
+def _document_text(raw: bytes, mime_type: str) -> str:
+    if mime_type == PDF_MIME:
+        return _pdf_text(raw)
+    return extract_docx_plain_text(raw)[:_DOCUMENT_TEXT_CHARS]
+
+
+def study_guide_blocks(text: str, *, title: str, source: dict[str, str]) -> tuple[ContentBlockDraft, ...]:
+    """The theory of a topic file as B01 blocks (THEORY_SUMMARY, FORMULA_BOX, METHOD_STEPS, TIP_WARNING), cut at its
+    headings by A05 `split_study_guide`; a file without headings is one THEORY_SUMMARY, as before."""
+    blocks = list(split_study_guide(text).blocks) if text else []
+    if not blocks:
+        return (
+            ContentBlockDraft(
+                block_order=0,
+                block_type=ContentBlockType.THEORY_SUMMARY,
+                payload_json={"text": text or title, "source": source},
+            ),
+        )
+    return tuple(
+        ContentBlockDraft(
+            block_order=n,
+            block_type=ContentBlockType(b.block_type),
+            payload_json={**({"heading": b.heading} if b.heading else {}), "text": b.text, "source": source},
+        )
+        for n, b in enumerate(blocks)
+    )
 
 
 def _raw_questions(raw: bytes, mime_type: str, filename: str) -> list[RawQuestion]:
@@ -336,7 +365,7 @@ async def fetch_and_ingest_folder(
         if d.is_exam:
             d.prepared = await solve_many(solver, d.questions, hints, concurrency=SOLVE_CONCURRENCY)
         else:
-            d.document_text = await asyncio.to_thread(_pdf_text, d.raw) if d.item.mime_type == PDF_MIME else ""
+            d.document_text = await asyncio.to_thread(_document_text, d.raw, d.item.mime_type)
 
     # phase 3: one short transaction per file
     for d in todo:
@@ -409,15 +438,8 @@ async def fetch_and_ingest_folder(
                 slug=f"gdrive-{_slug(item.name)}-{item.id[:8].lower()}",
                 title=item.name[:500],
                 summary_md=(body[:480] + "…") if len(body) > 480 else (body or None),
-                blocks=(
-                    ContentBlockDraft(
-                        block_order=0,
-                        block_type=ContentBlockType.THEORY_SUMMARY,
-                        payload_json={
-                            "text": body or item.name,
-                            "source": {"drive_file_id": item.id, "document_version_id": str(dv_id)},
-                        },
-                    ),
+                blocks=study_guide_blocks(
+                    body, title=item.name, source={"drive_file_id": item.id, "document_version_id": str(dv_id)}
                 ),
                 rights_status=rights,
             )

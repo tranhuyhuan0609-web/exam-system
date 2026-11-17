@@ -16,6 +16,12 @@ from app.modules.classes.internal.roster import (
 )
 
 if TYPE_CHECKING:
+    from app.modules.classes.internal.invites import (
+        ClassInvitePreview,
+        InviteNotFoundError,
+        normalize_invite_code,
+        resolve_class_invite,
+    )
     from app.modules.classes.internal.service import (
         ClassConflictError,
         ClassMemberView,
@@ -65,8 +71,17 @@ _SERVICE_EXPORTS = frozenset(
 )
 
 
+_INVITE_EXPORTS = frozenset(
+    {"ClassInvitePreview", "InviteNotFoundError", "normalize_invite_code", "resolve_class_invite"}
+)
+
+
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid importing ORM models."""
+    if name in _INVITE_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.classes.internal.invites"), name)
+        globals()[name] = value
+        return value
     if name in _SERVICE_EXPORTS:
         service_mod = importlib.import_module("app.modules.classes.internal.service")
         value = getattr(service_mod, name)
@@ -77,6 +92,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ClassConflictError",
+    "ClassInvitePreview",
     "ClassMemberState",
     "ClassMemberStatus",
     "ClassMemberView",
@@ -87,6 +103,7 @@ __all__ = [
     "ClassView",
     "ClassroomPolicyError",
     "GroupView",
+    "InviteNotFoundError",
     "add_class_member",
     "can_manage_class",
     "create_class",
@@ -99,8 +116,10 @@ __all__ = [
     "is_class_participant",
     "list_classes",
     "list_groups",
+    "normalize_invite_code",
     "rejoin_class",
     "remove_class_member",
+    "resolve_class_invite",
     "soft_leave_class",
     "to_class_member_state",
 ]

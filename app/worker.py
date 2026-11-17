@@ -39,10 +39,13 @@ from app.application.similar import make_variants
 from app.attempts import finalize_expired
 from app.config import get_settings
 from app.db import SessionLocal
+from app.infrastructure.ai_solver import AiSolver
 from app.infrastructure.storage import StorageError, get_storage
 from app.models import AttemptStatus, ExamAttempt, GradingStatus, ImportJob, JobStatus
-from app.modules.grading.public import register_grading_consumers
+from app.modules.crawler.public import process_crawl_queue_once
+from app.modules.grading.public import grade_pending_essays_once, register_grading_consumers
 from app.modules.outbox.public import default_registry, run_outbox_relay
+from app.modules.quality.public import AuditState, run_audit_jobs_once, verify_numeric_answer
 from app.ops.attempt_expiry import expire_overdue_attempts
 from app.pipeline.adapters.ai_chain import DbUsage
 
@@ -56,6 +59,10 @@ V113_EXPIRY_SECONDS = 60  # attempts of the V11.3 `attempts` table: the deadline
 OUTBOX_RELAY_SECONDS = 2
 OUTBOX_BATCH = 100
 ESSAY_SECONDS = 5
+V113_ESSAY_SECONDS = 15  # AI essay grading of V11.3 grades (RUBRIC_AI revisions)
+V113_AUDIT_SECONDS = 60  # Job 1 healer + Job 2 double-blind on newly imported questions
+V113_CRAWL_SECONDS = 10  # site crawls: a few queued pages per tenant per pass (each domain keeps its own interval)
+V113_CRAWL_BATCH = 5
 # A PROCESSING job untouched for this long belongs to a worker that died; put it back in the queue.
 STALE_AFTER = timedelta(minutes=15)
 # Background self-healing and auto-verification pipeline intervals
@@ -372,6 +379,69 @@ async def v113_expiry_loop() -> None:
         await asyncio.sleep(V113_EXPIRY_SECONDS)
 
 
+_essay_failures: dict = {}
+_audit_state = AuditState()
+
+
+def v113_solver() -> AiSolver:
+    """The shared AI solver of the V11.3 jobs (SymPy sandbox as the numeric cross-check)."""
+    return AiSolver(numeric_checker=verify_numeric_answer)
+
+
+async def v113_essay_grading_once() -> int:
+    """Score the pending ESSAY items of every tenant (AI outside any transaction); returns the revisions written."""
+    return await grade_pending_essays_once(v113_solver(), failures=_essay_failures)
+
+
+async def v113_essay_loop() -> None:
+    while True:
+        try:
+            if written := await v113_essay_grading_once():
+                log.info("AI graded the essays of %s V11.3 grade(s)", written)
+        except Exception:
+            log.exception("V11.3 essay grading failed")
+        await asyncio.sleep(V113_ESSAY_SECONDS)
+
+
+async def v113_audit_once() -> None:
+    """Job 1 (font / LaTeX / topic, free) then Job 2 (double-blind key check, AI) on new questions of every tenant."""
+    stats = await run_audit_jobs_once(v113_solver(), state=_audit_state)
+    if stats.healed or stats.tagged or stats.checked:
+        log.info("Question audit: %s", stats)
+
+
+async def v113_audit_loop() -> None:
+    while True:
+        try:
+            await v113_audit_once()
+        except Exception:
+            log.exception("V11.3 question audit failed")
+        await asyncio.sleep(V113_AUDIT_SECONDS)
+
+
+async def v113_crawl_once() -> int:
+    """One pass of every tenant's site-crawl queue (listings queue their links, question pages become DRAFTs)."""
+    from app.platform.tenancy import active_tenant_ids
+
+    done = 0
+    for tenant_id in await active_tenant_ids():
+        stats = await process_crawl_queue_once(tenant_id, v113_solver(), limit=V113_CRAWL_BATCH)
+        done += stats.listings + stats.details
+        if stats.failed:
+            log.warning("Crawl queue of tenant %s: %s", tenant_id, stats.errors[:5])
+    return done
+
+
+async def v113_crawl_loop() -> None:
+    while True:
+        try:
+            if fetched := await v113_crawl_once():
+                log.info("Crawled %s queued page(s)", fetched)
+        except Exception:
+            log.exception("V11.3 crawl queue failed")
+        await asyncio.sleep(V113_CRAWL_SECONDS)
+
+
 _warned_no_consumers = False
 
 
@@ -422,7 +492,7 @@ Loop = Callable[[], Awaitable[None]]
 
 def select_loops(*, legacy_enabled: bool, backlog: bool) -> list[Loop]:
     """The background loops to run: the V11.3 ones always, the V1 ones as the module docstring says."""
-    loops: list[Loop] = [v113_expiry_loop, outbox_relay_loop]
+    loops: list[Loop] = [v113_expiry_loop, outbox_relay_loop, v113_essay_loop, v113_audit_loop, v113_crawl_loop]
     if legacy_enabled:
         loops += [
             ai_jobs_loop,
@@ -459,6 +529,8 @@ async def run(once: bool = False) -> None:
     if once:
         await v113_expire_attempts_once()
         await outbox_relay_once()
+        await v113_essay_grading_once()
+        await v113_audit_once()
         if enabled or backlog:
             await auto_submit_once()
             await essay_grading_once()

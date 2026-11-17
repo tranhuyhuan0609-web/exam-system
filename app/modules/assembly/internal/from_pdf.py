@@ -43,7 +43,7 @@ from app.modules.assembly.internal.service import (
     create_assessment,
     publish_assessment,
 )
-from app.modules.assignments.public import create_assignment
+from app.modules.assignments.public import RevealPolicy, create_assignment
 from app.modules.classes.public import can_manage_class
 from app.modules.ingestion.public import IngestionValidationError, submit_import
 from app.modules.parsers.public import extract_exam_structure_from_asset
@@ -74,6 +74,11 @@ DURATIONS_MINUTES = (15, 30, 45, 60, 90, 120, 150, 180)
 SOLVE_CONCURRENCY = 4
 _PAPER_SHAPES = {"SINGLE_CHOICE": ("A", "B", "C", "D"), "CLUSTER_TRUE_FALSE": ("a", "b", "c", "d")}
 REVIEW_REASON = "Giáo viên tải đề PDF lên để tạo đề thi: giáo viên xác nhận đề và đáp án (teacher PDF upload)"
+
+
+def reveal_policy_for(due_at: datetime | None) -> RevealPolicy:
+    """A teacher's paper shows the learner the result at once, unless the teacher set a due date: then after it."""
+    return RevealPolicy.IMMEDIATE if due_at is None else RevealPolicy.AFTER_DUE
 
 
 class TeacherPaperError(ValueError):
@@ -299,6 +304,7 @@ async def create_paper_from_pdf(
             assignment = await create_assignment(
                 session, tenant_id=tenant_id, assessment_version_id=published.version.id, assigned_by=teacher_id,
                 class_id=class_id, available_from=starts_at, due_at=due_at, max_attempts=1,
+                reveal_policy=reveal_policy_for(due_at),
             )  # fmt: skip
             assignment_id = assignment.id
     return TeacherPaperResult(
