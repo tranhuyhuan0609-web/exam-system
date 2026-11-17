@@ -238,7 +238,9 @@ def build_prompt(req: SolveRequest) -> str:
     )
     transcribe = (
         '"stem_latex": "<đề bài chép lại từ ảnh, công thức Toán/Lý/Hoá đặt trong $...$, bỏ nhãn \'Câu n\', không chép '
-        'hình, không giải>", "options_latex": ["<từng phương án, bỏ nhãn A. B. C. D., đúng thứ tự>"], '
+        'hình, không giải. Xuống dòng bằng ký tự xuống dòng của JSON, bảng chép dạng bảng Markdown>", '
+        '"options_latex": ["<từng phương án, bỏ nhãn A. B. C. D., đúng thứ tự, MỌI công thức đặt trong $...$ '
+        'kể cả khi cả phương án là một công thức>"], '
         if seen
         else ""
     )
@@ -257,13 +259,32 @@ def build_prompt(req: SolveRequest) -> str:
     )
 
 
+_LITERAL_NEWLINES_RE = re.compile(r"(?:\\n)+(?![a-z])")  # "\n" written as two characters, but not LaTeX \neq \nu \nabla
+_FIGURE_TAG_RE = re.compile(r"[ \t]*\[\[FIG_P\d+_\d+\]\][ \t]*")
+_LATEX_COMMAND_RE = re.compile(r"\\[A-Za-z]+|[_^]\{")
+
+
+def clean_transcription(text: str) -> str:
+    """A model's transcription made storable: newlines written as the two characters `\\n` become real ones, and the
+    `[[FIG_P1_0]]` placeholders of the PDF reader (the figure is shown as media next to the text) are removed."""
+    text = _LITERAL_NEWLINES_RE.sub(lambda m: "\n" * min(2, len(m.group(0)) // 2), text)
+    return _FIGURE_TAG_RE.sub(" ", text).strip()
+
+
+def ensure_math_delimiters(option: str) -> str:
+    """An option the model left as bare LaTeX (`\\int_{0}^{2} 3^x dx`) is wrapped in `$...$`, so it renders as maths."""
+    if "$" in option or not _LATEX_COMMAND_RE.search(option):
+        return option
+    return f"${option}$"
+
+
 def _read_transcription(parsed: Mapping[str, Any] | None, req: SolveRequest) -> tuple[str | None, tuple[str, ...]]:
     """The model's reading of the image: used only when it is complete (a stem, and as many options as the request
     has), never half of it. Labels a model copies ("A.") are dropped."""
     if parsed is None:
         return None, ()
     stem = parsed.get("stem_latex")
-    stem_text = stem.strip() if isinstance(stem, str) else ""
+    stem_text = clean_transcription(stem) if isinstance(stem, str) else ""
     if len(stem_text) < max(8, len(req.stem_text.strip()) // 4):
         return None, ()  # shorter than a quarter of the text layer: the model cut it, do not trust it
     raw_options = parsed.get("options_latex")
@@ -271,7 +292,9 @@ def _read_transcription(parsed: Mapping[str, Any] | None, req: SolveRequest) -> 
     if req.options:
         if not isinstance(raw_options, list) or len(raw_options) != len(req.options):
             return stem_text, ()
-        cleaned = [re.sub(r"^\s*[A-Ha-h][.)]\s+", "", str(o)).strip() for o in raw_options]
+        cleaned = [
+            ensure_math_delimiters(clean_transcription(re.sub(r"^\s*[A-Ha-h][.)]\s+", "", str(o)))) for o in raw_options
+        ]
         options = tuple(cleaned) if all(cleaned) else ()
     return stem_text, options
 

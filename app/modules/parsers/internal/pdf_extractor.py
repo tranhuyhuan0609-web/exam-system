@@ -48,8 +48,8 @@ _QUESTION_START_RE = re.compile(
     r"\s*(?:([\.:\)\-–])|(?=\s*\(\s*\d|\s*$|\s+[A-ZÀ-Ỹ0-9\[]))(.*)$",
 )
 _SECTION_HEADER_RE = re.compile(
-    r"^\s*(?:PHẦN|PHAN|PART)\s+([IVXLC0-9]+)\s*[\.:\-–]?\s*(.*)$",
-    re.IGNORECASE,
+    # `Phần II.` / `PHẦN 2:`; never a wrapped line that starts with "phần của ..." (the number is Roman capitals/digits)
+    r"^\s*(?:PHẦN|PHAN|PART|Phần|Phan|Part)\s+([IVXLC]+|\d+)(?![A-Za-zÀ-ỹ])\s*[\.:\-–]?\s*(.*)$"
 )
 _STUDY_EXERCISE_ZONE_RE = re.compile(
     r"^\s*(?:BÀI\s+TẬP\s+TỰ\s+LUẬN|BÀI\s+TẬP\s+TRẮC\s+NGHIỆM|BÀI\s+TẬP\s+RÈN\s+LUYỆN)\s*$",
@@ -78,7 +78,9 @@ _HEADER_WATERMARK_RE = re.compile(
 )
 _OFFICIAL_HEADER_MARKER_RE = re.compile(r"(?:KỲ\s+THI|ĐỀ\s+CHÍNH\s+THỨC|TRẠI\s+HÈ|SỞ\s+GIÁO\s+DỤC)", re.I)
 _POINTS_RE = re.compile(r"\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|diem|pt|pts)\s*\)", re.IGNORECASE)
-_MCQ_OPTION_SPLIT_RE = re.compile(r"(?:^|\s)([A-D])\s*[\.\)]\s+")
+_MCQ_OPTION_SPLIT_RE = re.compile(r"(?:^|\s)([A-D])\s*[\.\)](?=\s|$)")
+_MCQ_OPTION_TIGHT_RE = re.compile(r"(?:^|\s)([A-D])[\.\)](?=\s|$)")
+_ANSWER_BOX_RE = re.compile(r"^\s*Đáp\s*án\s*:\s*$")  # the empty box under a short-answer question, not a key
 _TF_SUB_RE = re.compile(r"^\s*([a-d])\)\s+(.+)$")
 _ESSAY_NUMBERED_SUB_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)?[.)]|[a-d]\.)\s+")
 _NUMERIC_ONLY_RE = re.compile(r"-?[0-9]+(?:[.,][0-9]+)?")
@@ -128,6 +130,47 @@ _SYMBOL_PUA_MAP: dict[str, str] = {
     "\uf02b": "+",
     "\uf03c": "<",
     "\uf03e": ">",
+    # more of the Symbol / MT Extra repertoire that Word equations print (prime, integral, sets, logic, arrows)
+    "\uf0a2": "\u2032",
+    "\uf0b2": "\u2033",
+    "\uf0b6": "\u2202",
+    "\uf0b7": "\u2022",
+    "\uf0c5": "\u2297",
+    "\uf0c6": "\u2205",
+    "\uf0c7": "\u2229",
+    "\uf0c8": "\u222a",
+    "\uf0c9": "\u2283",
+    "\uf0ca": "\u2287",
+    "\uf0cb": "\u2284",
+    "\uf0cc": "\u2282",
+    "\uf0cd": "\u2286",
+    "\uf0ce": "\u2208",
+    "\uf0cf": "\u2209",
+    "\uf0d0": "\u2220",
+    "\uf0d1": "\u2207",
+    "\uf0d5": "\u220f",
+    "\uf0d7": "\u22c5",
+    "\uf0d8": "\u00ac",
+    "\uf0d9": "\u2227",
+    "\uf0da": "\u2228",
+    "\uf0e5": "\u2211",
+    "\uf0f2": "\u222b",
+    "\uf0ab": "\u2194",
+    "\uf0ac": "\u2190",
+    "\uf0ad": "\u2191",
+    "\uf0af": "\u2193",
+    "\uf0dc": "\u21d0",
+    "\uf0dd": "\u21d1",
+    "\uf0df": "\u21d3",
+    "\uf022": "\u2200",
+    "\uf024": "\u2203",
+    "\uf05b": "[",
+    "\uf05d": "]",
+    "\uf07b": "{",
+    "\uf07d": "}",
+    "\uf07c": "|",
+    # the pieces a tall bracket or brace is drawn from carry no text of their own
+    **{chr(code): "" for code in (*range(0xF0E6, 0xF0F0), *range(0xF0F6, 0xF0FF))},
 }
 
 # Unmistakable TCVN3 markers (characters outside standard UTF-8 Vietnamese words) and absence of UTF-8 Vietnamese accents.  # noqa: E501
@@ -221,6 +264,7 @@ def _normalize_line_text(text: str) -> str:
     for pua, repl in _SYMBOL_PUA_MAP.items():
         if pua in text:
             text = text.replace(pua, repl)
+    text = re.sub(r"[\uf000-\uf0ff]", "", text)  # a Symbol-font glyph the map does not know: a box in the stem is worse
     text = text.replace("\xa0", " ").replace("\u200b", "")
     if not _UTF8_VIET_LOWER_RE.search(text) and _TCVN3_TRIGGER_RE.search(text):
         text = _TCVN3_SINGLE_PASS_RE.sub(lambda m: _TCVN3_DIGRAPH_MAP[m.group(0)], text)
@@ -331,6 +375,7 @@ class _WorkingQuestion:
     figure_rects: list[tuple[int, Rect]]
     has_numbered_subparts: bool = False
     is_study_exercise_zone: bool = False
+    has_answer_box: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,6 +397,10 @@ class _RowItem:
 
 def _is_page_frame(rect: Rect, page_w: float, page_h: float) -> bool:
     return rect.width > page_w * 0.80 and rect.height > page_h * 0.72
+
+
+def _is_running_band(rect: Rect, page_w: float, page_h: float) -> bool:
+    return rect.width >= page_w * 0.85 and (rect.y1 <= page_h * 0.14 or rect.y0 >= page_h * 0.86)
 
 
 def _merge_overlapping_rects(rects: list[Rect], pad: float = 10.0) -> list[Rect]:
@@ -443,7 +492,10 @@ def _detect_page_graphics(
         and not _is_page_frame(r, w, h)
         and not any(r.overlap_ratio(tr) >= 0.55 for tr in table_rects)
     ]
-    merged = _merge_overlapping_rects(rasters + vectors, pad=10.0)
+    # A page-wide band at the very top or bottom is the paper's running header/footer decoration, not a figure: left in,
+    # it merges with a real figure next to it and hides the text lines under the merged box (an answer statement `d)`).
+    candidates = [r for r in rasters + vectors if not _is_running_band(r, w, h)]
+    merged = _merge_overlapping_rects(candidates, pad=10.0)
     graphics: list[_PageGraphic] = []
     fig_rects: list[Rect] = []
     fig_idx = 0
@@ -548,8 +600,36 @@ def _merge_visual_rows(lines: list[TextLine]) -> list[TextLine]:
     return sorted(merged_lines, key=lambda ln: (ln.rect.y0, ln.rect.x0))
 
 
+def _sequential_option_matches(line_text: str, *, allow_non_a_start: bool) -> list[re.Match[str]]:
+    """The option labels of a line, in order A, B, C, D. A stray `C .` (an integral's constant, a point) is not one.
+
+    Tight labels (`C.`, no space before the dot) are tried first: Word prints a label that way, while a formula's
+    `C .` is spaced out by the reader. Only labels that continue the sequence count, so `... + C . B. ...` keeps B."""
+    for pattern in (_MCQ_OPTION_TIGHT_RE, _MCQ_OPTION_SPLIT_RE):
+        found: list[re.Match[str]] = []
+        expected: str | None = None if allow_non_a_start else "A"
+        for m in pattern.finditer(line_text):
+            letter = m.group(1).upper()
+            if expected is not None and letter != expected:
+                continue
+            found.append(m)
+            expected = "ABCDEFGH"["ABCDEFGH".index(letter) + 1] if letter < "H" else None
+            if expected is None:
+                break
+        if len(found) >= 2 or (found and pattern is _MCQ_OPTION_SPLIT_RE):
+            return found
+    return found
+
+
+def _is_answer_box(rect: Rect, label_rows: list[Rect]) -> bool:
+    """A short, wide-ish empty rectangle on the same row as a `Đáp án:` label (the student's answer boxes)."""
+    if rect.height > 60.0:
+        return False
+    return any(rect.y0 - 12.0 <= row.y1 and rect.y1 + 12.0 >= row.y0 for row in label_rows)
+
+
 def _extract_mcq_options_from_line(line_text: str, *, allow_non_a_start: bool) -> tuple[str, list[tuple[str, str]]]:
-    matches = list(_MCQ_OPTION_SPLIT_RE.finditer(line_text))
+    matches = _sequential_option_matches(line_text, allow_non_a_start=allow_non_a_start)
     if not matches:
         return line_text.strip(), []
 
@@ -705,6 +785,24 @@ def _has_valid_sequential_mcq(wq: _WorkingQuestion) -> bool:
     return True
 
 
+UNREADABLE_OPTION = "…"  # an option whose text the PDF layer could not give (vector arrows, stacked fractions)
+
+
+def _mcq_with_unreadable_options(wq: _WorkingQuestion, sec_hint: str) -> bool:
+    """A multiple-choice question where some of A..D were read and the others are tangled in the text layer.
+
+    The missing keys get `UNREADABLE_OPTION` so the question keeps its four-option shape: the page picture read by the
+    AI (which gives `options_latex`) or the teacher fills them in, instead of the whole question becoming an essay."""
+    keys = set(wq.options_by_key)
+    if not 2 <= len(keys) < 4 or not keys <= set("ABCD") or wq.tf_by_key or wq.has_numbered_subparts:
+        return False
+    if "chọn một" not in sec_hint and "phương án" not in sec_hint and "trắc nghiệm" not in sec_hint:
+        return False
+    for key in "ABCD":
+        wq.options_by_key.setdefault(key, UNREADABLE_OPTION)
+    return True
+
+
 def _finalize_question(
     wq: _WorkingQuestion,
     answer_table: dict[tuple[int | None, int], str],
@@ -719,7 +817,13 @@ def _finalize_question(
     paired, sol_md = _lookup_answer(wq, answer_table, detailed_solutions)
 
     sec_hint = f"{wq.section_code} {wq.section_title}".lower()
-    is_short_section = "trả lời ngắn" in sec_hint or "tra loi ngan" in sec_hint or "short" in sec_hint
+    is_short_section = (
+        "trả lời ngắn" in sec_hint
+        or "tra loi ngan" in sec_hint
+        or "short" in sec_hint
+        or wq.has_answer_box
+        or ("trả lời từ câu" in sec_hint and "chọn" not in sec_hint and "đúng" not in sec_hint)
+    )
     is_tf_section = "đúng sai" in sec_hint or "dung sai" in sec_hint or "true_false" in sec_hint
 
     if (
@@ -729,7 +833,7 @@ def _finalize_question(
     ):
         item_type = "CLUSTER_TRUE_FALSE"
         options = tuple(wq.tf_by_key[k] for k in ("a", "b", "c", "d"))
-    elif _has_valid_sequential_mcq(wq):
+    elif _has_valid_sequential_mcq(wq) or _mcq_with_unreadable_options(wq, sec_hint):
         item_type = "SINGLE_CHOICE"
         ordered_keys = sorted(wq.options_by_key.keys())
         options = tuple(wq.options_by_key[k] for k in ordered_keys)
@@ -896,6 +1000,13 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
                 table_rects=table_rects,
             )
 
+            # the empty boxes printed beside/below "Đáp án:" are where a student writes, not figures of the question
+            label_rows = [ln.rect for ln in raw_peek if _ANSWER_BOX_RE.match(_normalize_line_text(ln.text).strip())]
+            if label_rows:
+                boxes = [r for r in fig_rects if _is_answer_box(r, label_rows)]
+                fig_rects = [r for r in fig_rects if r not in boxes]
+                page_graphics = [g for g in page_graphics if g.rect not in boxes]
+
             exclude_rects = fig_rects + table_rects
             filtered_lines = [
                 ln for ln in pdf.lines(page_idx, exclude=exclude_rects) if not _is_stray_diagram_label(ln, fig_rects)
@@ -1004,6 +1115,13 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
             txt = item.text.strip()
             if not txt or _should_ignore_line(txt):
                 continue
+            if (
+                len(txt) <= 120
+                and (item.y1 <= height_pt * 0.06 or item.y0 >= height_pt * 0.955)
+                and _parse_question_header(txt) is None
+                and not _TF_SUB_RE.match(txt)
+            ):
+                continue  # the running header / footer / page number of the paper, never part of a question
 
             if _END_EXAM_RE.match(txt):
                 exam_ended = True
@@ -1012,6 +1130,10 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                     working_questions.append(current_q)
                     current_q = None
                 break
+
+            if current_q is not None and _ANSWER_BOX_RE.match(txt) and txt != txt.upper():
+                current_q.has_answer_box = True  # "Đáp án:" with a box: a short-answer question, the paper goes on
+                continue
 
             if _ANSWER_BLOCK_RE.match(txt):
                 in_answer_section = True
@@ -1151,6 +1273,9 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
             elif current_q.option_order:
                 last_key = current_q.option_order[-1]
                 current_q.options_by_key[last_key] = f"{current_q.options_by_key[last_key]} {txt}".strip()
+            elif current_q.tf_by_key:
+                last_tf = list(current_q.tf_by_key)[-1]  # a statement a), b)... wrapped onto the next line
+                current_q.tf_by_key[last_tf] = f"{current_q.tf_by_key[last_tf]} {txt}".strip()
             else:
                 current_q.stem_lines.append(txt)
 

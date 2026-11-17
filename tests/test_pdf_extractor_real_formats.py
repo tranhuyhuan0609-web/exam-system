@@ -142,3 +142,33 @@ def test_optional_real_physics10_hsg_if_present() -> None:
     assert len(qs) == 5
     assert [q.original_question_label for q in qs] == ["Câu I", "Câu II", "Câu III", "Câu IV", "Câu V"]
     assert sum(q.points for q in qs) == 20.0
+
+
+def test_a_constant_c_in_a_formula_is_not_option_c_and_wrapped_lines_are_not_section_headers() -> None:
+    from app.modules.parsers.internal.pdf_extractor import _SECTION_HEADER_RE, _extract_mcq_options_from_line
+
+    _, options = _extract_mcq_options_from_line(
+        "A. x + C . B. y + C . C. z + C . D. 2w + C .", allow_non_a_start=False
+    )
+    assert [k for k, _ in options] == ["A", "B", "C", "D"]
+    assert options[1][1].startswith("y")  # B keeps its own text, the integral constant stays inside it
+    assert _SECTION_HEADER_RE.match("phần của vi mạch giảm đi 15 pm") is None
+    assert _SECTION_HEADER_RE.match("PHẦN III. Thí sinh trả lời từ câu 1 đến câu 6") is not None
+
+
+def test_answer_box_label_does_not_swallow_the_rest_of_the_paper() -> None:
+    sketch = PdfSketch()
+    p1 = sketch.new_page(*A4)
+    p1.text(48, 80, "PHẦN III. Thí sinh trả lời từ câu 1 đến câu 3", size=11)
+    p1.text(48, 110, "Câu 1: Tính 2 + 3 bằng bao nhiêu?", size=10)
+    p1.text(48, 140, "Đáp án:", size=11)
+    p1.text(48, 190, "Câu 2: Tính 4 + 5 bằng bao nhiêu?", size=10)
+    p1.text(48, 220, "Đáp án:", size=11)
+    p1.text(48, 270, "Câu 3: Tính 6 + 7 bằng bao nhiêu?", size=10)
+    p1.text(48, 300, "Đáp án:", size=11)
+
+    art = extract_pdf_exam_structure(sketch.tobytes())
+    qs = [q for s in art.sections for q in s.questions]
+    assert [q.original_question_label for q in qs] == ["Câu 1", "Câu 2", "Câu 3"]
+    assert {q.item_type for q in qs} == {"SHORT_NUMERIC"}
+    assert all(q.paired_answer is None for q in qs)

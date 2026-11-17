@@ -33,7 +33,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from app.infrastructure.ai_solver import AiSolver
+from app.infrastructure.ai_solver import AiSolver, clean_transcription
 from app.modules.assembly.internal.from_pdf import (
     DURATIONS_MINUTES,
     FRAMEWORK_CODE,
@@ -248,7 +248,9 @@ async def build_similar_draft(
     for n, (draft, prepared) in enumerate(zip(drafts, solved, strict=True)):
         result = prepared.solve
         options = prepared.options or keyed_options(draft.item_type.upper(), draft.options_md)
-        stem = (result.stem_latex if result is not None and result.stem_latex else None) or draft.stem_md.strip()
+        stem = (result.stem_latex if result is not None and result.stem_latex else None) or clean_transcription(
+            draft.stem_md
+        )
         content, structural = _hashes(stem, options)
         originals.append(
             SimilarQuestion(

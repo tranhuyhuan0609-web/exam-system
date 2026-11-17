@@ -16,7 +16,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infrastructure.ai_solver import AiSolver, SolveRequest, SolveResult, TaxonomyHint
+from app.infrastructure.ai_solver import AiSolver, SolveRequest, SolveResult, TaxonomyHint, clean_transcription
 from app.modules.questions.internal.figures import media_for, store_figure_assets
 from app.modules.questions.internal.service import (
     IngestedQuestion,
@@ -163,8 +163,12 @@ async def store_prepared(
     # What is stored is the model's reading of the printed question when it is complete (formulas as LaTeX), else the
     # text layer; the identity (dedup hash) stays that of the text layer, so the same file read again is the same
     # question.
-    stem = result.stem_latex or source_stem
-    option_texts = list(result.options_latex) if len(result.options_latex) == len(source_options) else source_options
+    stem = result.stem_latex or clean_transcription(source_stem)  # no `[[FIG_..]]` tags: figures are media
+    option_texts = (
+        list(result.options_latex)
+        if len(result.options_latex) == len(source_options)
+        else [clean_transcription(t) for t in source_options]
+    )
     options = tuple(OptionInput(key=k, text=t) for (k, _), t in zip(prepared.options, option_texts, strict=True))
     figure_ids = (
         await store_figure_assets(session, tenant_id=tenant_id, pngs=prepared.raw.figure_pngs)
