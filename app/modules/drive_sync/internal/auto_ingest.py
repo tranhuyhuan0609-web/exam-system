@@ -250,6 +250,7 @@ def _raw_questions(raw: bytes, mime_type: str, filename: str) -> list[RawQuestio
             source_label=q.original_question_label,
             image_png=image,
             figure_pngs=figures,
+            source_solution=q.solution_md,
         )
         for q, (image, figures) in zip(drafts, pictures, strict=True)
     ]

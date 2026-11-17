@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.infrastructure.pdf_engine import (
@@ -80,6 +80,10 @@ _OFFICIAL_HEADER_MARKER_RE = re.compile(r"(?:KỲ\s+THI|ĐỀ\s+CHÍNH\s+THỨC|
 _POINTS_RE = re.compile(r"\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|diem|pt|pts)\s*\)", re.IGNORECASE)
 _MCQ_OPTION_SPLIT_RE = re.compile(r"(?:^|\s)([A-D])\s*[\.\)](?=\s|$)")
 _MCQ_OPTION_TIGHT_RE = re.compile(r"(?:^|\s)([A-D])[\.\)](?=\s|$)")
+_SOLUTION_HEAD_RE = re.compile(r"^\s*(?:Lời\s+giải(?:\s+chi\s+tiết)?|Hướng\s+dẫn\s+giải)\s*[:.]?\s*$", re.IGNORECASE)
+_FILLED_ANSWER_RE = re.compile(r"[\d\s,.\-−/]{1,16}")  # the digits written in the answer boxes: "0 , 9 7"
+_TF_VERDICT_RE = re.compile(r"^\s*([a-d])\)\s*(Đúng|Sai)\b", re.IGNORECASE)
+_CHOSEN_OPTION_RE = re.compile(r"(?:\bChọn|Đáp\s*án(?:\s+đúng)?(?:\s+là)?)\s*[:\-]?\s*([A-D])\b")
 _ANSWER_BOX_RE = re.compile(r"^\s*Đáp\s*án\s*:\s*$")  # the empty box under a short-answer question, not a key
 _TF_SUB_RE = re.compile(r"^\s*([a-d])\)\s+(.+)$")
 _ESSAY_NUMBERED_SUB_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)?[.)]|[a-d]\.)\s+")
@@ -376,6 +380,9 @@ class _WorkingQuestion:
     has_numbered_subparts: bool = False
     is_study_exercise_zone: bool = False
     has_answer_box: bool = False
+    in_solution: bool = False
+    solution_lines: list[str] = field(default_factory=list)
+    underlined_keys: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +400,7 @@ class _RowItem:
     text: str
     rect: Rect
     is_table: bool = False
+    underlined: tuple[str, ...] = ()  # option letters underlined on this row: the key a solution file marks
 
 
 def _is_page_frame(rect: Rect, page_w: float, page_h: float) -> bool:
@@ -523,6 +531,8 @@ def _is_stray_diagram_label(line: TextLine, fig_rects: list[Rect]) -> bool:
         return False
     if _QUESTION_START_RE.match(txt) or _SECTION_HEADER_RE.match(txt) or _TF_SUB_RE.match(txt):
         return False
+    if _SOLUTION_HEAD_RE.match(txt) or _ANSWER_BOX_RE.match(txt):
+        return False  # "Lời giải" / "Đáp án:" sit above a figure: they are headings, not labels of it
     if _MCQ_OPTION_SPLIT_RE.match(txt):
         return False
     cx = (line.rect.x0 + line.rect.x1) / 2.0
@@ -618,6 +628,31 @@ def _sequential_option_matches(line_text: str, *, allow_non_a_start: bool) -> li
                 break
         if len(found) >= 2 or (found and pattern is _MCQ_OPTION_SPLIT_RE):
             return found
+    return found
+
+
+_OPTION_LABEL_WORD_RE = re.compile(r"([A-D])[\.\)]")
+
+
+def _underlined_option_labels(pdf: PDFEngineAdapter, page_idx: int) -> list[tuple[str, Rect]]:
+    """Option labels (`C.`) with a thin line right under them: a paper that marks its key by underlining the letter."""
+    marks = [
+        d.rect
+        for d in pdf.drawings(page_idx)
+        if d.rect.height <= 2.5 and 3.0 <= d.rect.width <= 45.0 and (d.stroke or d.fill)
+    ]
+    if not marks:
+        return []
+    found: list[tuple[str, Rect]] = []
+    for word in pdf.words(page_idx):
+        m = _OPTION_LABEL_WORD_RE.fullmatch(word.text.strip())
+        if m is None or word.rect.width <= 0:
+            continue
+        for mark in marks:
+            overlap = min(word.rect.x1, mark.x1) - max(word.rect.x0, mark.x0)
+            if overlap >= 0.5 * word.rect.width and word.rect.y1 - 3.0 <= mark.y0 <= word.rect.y1 + 5.0:
+                found.append((m.group(1), word.rect))
+                break
     return found
 
 
@@ -803,6 +838,28 @@ def _mcq_with_unreadable_options(wq: _WorkingQuestion, sec_hint: str) -> bool:
     return True
 
 
+def _answer_marked_in_the_file(wq: _WorkingQuestion, item_type: str, options: tuple[str, ...]) -> str | None:
+    """The key a paper that carries its own solutions gives: an underlined option letter (Phần I), the `a) Đúng` /
+    `b) Sai` that open each statement of the solution (Phần II). A short answer is read from its boxes elsewhere."""
+    solution = "\n".join(wq.solution_lines)
+    if item_type == "SINGLE_CHOICE":
+        letters = set("ABCDEFGH"[: len(options)])
+        marked = wq.underlined_keys & letters
+        if len(marked) == 1:
+            return next(iter(marked))
+        chosen = {m.group(1) for m in _CHOSEN_OPTION_RE.finditer(solution)} & letters
+        return next(iter(chosen)) if len(chosen) == 1 else None
+    if item_type == "CLUSTER_TRUE_FALSE":
+        verdicts: dict[str, str] = {}
+        for line in wq.solution_lines:
+            m = _TF_VERDICT_RE.match(line)
+            if m is not None:
+                verdicts.setdefault(m.group(1).lower(), "Đ" if m.group(2).lower() == "đúng" else "S")
+        if set(verdicts) == {"a", "b", "c", "d"}:
+            return "".join(verdicts[k] for k in "abcd")
+    return None
+
+
 def _finalize_question(
     wq: _WorkingQuestion,
     answer_table: dict[tuple[int | None, int], str],
@@ -871,6 +928,10 @@ def _finalize_question(
         wq.page_height,
         figure_bboxes=fig_bboxes,
     )
+
+    if wq.solution_lines:
+        sol_md = "\n".join(wq.solution_lines)[:4000]
+    paired = paired or _answer_marked_in_the_file(wq, item_type, options)
 
     explicit = wq.points is not None and wq.points > 0
     return ExtractedQuestionDraft(
@@ -1013,6 +1074,7 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
             ]
             visual_lines = _merge_visual_rows(filtered_lines)
 
+            labels = _underlined_option_labels(pdf, page_idx)
             row_items: list[_RowItem] = [
                 _RowItem(
                     y0=ln.rect.y0,
@@ -1021,6 +1083,12 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
                     x1=ln.rect.x1,
                     text=ln.text,
                     rect=ln.rect,
+                    underlined=tuple(
+                        letter
+                        for letter, r in labels
+                        if ln.rect.y0 - 3.0 <= (r.y0 + r.y1) / 2.0 <= ln.rect.y1 + 3.0
+                        and ln.rect.x0 - 3.0 <= r.x0 <= ln.rect.x1 + 3.0
+                    ),
                 )
                 for ln in visual_lines
             ]
@@ -1109,6 +1177,7 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
 
         q_start_y_on_page: dict[int, float] = {}
         q_end_y_on_page: dict[int, float] = {}
+        q_solution_start_on_page: dict[int, float] = {}
         page_questions_order: list[_WorkingQuestion] = []
 
         for item in row_items:
@@ -1133,6 +1202,16 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
 
             if current_q is not None and _ANSWER_BOX_RE.match(txt) and txt != txt.upper():
                 current_q.has_answer_box = True  # "Đáp án:" with a box: a short-answer question, the paper goes on
+                continue
+
+            if (
+                current_q is not None
+                and current_q.has_answer_box
+                and current_q.paired_answer is None
+                and _FILLED_ANSWER_RE.fullmatch(txt)
+                and any(c.isdigit() for c in txt)
+            ):
+                current_q.paired_answer = re.sub(r"\s+", "", txt).replace(",", ".")  # boxes "0 | , | 9 | 7" -> 0.97
                 continue
 
             if _ANSWER_BLOCK_RE.match(txt):
@@ -1235,13 +1314,26 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
             if current_q not in page_questions_order:
                 q_start_y_on_page[current_q.question_no] = item.y0
                 page_questions_order.append(current_q)
-            if page_no == current_q.page_number:
-                current_q.primary_rects.append(item.rect)
+                if current_q.in_solution:  # the worked solution carries on from the previous page
+                    q_solution_start_on_page[current_q.question_no] = 0.0
+            if _SOLUTION_HEAD_RE.match(txt) and not current_q.in_solution:
+                current_q.in_solution = True  # "Lời giải": the rest of the question is its worked solution
+                q_solution_start_on_page[current_q.question_no] = item.y0
+                q_end_y_on_page[current_q.question_no] = max(q_end_y_on_page.get(current_q.question_no, 0.0), item.y1)
+                continue
+            if page_no == current_q.page_number and not current_q.in_solution:
+                current_q.primary_rects.append(item.rect)  # the question's picture never shows its solution
             q_end_y_on_page[current_q.question_no] = max(q_end_y_on_page.get(current_q.question_no, 0.0), item.y1)
+            if item.underlined and not current_q.in_solution:
+                current_q.underlined_keys.update(item.underlined)
 
             ans_line = _INLINE_ANSWER_LINE_RE.match(txt)
             if ans_line:
                 current_q.paired_answer = ans_line.group(1).strip()
+                continue
+
+            if current_q.in_solution:
+                current_q.solution_lines.append(txt)
                 continue
 
             if item.is_table:
@@ -1298,6 +1390,8 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                     return (max(0.0, overlap), -dist)
 
                 owner = max(page_questions_order, key=_fig_score)
+                if g_cy >= q_solution_start_on_page.get(owner.question_no, math.inf):
+                    continue  # a figure of the worked solution, not of the question
                 owner.figure_rects.append((page_no, g.rect))
                 if g.tag not in " ".join(owner.stem_lines):
                     owner.stem_lines.append(g.tag)

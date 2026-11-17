@@ -40,7 +40,7 @@ def test_answers_are_normalised_to_the_c01_schema_of_each_item_type():
                                                                                  "d": False}  # fmt: skip
     assert normalize_true_false("ĐSĐ") is None
     assert normalize_numeric("2,5") == "2.5" and normalize_numeric(3) == "3" and normalize_numeric("x+1") is None
-    assert answer_schema_for("SHORT_NUMERIC", "-0,75") == {"value": "-0.75"}
+    assert answer_schema_for("SHORT_NUMERIC", "-0,5") == {"value": "-0.5"}
     assert answer_schema_for("ESSAY", "Nêu đủ 2 ý", max_points=2) == {"rubric": "Nêu đủ 2 ý", "max_points": 2.0}
 
 

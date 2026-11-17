@@ -28,7 +28,7 @@ from tests.test_question_bank_api_db import _login
 
 RESPONSE_KEYS = {
     "assessment_id", "assessment_version_id", "assignment_id", "title", "question_count", "skipped_question_count",
-    "duration_minutes", "exam_room_url", "assignment_url",
+    "duration_minutes", "exam_room_url", "assignment_url", "key_review", "skipped_questions",
 }  # fmt: skip
 
 
@@ -310,3 +310,32 @@ def test_a_word_file_works_like_a_pdf(client, world):
     )
     assert made.status_code == 201, made.text
     assert made.json()["question_count"] == 2 and made.json()["assignment_id"]
+
+
+def test_a_key_printed_in_a_new_file_wins_over_the_key_the_ai_once_gave(client, world):
+    first = _upload(client, world)  # question 1 has no key in the PDF: the AI says A
+    assert first.status_code == 201, first.text
+
+    sketch = PdfSketch()
+    page = sketch.new_page(*A4)
+    page.text(48, 36, "DE KIEM TRA 15 PHUT - TOAN 12", size=12)
+    page.text(48, 82, "Cau 1. Dao ham cua ham so y = x^3 - 3x la:", size=11)
+    page.text(48, 102, "A. 3x^2 - 3   B. 3x^2 + 3   C. x^2 - 3   D. 3x", size=11)
+    page.text(48, 130, "[Dap an: B]", size=10)  # this file says B
+    again = _upload(client, world, sketch.tobytes())
+    assert again.status_code == 201, again.text
+    assert again.json()["question_count"] == 1
+
+    rows = _q(
+        "SELECT v.version_no, a.answer_schema, a.rationale_json->>'answer_source' AS source, "
+        "       (q.current_version_id = v.id) AS is_current "
+        "FROM questions q JOIN question_versions v ON v.question_id = q.id "
+        "JOIN question_version_answers a ON a.question_version_id = v.id "
+        "WHERE q.tenant_id = :t AND v.stem_json->>'text' LIKE '%Dao ham cua ham so%' ORDER BY v.version_no",
+        t=world["tenant_id"],
+    )
+    assert [(r["version_no"], r["answer_schema"], r["source"]) for r in rows] == [
+        (1, {"correct_option": "A"}, "AI"),
+        (2, {"correct_option": "B"}, "EXISTING"),
+    ]
+    assert [r["is_current"] for r in rows] == [False, True], "the file's key is the question's current version"

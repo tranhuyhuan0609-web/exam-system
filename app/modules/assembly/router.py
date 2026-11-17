@@ -394,6 +394,28 @@ async def get_pool_summary(
     return [PoolTopicCountResponse(**{f: getattr(r, f) for f in PoolTopicCountResponse.model_fields}) for r in rows]
 
 
+class KeyReviewItem(BaseModel):
+    """Where a question's key came from; the key itself is never sent (the teacher is not told the answers)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int
+    label: str | None
+    section_code: str | None
+    item_type: str
+    source: str
+    confidence: str
+    needs_review: bool
+
+
+class SkippedQuestionItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None
+    section_code: str | None
+    reason: str
+
+
 class TeacherPaperResponse(BaseModel):
     """What the teacher gets back: the paper and its room, never a question or an answer."""
 
@@ -408,6 +430,13 @@ class TeacherPaperResponse(BaseModel):
     duration_minutes: int
     exam_room_url: str | None
     assignment_url: str | None
+    key_review: list[KeyReviewItem] = []
+    skipped_questions: list[SkippedQuestionItem] = []
+
+
+def vars_of(record: Any) -> dict[str, Any]:
+    """The fields of a frozen slotted dataclass, for building its response model."""
+    return {name: getattr(record, name) for name in record.__dataclass_fields__}
 
 
 def get_paper_solver() -> AiSolver:
@@ -490,6 +519,8 @@ async def post_teacher_paper_from_pdf(
             duration_minutes=result.duration_minutes,
             exam_room_url=class_url,
             assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
+            key_review=[KeyReviewItem(**vars_of(k)) for k in result.key_review],
+            skipped_questions=[SkippedQuestionItem(**vars_of(q)) for q in result.skipped],
         ).model_dump(mode="json"),
         headers={"X-Correlation-Id": correlation_id},
     )

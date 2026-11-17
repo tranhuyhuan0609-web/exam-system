@@ -18,14 +18,17 @@ Without a key, or when every provider fails, the solver does not crash and does 
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import re
 import unicodedata
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Protocol
 
 import httpx
@@ -35,6 +38,12 @@ from app.config import Settings, get_settings
 log = logging.getLogger(__name__)
 
 ITEM_TYPES_WITH_KEY = frozenset({"SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC"})
+# A question with no printed key is solved several times independently and the majority wins. Agreement is not proof:
+# on a real paper the AI was mostly right on multiple choice but often wrong on true/false and computed numbers, so
+# those two types are always flagged for a teacher (see `needs_review`).
+VOTING_ITEM_TYPES = frozenset({"CLUSTER_TRUE_FALSE", "SHORT_NUMERIC"})
+SHORT_NUMERIC_MAX_CHARS = 4  # the answer boxes of the THPTQG paper
+SOLVE_VOTES = 3
 DIFFICULTY_LEVELS = ("NB", "TH", "VD", "VDC")
 DEFAULT_DIFFICULTY = "TH"
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -67,6 +76,8 @@ class SolveRequest:
     # PNGs of the question as printed (its page region, then its figures): the model reads formulas and diagrams from
     # them instead of from the PDF's text layer, which scrambles fractions, roots and indices. Gemini only.
     images: Sequence[bytes] = ()
+    # the worked solution the source file printed under the question (text layer, formulas may be scrambled)
+    source_solution: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +96,11 @@ class SolveResult:
     warnings: tuple[str, ...] = field(default_factory=tuple)
     stem_latex: str | None = None  # the stem read from the image, formulas in $...$
     options_latex: tuple[str, ...] = ()  # the options read from the image, same count and order as the request's
+    # How far the key can be trusted: FILE (printed in the source) | AI_CONSENSUS (every independent solve agreed) |
+    # AI_MAJORITY | AI_SPLIT (the solves disagreed) | AI_SINGLE (one solve) | NONE.
+    key_confidence: str = "NONE"
+    key_votes: tuple[str, ...] = ()  # the answer of each independent solve that gave a valid one, for the audit
+    needs_review: bool = False  # the key is the AI's and not safe to publish unseen: a teacher should confirm it
 
     @property
     def resolved(self) -> bool:
@@ -123,6 +139,26 @@ def normalize_numeric(value: Any) -> str | None:
         text = str(value).strip()
     match = _NUMBER.fullmatch(text.replace(" ", ""))
     return None if match is None else match.group(0).replace(",", ".")
+
+
+def fit_to_answer_boxes(number: str | None, max_chars: int = SHORT_NUMERIC_MAX_CHARS) -> str | None:
+    """A computed `421.97` has to fit the four answer boxes: it is rounded (half up) to as many decimals as fit, `422`.
+    A number that cannot fit even as an integer is None; a fraction is left as it is."""
+    if number is None or "/" in number or len(number) <= max_chars:
+        return number
+    if "." not in number:
+        return None
+    try:
+        value = Decimal(number)
+    except InvalidOperation:
+        return None
+    for places in range(max(0, max_chars - len(str(int(abs(value)))) - (2 if value < 0 else 1)), -1, -1):
+        text = format(value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP), "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        if len(text) <= max_chars:
+            return text
+    return None
 
 
 def normalize_true_false(value: Any) -> dict[str, bool] | None:
@@ -166,12 +202,29 @@ def answer_schema_for(
         statements = normalize_true_false(answer)
         return None if statements is None else {"statements": statements}
     if item_type == "SHORT_NUMERIC":
-        number = normalize_numeric(answer)
+        number = fit_to_answer_boxes(normalize_numeric(answer))
         return None if number is None else {"value": number}
     if item_type == "ESSAY":
         rubric = str(answer).strip()
         return {"rubric": rubric, "max_points": max(0.25, float(max_points))} if rubric else None
     return None
+
+
+def _canonical_key(schema: Mapping[str, Any] | None) -> str:
+    """One comparable string per candidate key: `C`, `ĐSĐĐ`, `0.97` (numbers compared to 6 significant digits)."""
+    if schema is None:
+        return ""
+    if "correct_option" in schema:
+        return str(schema["correct_option"])
+    if "statements" in schema:
+        statements = schema["statements"]
+        return "".join("Đ" if statements.get(k) else "S" for k in "abcd")
+    if "value" in schema:
+        try:
+            return f"{float(str(schema['value']).replace(',', '.')):.6g}"
+        except ValueError:
+            return str(schema["value"])
+    return json.dumps(schema, sort_keys=True, ensure_ascii=False)
 
 
 def keyword_topic(stem_text: str, nodes: Sequence[TaxonomyHint]) -> TaxonomyHint | None:
@@ -225,7 +278,8 @@ def build_prompt(req: SolveRequest) -> str:
         "SINGLE_CHOICE": '"answer": "A"|"B"|"C"|"D"',
         "CLUSTER_TRUE_FALSE": '"answer": {"a": true, "b": false, "c": true, "d": false}',
         "SHORT_NUMERIC": (
-            '"answer": "<một số, dấu chấm thập phân>", "numeric_expression": "<biểu thức SymPy cho ra số đó>"'
+            '"answer": "<một số, dấu chấm thập phân, đã làm tròn ĐÚNG theo yêu cầu của đề, tối đa 4 ký tự>", '
+            '"numeric_expression": "<biểu thức SymPy cho ra số đó>"'
         ),
         "ESSAY": '"answer": "<hướng dẫn chấm ngắn gọn>"',
     }.get(req.item_type, '"answer": null')
@@ -238,10 +292,20 @@ def build_prompt(req: SolveRequest) -> str:
     )
     transcribe = (
         '"stem_latex": "<đề bài chép lại từ ảnh, công thức Toán/Lý/Hoá đặt trong $...$, bỏ nhãn \'Câu n\', không chép '
-        'hình, không giải. Xuống dòng bằng ký tự xuống dòng của JSON, bảng chép dạng bảng Markdown>", '
+        "hình, không giải. Xuống dòng bằng ký tự xuống dòng của JSON. Bảng số liệu (tần số, nhóm số liệu) chép dạng "
+        "bảng Markdown; BẢNG BIẾN THIÊN và BẢNG XÉT DẤU thì KHÔNG chép (hình đã đính kèm), chỉ giữ câu dẫn như "
+        '\'có bảng biến thiên như hình vẽ\'>", '
         '"options_latex": ["<từng phương án, bỏ nhãn A. B. C. D., đúng thứ tự, MỌI công thức đặt trong $...$ '
         'kể cả khi cả phương án là một công thức>"], '
         if seen
+        else ""
+    )
+    printed_solution = (
+        "Lời giải in sẵn trong file của đề (văn bản PDF có thể lẫn công thức). Đây là lời giải của tác giả đề: "
+        "với câu Đúng/Sai, mỗi ý a), b), c), d) hãy chốt Đúng hay Sai theo ĐÚNG kết luận trong lời giải này "
+        "(kể cả khi một con số trong lời giải có vẻ gõ nhầm); chỉ tự giải lại những ý lời giải không nêu "
+        f"kết luận:\n{req.source_solution.strip()[:2500]}\n"
+        if req.source_solution and req.source_solution.strip()
         else ""
     )
     return (
@@ -251,6 +315,7 @@ def build_prompt(req: SolveRequest) -> str:
         "Cách giải: tóm tắt dữ kiện, đổi đơn vị về SI, viết công thức, thay số, tính cẩn thận từng phép tính số rồi mới "  # noqa: E501
         "chốt đáp án; với câu trắc nghiệm hãy so kết quả với từng phương án. Công thức trong lời giải đặt trong $...$.\n"  # noqa: E501
         f"Loại câu: {req.item_type}\nĐề bài:\n{req.stem_text}\nPhương án:\n{options}\n"
+        f"{printed_solution}"
         f"Danh sách chủ đề (id | mã | tên):\n{topics}\n"
         "JSON cần có: {"
         f"{transcribe}{shape}, "
@@ -261,21 +326,47 @@ def build_prompt(req: SolveRequest) -> str:
 
 _LITERAL_NEWLINES_RE = re.compile(r"(?:\\n)+(?![a-z])")  # "\n" written as two characters, but not LaTeX \neq \nu \nabla
 _FIGURE_TAG_RE = re.compile(r"[ \t]*\[\[FIG_P\d+_\d+\]\][ \t]*")
-_LATEX_COMMAND_RE = re.compile(r"\\[A-Za-z]+|[_^]\{")
+_MATH_HINT_RE = re.compile(r"\\[A-Za-z]+|[A-Za-z0-9)}]\s*[_^]\s*[\w{(]")  # `\int`, `\pi`, `u_1`, `x^2`
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]*[^\x00-\x7f][^\W\d_]*")  # a word with a non-ASCII letter: Vietnamese prose
+_DOLLAR_SEGMENT_RE = re.compile(r"\$([^$]+)\$")
+_SLASH_DIGIT_RE = re.compile(r"(?<!\\)\\(?=\d)")  # `\6`: a backslash no LaTeX command starts
+
+
+def unwrap_prose_math(text: str) -> str:
+    """`$Năng lượng còn lại$` is a sentence the model put in math mode (the spaces would vanish): drop its `$`."""
+
+    def repl(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        if len(_PROSE_WORD_RE.findall(inner)) >= 2 and not _MATH_HINT_RE.search(inner):
+            return inner
+        return m.group(0)
+
+    return _DOLLAR_SEGMENT_RE.sub(repl, text)
 
 
 def clean_transcription(text: str) -> str:
-    """A model's transcription made storable: newlines written as the two characters `\\n` become real ones, and the
-    `[[FIG_P1_0]]` placeholders of the PDF reader (the figure is shown as media next to the text) are removed."""
+    """A model's transcription made storable: newlines written as two characters (backslash, n) become real ones, the
+    `[[FIG_P1_0]]` placeholders of the PDF reader (the figure is shown as media next to the text) are removed, a stray
+    backslash before a digit is dropped, and a sentence the model put between dollar signs leaves math mode."""
     text = _LITERAL_NEWLINES_RE.sub(lambda m: "\n" * min(2, len(m.group(0)) // 2), text)
-    return _FIGURE_TAG_RE.sub(" ", text).strip()
+    text = _SLASH_DIGIT_RE.sub("", text)
+    return unwrap_prose_math(_FIGURE_TAG_RE.sub(" ", text)).strip()
 
 
 def ensure_math_delimiters(option: str) -> str:
-    """An option the model left as bare LaTeX (`\\int_{0}^{2} 3^x dx`) is wrapped in `$...$`, so it renders as maths."""
-    if "$" in option or not _LATEX_COMMAND_RE.search(option):
+    """An option the model left as bare LaTeX (an integral, `u_1 = 2; d = 2`) is wrapped in dollar signs, so it
+    renders as maths. In a statement that starts with a formula and goes on in words (`M(t) = M_0 t + C với C là ...`)
+    only the formula is wrapped; a plain sentence is left alone."""
+    option = unwrap_prose_math(option)
+    if "$" in option or not _MATH_HINT_RE.search(option):
         return option
-    return f"${option}$"
+    prose = _PROSE_WORD_RE.search(option)
+    if prose is None:
+        return f"${option}$"
+    head = option[: prose.start()].rstrip()
+    if head and _MATH_HINT_RE.search(head):
+        return f"${head}$ {option[prose.start():]}"
+    return option
 
 
 def _read_transcription(parsed: Mapping[str, Any] | None, req: SolveRequest) -> tuple[str | None, tuple[str, ...]]:
@@ -312,7 +403,9 @@ class AiSolver:
         transport: httpx.AsyncBaseTransport | None = None,
         numeric_checker: NumericChecker | Callable[[str, str], Any] | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        votes: int = SOLVE_VOTES,
     ) -> None:
+        self.votes = max(1, votes)  # independent solves of a question that has no printed key
         self.settings = settings or get_settings()
         self.transport = transport
         self.numeric_checker = numeric_checker
@@ -427,40 +520,83 @@ class AiSolver:
         if req.existing_answer not in (None, "") and existing is None:
             warnings.append("SOURCE_ANSWER_UNPARSEABLE")
 
-        parsed: dict[str, Any] | None = None
         provider: str | None = None
         ai_error: str | None = None
+        votes = self.votes if existing is None and req.item_type in ITEM_TYPES_WITH_KEY else 1
+        samples: list[tuple[dict[str, Any], str]] = []
         if self.has_provider:
-            try:
-                parsed, provider = await self._ask(build_prompt(req), req.images)
-            except AiProviderError as exc:
-                ai_error = str(exc)
-                log.warning("ai_solver: every provider failed: %s", ai_error)
+            prompt = build_prompt(req)
+
+            async def one_solve() -> tuple[dict[str, Any], str] | str:
+                try:
+                    return await self._ask(prompt, req.images)
+                except AiProviderError as exc:
+                    return str(exc)
+
+            for outcome in await asyncio.gather(*(one_solve() for _ in range(votes))):
+                if isinstance(outcome, str):
+                    ai_error = outcome
+                    log.warning("ai_solver: every provider failed: %s", outcome)
+                else:
+                    samples.append(outcome)
         else:
             ai_error = "no AI provider is configured"
 
-        ai_schema = None
-        numeric_check = None
-        if parsed is not None:
-            ai_schema = answer_schema_for(
-                req.item_type, parsed.get("answer"), options=req.options, max_points=req.max_points
+        # each independent solve gives one candidate key (a number its own expression does not reproduce is dropped)
+        candidates: list[tuple[dict[str, Any] | None, dict[str, Any], str, str | None]] = []
+        for sample, sample_provider in samples:
+            sample_schema = answer_schema_for(
+                req.item_type, sample.get("answer"), options=req.options, max_points=req.max_points
             )
-            if req.item_type == "SHORT_NUMERIC" and ai_schema is not None:
-                numeric_check = self._check_numeric(parsed, ai_schema["value"])
-                if numeric_check not in (None, "MATCH"):
-                    warnings.append(f"NUMERIC_CHECK_{numeric_check}")
-                    if numeric_check == "MISMATCH":
-                        ai_schema = None  # an AI number its own expression does not reproduce is not trusted
+            sample_check = None
+            if req.item_type == "SHORT_NUMERIC" and sample_schema is not None:
+                sample_check = self._check_numeric(sample, sample_schema["value"])
+                if sample_check not in (None, "MATCH"):
+                    warnings.append(f"NUMERIC_CHECK_{sample_check}")
+                    if sample_check == "MISMATCH":
+                        sample_schema = None
+            candidates.append((sample_schema, sample, sample_provider, sample_check))
+
+        tally = Counter(_canonical_key(c[0]) for c in candidates if c[0] is not None)
+        ai_schema: dict[str, Any] | None = None
+        numeric_check = None
+        parsed: dict[str, Any] | None = samples[0][0] if samples else None
+        if tally:
+            winner, top = tally.most_common(1)[0]
+            chosen = next(c for c in candidates if c[0] is not None and _canonical_key(c[0]) == winner)
+            ai_schema, parsed, provider, numeric_check = chosen
+            valid = sum(tally.values())
+            if votes == 1:
+                confidence = "AI_SINGLE"
+            elif top == votes:
+                confidence = "AI_CONSENSUS"
+            elif top >= 2 and top * 2 > valid:
+                confidence = "AI_MAJORITY"
+            else:
+                confidence = "AI_SPLIT"
+            if votes > 1 and top < valid:
+                warnings.append(f"AI_SOLVES_DISAGREE:{'|'.join(sorted(tally))}")
+        else:
+            confidence = "NONE"
+            provider = samples[0][1] if samples else None
+        key_votes = tuple(_canonical_key(c[0]) for c in candidates if c[0] is not None)
 
         conflict = existing is not None and ai_schema is not None and existing != ai_schema
         if conflict:
             warnings.append("AI_DISAGREES_WITH_SOURCE_KEY")
         if existing is not None:
-            schema, answer_source = existing, "EXISTING"
+            schema, answer_source, confidence = existing, "EXISTING", "FILE"
         elif ai_schema is not None:
             schema, answer_source = ai_schema, "AI"
         else:
             schema, answer_source = None, "NONE"
+        # Measured on a real paper: the solves agreed and were wrong on 4 of 9 wrong true/false and numeric keys. So an
+        # AI key for those two types always goes to a teacher; a multiple-choice key only when the solves split.
+        needs_review = answer_source == "AI" and (
+            req.item_type in VOTING_ITEM_TYPES
+            or confidence == "AI_SPLIT"
+            or numeric_check not in (None, "MATCH")
+        )
 
         topic_id: uuid.UUID | None = None
         topic_source = "NONE"
@@ -475,7 +611,12 @@ class AiSolver:
         if parsed is not None and str(parsed.get("difficulty_level", "")).upper() in DIFFICULTY_LEVELS:
             difficulty = str(parsed["difficulty_level"]).upper()
         steps = parsed.get("solution_steps") if parsed is not None else None
-        stem_latex, options_latex = _read_transcription(parsed, req) if req.images else (None, ())
+        stem_latex, options_latex = None, ()
+        if req.images:  # the first solve whose reading of the page is complete
+            for sample, _ in ([(parsed, None)] if parsed is not None else []) + samples:
+                stem_latex, options_latex = _read_transcription(sample, req)
+                if stem_latex:
+                    break
 
         unresolved = None
         if schema is None and req.item_type in ITEM_TYPES_WITH_KEY | {"ESSAY"}:
@@ -502,4 +643,7 @@ class AiSolver:
             warnings=tuple(warnings),
             stem_latex=stem_latex,
             options_latex=options_latex,
+            key_confidence=confidence,
+            key_votes=key_votes,
+            needs_review=needs_review,
         )

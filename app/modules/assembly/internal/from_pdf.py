@@ -53,6 +53,7 @@ from app.modules.questions.public import (
     QuestionValidationFailedError,
     RawQuestion,
     find_question_by_content,
+    fork_with_file_key,
     get_question,
     keyed_options,
     load_taxonomy_hints,
@@ -60,6 +61,7 @@ from app.modules.questions.public import (
     publish_question_version,
     solve_many,
     store_prepared,
+    stored_key_review,
 )
 from app.modules.questions.public import (
     PublishGateBlockedError as QuestionPublishBlocked,
@@ -90,6 +92,26 @@ class TeacherPaperError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class KeyReview:
+    """Where one question's key came from. The key itself is never in it: the teacher is not told the answers."""
+
+    position: int  # 1-based, in the paper
+    label: str | None  # "Câu 3" of the file
+    section_code: str | None
+    item_type: str
+    source: str  # EXISTING (printed in the file) | AI
+    confidence: str  # FILE | AI_CONSENSUS | AI_MAJORITY | AI_SPLIT | AI_SINGLE
+    needs_review: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedQuestion:
+    label: str | None
+    section_code: str | None
+    reason: str  # OPTIONS_NOT_FOUND | NO_ANSWER | INVALID_QUESTION:<code> | NOT_PUBLISHABLE | DUPLICATE
+
+
+@dataclass(frozen=True, slots=True)
 class TeacherPaperResult:
     assessment_id: uuid.UUID
     assessment_version_id: uuid.UUID
@@ -99,19 +121,23 @@ class TeacherPaperResult:
     question_count: int
     skipped_question_count: int
     duration_minutes: int
+    key_review: tuple[KeyReview, ...] = ()
+    skipped: tuple[SkippedQuestion, ...] = ()
 
 
 async def _publish_for_paper(
     session: AsyncSession, *, tenant_id: uuid.UUID, teacher_id: uuid.UUID, question_id: uuid.UUID,
-    version_id: uuid.UUID, correlation_id: str,
+    version_id: uuid.UUID, correlation_id: str, publish_new_version: bool = False,
 ) -> uuid.UUID | None:  # fmt: skip
-    """The frozen current version to put in the paper, publishing the draft first; None when it cannot be."""
+    """The frozen current version to put in the paper, publishing the draft first; None when it cannot be.
+    `publish_new_version`: `version_id` is a new draft of an already published question (a key the file corrected)."""
     question = await get_question(session, question_id)
     if question is None or question.tenant_id != tenant_id:
         return None
     if question.publication_status == "PUBLISHED" and question.current_version_id is not None:
-        return question.current_version_id
-    if question.publication_status != "DRAFT":
+        if not publish_new_version:
+            return question.current_version_id
+    elif question.publication_status != "DRAFT":
         return None
     try:
         task = await create_review_task(
@@ -198,6 +224,7 @@ async def create_paper_from_pdf(
             source_label=d.original_question_label,
             image_png=image,
             figure_pngs=figures,
+            source_solution=d.solution_md,
         )
         for d, (image, figures) in zip(drafts, pictures, strict=True)
     ]
@@ -239,21 +266,42 @@ async def create_paper_from_pdf(
         except IngestionValidationError as exc:
             raise TeacherPaperError("INVALID_FILE", str(exc)) from exc
         items: list[tuple[uuid.UUID, Decimal]] = []
-        skipped = 0
+        reviews: list[KeyReview] = []
+        skipped_items: list[SkippedQuestion] = []
+
+        def skip(draft: Any, reason: str) -> None:
+            skipped_items.append(SkippedQuestion(draft.original_question_label, draft.section_code, reason))
+
+        async def keep(draft: Any, version_id: uuid.UUID) -> None:
+            items.append((version_id, Decimal(str(draft.points))))
+            info = await stored_key_review(session, version_id)
+            reviews.append(
+                KeyReview(
+                    position=len(items), label=draft.original_question_label, section_code=draft.section_code,
+                    item_type=draft.item_type, source=info["source"], confidence=info["confidence"],
+                    needs_review=info["needs_review"],
+                )
+            )  # fmt: skip
+
         for n, (draft, item) in enumerate(zip(drafts, prepared, strict=True), start=1):
             if item is None and (n - 1) not in known:
-                skipped += 1
+                skip(draft, "OPTIONS_NOT_FOUND")
                 continue
             if item is None:
                 question_id, version_id_known = known[n - 1][0].id, known[n - 1][1].id
+                # the file prints a key that differs from the stored one: the file wins, as a new version
+                corrected = await fork_with_file_key(
+                    session, question=known[n - 1][0], version=known[n - 1][1], raw=raws[n - 1], created_by=teacher_id
+                )
                 version_id = await _publish_for_paper(
                     session, tenant_id=tenant_id, teacher_id=teacher_id, question_id=question_id,
-                    version_id=version_id_known, correlation_id=correlation_id,
+                    version_id=corrected or version_id_known, correlation_id=correlation_id,
+                    publish_new_version=corrected is not None,
                 )  # fmt: skip
                 if version_id is None or any(v == version_id for v, _ in items):
-                    skipped += 1
+                    skip(draft, "NOT_PUBLISHABLE" if version_id is None else "DUPLICATE")
                     continue
-                items.append((version_id, Decimal(str(draft.points))))
+                await keep(draft, version_id)
                 continue
             outcome = await store_prepared(
                 session,
@@ -270,16 +318,16 @@ async def create_paper_from_pdf(
                 },
             )
             if outcome.ingested is None:
-                skipped += 1
+                skip(draft, outcome.skipped_reason or "NO_ANSWER")
                 continue
             version_id = await _publish_for_paper(
                 session, tenant_id=tenant_id, teacher_id=teacher_id, question_id=outcome.ingested.question.id,
                 version_id=outcome.ingested.version.id, correlation_id=correlation_id,
             )  # fmt: skip
             if version_id is None or any(v == version_id for v, _ in items):
-                skipped += 1
+                skip(draft, "NOT_PUBLISHABLE" if version_id is None else "DUPLICATE")
                 continue
-            items.append((version_id, Decimal(str(draft.points))))
+            await keep(draft, version_id)
         if not items:
             raise TeacherPaperError(
                 "NO_USABLE_QUESTION", f"none of the {len(drafts)} questions has a key that could be confirmed"
@@ -314,6 +362,8 @@ async def create_paper_from_pdf(
         class_id=class_id,
         title=paper.title,
         question_count=len(items),
-        skipped_question_count=skipped,
+        skipped_question_count=len(skipped_items),
+        key_review=tuple(reviews),
+        skipped=tuple(skipped_items),
         duration_minutes=duration_minutes,
     )

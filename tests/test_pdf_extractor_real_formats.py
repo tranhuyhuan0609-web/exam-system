@@ -172,3 +172,36 @@ def test_answer_box_label_does_not_swallow_the_rest_of_the_paper() -> None:
     assert [q.original_question_label for q in qs] == ["Câu 1", "Câu 2", "Câu 3"]
     assert {q.item_type for q in qs} == {"SHORT_NUMERIC"}
     assert all(q.paired_answer is None for q in qs)
+
+
+def test_a_paper_with_its_own_solutions_gives_its_keys_and_keeps_the_solution_out_of_the_stem() -> None:
+    sketch = PdfSketch()
+    p1 = sketch.new_page(*A4)
+    p1.text(48, 80, "PHẦN I. Thí sinh trả lời từ câu 1 đến câu 2. Mỗi câu chỉ chọn một phương án.", size=10)
+    p1.text(48, 110, "Câu 1: Tính 1 + 2 bằng bao nhiêu?", size=10)
+    for x, label in ((48, "A. 1"), (140, "B. 2"), (230, "C. 3"), (320, "D. 4")):
+        p1.text(x, 135, label, size=10)
+    p1.line((230, 138), (240, 138), width=0.6)  # the underlined C: the key of the paper
+    p1.text(230, 160, "Lời giải", size=10)
+    p1.text(48, 180, "Ta có 1 + 2 = 3 nên chọn đáp án phù hợp.", size=10)
+    p1.text(48, 230, "PHẦN II. Thí sinh trả lời từ câu 1 đến câu 1. Mỗi ý chọn đúng hoặc sai.", size=10)
+    p1.text(48, 260, "Câu 1: Cho hàm số y = x.", size=10)
+    for k, line in enumerate(("a) Hàm số đồng biến", "b) Hàm số nghịch biến", "c) Có cực trị", "d) Đi qua gốc tọa độ")):
+        p1.text(48, 280 + 18 * k, line, size=10)
+    p1.text(230, 360, "Lời giải", size=10)
+    for k, line in enumerate(("a) Đúng: y' = 1", "b) Sai: y' > 0", "c) Sai: không có", "d) Đúng: f(0) = 0")):
+        p1.text(48, 380 + 18 * k, line, size=10)
+    p1.text(48, 470, "PHẦN III. Thí sinh trả lời từ câu 1 đến câu 1", size=10)
+    p1.text(48, 500, "Câu 1: Tính 5 chia 2 (làm tròn đến hàng phần mười).", size=10)
+    p1.text(230, 530, "Lời giải", size=10)
+    p1.text(48, 550, "Ta có 5 : 2 = 2,5.", size=10)
+    p1.text(48, 580, "Đáp án:", size=10)
+    p1.text(400, 600, "2 , 5", size=10)
+
+    art = extract_pdf_exam_structure(sketch.tobytes())
+    qs = [q for s in art.sections for q in s.questions]
+    assert [q.item_type for q in qs] == ["SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC"]
+    assert [q.paired_answer for q in qs] == ["C", "ĐSSĐ", "2.5"]
+    assert all("Lời giải" not in q.stem_md and "Ta có" not in q.stem_md for q in qs)
+    assert qs[0].solution_md and "1 + 2 = 3" in qs[0].solution_md
+    assert qs[1].options_md[0].startswith("Hàm số đồng biến")

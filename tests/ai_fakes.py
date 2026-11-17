@@ -105,7 +105,10 @@ def fake_solver(
     settings: Settings | None = None,
     refuse_keys: tuple[str, ...] = (),
     numeric_checker: Callable[[str, str], Any] | None = None,
+    votes: int = 1,
 ) -> tuple[AiSolver, FakeGemini]:
     fake = FakeGemini(script or {}, refuse_keys=refuse_keys)
-    solver = AiSolver(settings or ai_settings(), transport=httpx.MockTransport(fake), numeric_checker=numeric_checker)
+    solver = AiSolver(
+        settings or ai_settings(), transport=httpx.MockTransport(fake), numeric_checker=numeric_checker, votes=votes
+    )
     return solver, fake

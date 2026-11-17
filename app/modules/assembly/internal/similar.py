@@ -230,6 +230,7 @@ async def build_similar_draft(
         RawQuestion(
             item_type=d.item_type, stem_text=d.stem_md, options=d.options_md, source_answer=d.paired_answer,
             points=d.points, source_label=d.original_question_label, image_png=image, figure_pngs=figures,
+            source_solution=d.solution_md,
         )
         for d, (image, figures) in zip(drafts, pictures, strict=True)
     ]  # fmt: skip

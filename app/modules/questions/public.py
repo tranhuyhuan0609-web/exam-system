@@ -26,12 +26,14 @@ from app.modules.questions.internal.machine_ingest import (
     PreparedQuestion,
     RawQuestion,
     default_numeric_checker,
+    fork_with_file_key,
     keyed_options,
     load_taxonomy_hints,
     solve_and_ingest,
     solve_many,
     solve_raw,
     store_prepared,
+    stored_key_review,
 )
 from app.modules.questions.internal.service import (
     IngestedQuestion,
@@ -81,6 +83,8 @@ __all__ = [
     "store_prepared",
     "RawQuestion",
     "default_numeric_checker",
+    "fork_with_file_key",
+    "stored_key_review",
     "keyed_options",
     "load_taxonomy_hints",
     "solve_and_ingest",

@@ -16,12 +16,24 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infrastructure.ai_solver import AiSolver, SolveRequest, SolveResult, TaxonomyHint, clean_transcription
+from app.infrastructure.ai_solver import (
+    AiSolver,
+    SolveRequest,
+    SolveResult,
+    TaxonomyHint,
+    answer_schema_for,
+    clean_transcription,
+)
 from app.modules.questions.internal.figures import media_for, store_figure_assets
 from app.modules.questions.internal.service import (
     IngestedQuestion,
     OptionInput,
+    QuestionConflictError,
+    QuestionRecord,
     QuestionValidationFailedError,
+    QuestionVersionRecord,
+    _answer,
+    create_next_version,
     ingest_question,
 )
 from app.modules.taxonomy.public import list_taxonomy_hints
@@ -119,6 +131,7 @@ async def solve_raw(solver: AiSolver, raw: RawQuestion, taxonomy_hints: Sequence
             taxonomy_nodes=taxonomy_hints,
             max_points=raw.points,
             images=[img for img in (raw.image_png, *raw.figure_pngs) if img],
+            source_solution=raw.source_solution,
         )
     )
     return PreparedQuestion(
@@ -184,6 +197,9 @@ async def store_prepared(
         "numeric_check": result.numeric_check,
         "warnings": list(result.warnings),
         "read_from_image": bool(result.stem_latex),
+        "key_confidence": result.key_confidence,
+        "key_votes": list(result.key_votes),
+        "needs_review": result.needs_review,
         "figure_count": len(figure_ids),
         **({"source_text": source_stem} if stem != source_stem else {}),
         **({"provenance": provenance} if provenance else {}),
@@ -232,3 +248,53 @@ async def solve_and_ingest(
         session, prepared=prepared, tenant_id=tenant_id, created_by=created_by, stable_code=stable_code,
         rights_status=rights_status, exam_framework_tags=exam_framework_tags, provenance=provenance,
     )  # fmt: skip
+
+
+async def fork_with_file_key(
+    session: AsyncSession,
+    *,
+    question: QuestionRecord,
+    version: QuestionVersionRecord,
+    raw: RawQuestion,
+    created_by: uuid.UUID,
+) -> uuid.UUID | None:
+    """A question the bank already holds, met again in a file that prints its key: when the file's key differs from
+    the stored one, fork the next version (a draft) carrying the file's key and return its id; None when the keys
+    agree, the file has no usable key, or the question cannot be forked. The frozen version stays for the papers
+    that already use it. The file's key wins over a key the AI once gave: the teacher's file is the authority."""
+    item_type = raw.item_type.upper()
+    if item_type not in ("SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC") or raw.source_answer in (None, ""):
+        return None
+    file_schema = answer_schema_for(
+        item_type, raw.source_answer, options=keyed_options(item_type, raw.options), max_points=raw.points
+    )
+    if file_schema is None:
+        return None
+    stored = await _answer(session, version.id)
+    if dict(stored.answer_schema) == file_schema:
+        return None
+    try:
+        forked = await create_next_version(
+            session,
+            question.id,
+            created_by=created_by,
+            change_reason="Đáp án theo file giáo viên tải lên, khác đáp án đã lưu",
+            answer_schema=file_schema,
+            rationale={
+                **dict(stored.rationale_json or {}),
+                "answer_source": "EXISTING",
+                "ai_solved": False,
+                "previous_key": dict(stored.answer_schema),
+            },
+        )
+    except (QuestionConflictError, QuestionValidationFailedError):
+        return None
+    return forked.id
+
+
+async def stored_key_review(session: AsyncSession, version_id: uuid.UUID) -> dict[str, Any]:
+    """Where the stored key of a question version came from and whether it still needs a teacher's eyes."""
+    rationale = dict((await _answer(session, version_id)).rationale_json or {})
+    source = "AI" if rationale.get("ai_solved") else str(rationale.get("answer_source") or "EXISTING")
+    confidence = str(rationale.get("key_confidence") or ("FILE" if source == "EXISTING" else "AI_SINGLE"))
+    return {"source": source, "confidence": confidence, "needs_review": bool(rationale.get("needs_review"))}
