@@ -15,8 +15,8 @@ from app.config import get_settings
 from app.main import app
 from app.modules.privacy.internal.crypto_shredding import blind_index_pepper
 from app.modules.privacy.public import InMemoryKeyEncryptionService, create_tenant, enroll_member
+from app.platform.passwords import hash_password
 from app.platform.tenancy import DbRole, tenant_transaction
-from app.security import hash_password
 
 PEPPER = blind_index_pepper(get_settings().secret_key, get_settings().blind_index_pepper)
 PASSWORD = "Correct-Horse-9"
@@ -84,9 +84,7 @@ def test_login_returns_a_token_for_the_membership_and_me_reads_it_back(client, w
 
 
 def test_login_is_case_and_space_insensitive_for_the_email(client, world):
-    response = client.post(
-        "/api/v1/auth/login", json={"email": f"  {world['email'].upper()} ", "password": PASSWORD}
-    )
+    response = client.post("/api/v1/auth/login", json={"email": f"  {world['email'].upper()} ", "password": PASSWORD})
     assert response.status_code == 200, response.text
 
 
@@ -144,9 +142,7 @@ def test_the_login_is_not_blocked_by_the_proxy_origin_but_a_cookie_request_is(cl
     )
     client.cookies.set("exam_session", "x")
     try:
-        blocked = client.post(
-            "/api/v1/auth/login", json={"email": world["email"], "password": PASSWORD}, headers=proxy
-        )
+        blocked = client.post("/api/v1/auth/login", json={"email": world["email"], "password": PASSWORD}, headers=proxy)
     finally:
         client.cookies.clear()
     assert blocked.status_code == 403

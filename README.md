@@ -2,12 +2,13 @@
 
 Hệ thống thi trắc nghiệm online. Ban đầu phục vụ **dưới 100 người dùng đồng thời**, sau đó nâng cấp dần lên quy mô lớn.
 
-**Stack:** Python 3.13 · FastAPI · PostgreSQL 17 · SQLAlchemy 2 (async) · HTML/JS thuần (Jinja2)
+**Stack:** Python 3.13 · FastAPI (`/api/v1`, JWT Bearer) · PostgreSQL 17 (RLS theo `tenant_id`) · SQLAlchemy 2 (async) · Next.js (`frontend/`).
+Backend là modular monolith V11.3 (`app/modules/<tên>/`); không còn giao diện HTML phía server.
 
 ## Chạy local
 
 ```bash
-# 1. Bật PostgreSQL
+# 1. Bật PostgreSQL (dùng 127.0.0.1 trong DATABASE_URL: "localhost" hay bị reset kết nối trên Windows)
 docker compose up -d db
 
 # 2. Tạo môi trường Python
@@ -16,36 +17,37 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 copy .env.example .env          # Linux/macOS: cp .env.example .env
 
-# 3. Tạo bảng + dữ liệu mẫu + tài khoản admin
+# 3. Tạo bảng + dữ liệu mẫu (trường h2edu-demo: 4 tài khoản, lớp class-12a1, đề mẫu, học liệu PDF)
 alembic upgrade head
-python -m app.cli seed-demo
-python -m app.cli create-admin --email admin@example.com --name "Admin Demo"
+python -m app.ops.seed_demo
+# hoặc tạo trường + quản trị viên của riêng bạn
+python -m app.cli create-admin --tenant my-school --tenant-name "My School" --email admin@example.com --name "Admin"
 
-# 4. Chạy server
+# 4. Chạy API (:8000) và worker (chấm tự luận AI, kiểm tra câu hỏi mới, hàng đợi cào web, tự nộp bài quá hạn)
 uvicorn app.main:app --reload
+python -m app.worker
 ```
 
-Mở http://localhost:8000 · Kiểm tra: `/health` · `/health/db` · `/docs`
-
-Chạy cả app, worker AI lẫn DB bằng Docker: `docker compose up --build`
+Giao diện là Next.js trong `frontend/` (`npm run dev`, cổng 3000, proxy `/api/v1`). Kiểm tra API: `/health` · `/health/db` · `/docs` (chỉ khi `APP_ENV=dev`).
+Chạy cả API, worker và DB bằng Docker: `docker compose up --build`.
 
 ### Lưu trữ file (S3)
 - Mặc định `STORAGE_BACKEND=local`: file nằm trong `data/media`, chỉ thư mục `figures/` được public.
-- Dùng S3: `docker compose up -d s3` (RustFS, tương thích S3; MinIO đã ngừng phát hành image), rồi đặt trong `.env`: `STORAGE_BACKEND=s3`, `S3_ENDPOINT=localhost:9000`, `S3_PUBLIC_URL=http://localhost:9000`. Cũng dùng được MinIO tự build, AWS S3, Cloudflare R2…
-- Chuyển file cũ sang storage đang cấu hình: `python -m app.cli migrate-files`
-- Bucket chỉ cho đọc công khai `figures/*`; file gốc (`raw/`) và ảnh trang đề (`pages/`) chỉ admin xem qua app.
+- Dùng S3: `docker compose up -d s3` (RustFS, tương thích S3), rồi đặt trong `.env`: `STORAGE_BACKEND=s3`, `S3_ENDPOINT=localhost:9000`, `S3_PUBLIC_URL=http://localhost:9000`. Cũng dùng được MinIO tự build, AWS S3, Cloudflare R2…
 
-### AI nhập đề (PDF / Word / ảnh)
-1. Lấy API key tại Google AI Studio, ghi vào `.env`: `GEMINI_API_KEY=...`
-2. Chạy worker xử lý job (terminal riêng): `python -m app.worker`
-   - PDF và ảnh chạy được ngay trên máy. File Word cần LibreOffice, nên hãy chạy worker bằng Docker: `docker compose up worker`
-3. Vào **Quản trị → 🤖 AI nhập đề**, tải đề lên, chờ AI đọc và giải, duyệt rồi bấm “Đưa vào ngân hàng”.
+### AI đọc và giải đề
+1. Ghi key vào `.env`: `GEMINI_API_KEY=...` (có thể thêm `GROQ_API_KEY`, `OPENROUTER_API_KEY` làm dự phòng).
+2. Giáo viên tải đề PDF/Word lên **Tạo đề** (`/teacher/exam-builder`), tác giả nội dung nhập ở **Studio → Nhập đề**; AI giải và gắn chủ đề, người dùng duyệt trước khi công bố.
+3. File Word cần LibreOffice: dùng ảnh Docker `worker`.
 
-Test & lint: `pytest -q` · `ruff check .` (test dùng database riêng `exam_test`, tự tạo nếu chưa có)
+Test & lint: `pytest -q` · `ruff check .` · `lint-imports` · `alembic check` (test dùng database riêng `exam_test`, tự tạo nếu chưa có;
+đặt `TEST_DATABASE_URL` để dùng DB khác).
 
 Sau khi sửa model: `alembic revision --autogenerate -m "..."` rồi `alembic upgrade head`.
 
 ## Lộ trình
+
+> Mục này là **lịch sử của bản V1** (Jinja, Scrapy/Kafka/MongoDB, `app/pipeline`, `app/ai`); những phần đó đã được thay bằng các module V11.3 (xem `docs/architecture/V1_TO_V11_3_CONSOLIDATION_PLAN.md`).
 
 Mỗi phần làm xong sẽ được review và duyệt trước khi sang phần tiếp theo.
 

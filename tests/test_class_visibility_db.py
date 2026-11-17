@@ -14,8 +14,8 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.ops.seed_demo import DEFAULT_PASSWORD, email_blind_index, seed_demo
+from app.platform.passwords import hash_password
 from app.platform.tenancy import tenant_transaction
-from app.security import hash_password
 
 OUTSIDERS = (
     ("outsider_learner@h2edu.demo", "Học sinh lớp khác", ["LEARNER"], "STUDENT_PRO"),

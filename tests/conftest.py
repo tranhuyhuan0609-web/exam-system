@@ -25,8 +25,6 @@ from alembic import command  # noqa: E402
 from app import model_registry  # noqa: E402, F401
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import User, UserRole  # noqa: E402
-from app.security import hash_password  # noqa: E402
 
 
 async def _ensure_database() -> None:
@@ -96,19 +94,6 @@ def _clean_tables():
 def client():
     with TestClient(app) as c:
         yield c
-
-
-@pytest.fixture
-def make_user():
-    def _make(email: str, password: str = "password123", role: UserRole = UserRole.STUDENT, name: str = "Test User"):
-        async def _create():
-            async with SessionLocal() as session:
-                session.add(User(email=email, full_name=name, password_hash=hash_password(password), role=role))
-                await session.commit()
-
-        asyncio.run(_create())
-
-    return _make
 
 
 @pytest.fixture

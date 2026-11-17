@@ -9,17 +9,9 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["golden: before/after comparison on the real exam corpus (needs GOLDEN_DIR snapshots; skipped without them)"]
 
 [tool.ruff.lint.per-file-ignores]
-# Long Vietnamese prompt / sample strings.
-"app/ai/provider.py" = ["E501"]
-"app/ai/schemas.py" = ["E501"]
-"app/import_templates.py" = ["E501"]
 # Curriculum catalogues: long Vietnamese titles kept on one line.
-"app/curriculum_data.py" = ["E501"]
-"app/sections_data.py" = ["E501"]
 "app/domain/k12_curriculum_data.py" = ["E501"]
 "scripts/full_k12_data.py" = ["E501"]
-"tests/test_pipeline*.py" = ["E501"]  # HTML fixtures in the shape of the source sites
-"tests/test_web_site_adapters.py" = ["E501"]  # the same fixtures, ported to the parsers module
+"tests/test_web_site_adapters.py" = ["E501"]  # HTML fixtures in the shape of the source sites

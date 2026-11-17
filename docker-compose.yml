@@ -81,36 +81,6 @@ services:
     volumes:
       - clamavdata:/var/lib/clamav
 
-  # Question crawler (app/pipeline): Kafka (KRaft, single node) carries raw pages and dead letters.
-  kafka:
-    image: apache/kafka:3.9.1
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"  # topics are created by the pipeline with their settings
-      KAFKA_MESSAGE_MAX_BYTES: 5242880
-    ports:
-      - "9092:9092"
-    volumes:
-      - kafkadata:/var/lib/kafka/data
-
-  # Bronze layer: raw HTML of every crawled page, and dead-letter events.
-  mongo:
-    image: mongo:7
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongodata:/data/db
-
   # One-shot migration runner: applies Alembic migrations safely before app/worker replicas start.
   # Runs as the schema owner, straight to PostgreSQL; then creates the runtime login the services use.
   migration:
@@ -152,7 +122,8 @@ services:
       pgbouncer:
         condition: service_started
 
-  # Processes AI import jobs (PDF / Word / photos). Includes LibreOffice for .docx files.
+  # Background worker: attempt expiry, outbox relay (automatic grading), AI essay grading, question audit, site crawls.
+  # Includes LibreOffice and Tesseract (Word / scanned files).
   worker:
     build:
       context: .
@@ -169,38 +140,7 @@ services:
       pgbouncer:
         condition: service_started
 
-  # Crawler processes: scheduler (runs spiders), bronze (raw pages -> MongoDB),
-  # silver (parse -> crawled_questions in PostgreSQL) and dlq (dead letters -> MongoDB).
-  crawler-scheduler: &pipeline
-    build: .
-    command: python -m app.pipeline scheduler
-    env_file: .env
-    environment: &pipeline-env
-      <<: *app-env
-      KAFKA_BOOTSTRAP: kafka:29092
-      MONGO_URL: mongodb://mongo:27017
-    depends_on: [db, pgbouncer, kafka, mongo, s3]
-  crawler-bronze:
-    <<: *pipeline
-    command: python -m app.pipeline bronze
-  crawler-silver:
-    <<: *pipeline
-    command: python -m app.pipeline silver
-  crawler-dlq:
-    <<: *pipeline
-    command: python -m app.pipeline dlq
-  # Drive files announced by the scheduler -> library (split into exams with OCR, answer tables, AI import jobs).
-  # Runs on the worker image: Tesseract and LibreOffice.
-  crawler-library:
-    <<: *pipeline
-    build:
-      context: .
-      dockerfile: Dockerfile.worker
-    command: python -m app.pipeline library
-
 volumes:
   pgdata17:
   s3data:
-  kafkadata:
-  mongodata:
   clamavdata:

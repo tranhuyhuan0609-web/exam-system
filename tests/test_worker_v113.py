@@ -1,8 +1,6 @@
-"""The background worker runs the V11.3 loops always and the V1 loops only as long as they have work."""
+"""The background worker: the V11.3 loops (expiry, outbox relay, essay grading, question audit, crawl queue)."""
 
 import asyncio
-
-import pytest
 
 from app import worker
 from app.modules.outbox.public import ConsumerRegistry, RelayStats
@@ -15,28 +13,8 @@ def names(loops) -> list[str]:
     return [loop.__name__ for loop in loops]
 
 
-def test_the_v113_loops_always_run():
-    for enabled, backlog in ((True, False), (False, True), (False, False)):
-        loops = names(worker.select_loops(legacy_enabled=enabled, backlog=backlog))
-        assert loops[: len(V113_LOOPS)] == V113_LOOPS
-
-
-def test_all_v1_loops_run_when_the_legacy_flag_is_on():
-    loops = names(worker.select_loops(legacy_enabled=True, backlog=False))
-    assert loops[len(V113_LOOPS) :] == [
-        "ai_jobs_loop",
-        "ai_jobs_loop",
-        "auto_submit_loop",
-        "essay_grading_loop",
-        "job1_taxonomy_healer_loop",
-        "job2_double_blind_loop",
-    ]
-
-
-def test_with_the_flag_off_v1_only_drains_its_backlog_and_never_audits_the_bank():
-    drain = names(worker.select_loops(legacy_enabled=False, backlog=True))
-    assert drain[len(V113_LOOPS) :] == ["ai_jobs_loop", "auto_submit_loop", "essay_grading_loop"]
-    assert names(worker.select_loops(legacy_enabled=False, backlog=False)) == V113_LOOPS
+def test_the_worker_runs_exactly_the_v113_loops():
+    assert names(worker.select_loops()) == V113_LOOPS
 
 
 def test_expiry_sweeps_in_batches_until_one_comes_back_short(monkeypatch):
@@ -75,12 +53,8 @@ def test_the_relay_runs_once_a_consumer_is_registered(monkeypatch):
     assert asyncio.run(worker.outbox_relay_once()) == 3
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_run_once_does_not_raise_for_either_flag(monkeypatch, flag):
-    """`--once` is what a cron or a smoke test runs: one pass of every loop that applies."""
-    from app.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "legacy_html_enabled", flag)
+def test_run_once_does_not_raise(monkeypatch):
+    """`--once` is what a cron or a smoke test runs: one pass of every loop."""
     monkeypatch.setattr(worker, "default_registry", ConsumerRegistry())  # keep the process-wide registry untouched
     asyncio.run(worker.run(once=True))
 

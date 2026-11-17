@@ -19,8 +19,8 @@ from app.config import get_settings
 from app.db import engine
 from app.ops.seed_demo import DEFAULT_PASSWORD, email_blind_index, seed_demo
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
+from app.platform.passwords import hash_password
 from app.platform.tenancy import tenant_transaction
-from app.security import hash_password
 
 
 def _login(client, email: str, tenant_slug: str = "h2edu-demo") -> dict[str, str]:

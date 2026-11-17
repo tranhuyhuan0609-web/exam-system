@@ -115,12 +115,6 @@ class Settings(BaseSettings):
     # LibreOffice binary used to turn .docx (MathType, Word shapes) into PDF.
     soffice_path: str = "soffice"
 
-    @property
-    def effective_soffice_path(self) -> str:
-        from app.ai.extract_engine import find_soffice
-
-        return find_soffice(self.soffice_path)
-
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
         """Safety gate: Aborts startup in production if default/insecure keys are used."""
@@ -158,11 +152,6 @@ class Settings(BaseSettings):
 
     tessdata_dir: str = ""  # Tesseract language data (vie): enables OCR of scanned library PDFs
 
-    # Question crawler (app/pipeline): Kafka carries raw pages, MongoDB keeps them (Bronze).
-    kafka_bootstrap: str = "localhost:9092"
-    kafka_topic_prefix: str = "exam"
-    mongo_url: str = "mongodb://localhost:27017"
-    mongo_db: str = "exam_bronze"
     crawler_configs_dir: str = "configs/sites"
     drive_configs_dir: str = "configs/drive"
     google_drive_api_key: str = ""  # Google Cloud API key restricted to the Drive API (public folders)

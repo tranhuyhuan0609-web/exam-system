@@ -20,10 +20,7 @@ source_modules =
     app.contracts
 forbidden_modules =
     app.modules
-    app.application
     app.infrastructure
-    app.pipeline
-    app.ai
     app.models
     app.db
 
@@ -36,10 +33,6 @@ source_modules =
     app.modules
 forbidden_modules =
     app.models
-    app.application
-    app.pipeline
-    app.ai
-    app.attempts
     app.security
 
 [importlinter:contract:platform-is-kernel]
@@ -52,10 +45,6 @@ source_modules =
 forbidden_modules =
     app.modules
     app.models
-    app.application
-    app.pipeline
-    app.ai
-    app.attempts
     app.security
 
 [importlinter:contract:ops-is-offline-tooling]
@@ -68,9 +57,6 @@ source_modules =
 forbidden_modules =
     app.modules
     app.models
-    app.application
-    app.ai
-    app.pipeline
     app.security
 
 [importlinter:contract:kernel-and-contracts-not-on-ops]

@@ -1,8 +1,9 @@
-"""Branded exam PDFs without PyMuPDF (PR C, G1+G2+G3): exam_pdf.rebrand_pdf_preserve_exam_title and the
+"""Branded exam PDFs without PyMuPDF: pdf_typesetter.rebrand_pdf_preserve_exam_title and the
 UniversalExamAndMaterialIngestor PDF paths. Source exams are built with reportlab and the bundled DejaVu font."""
 
 import io
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageChops
@@ -11,11 +12,19 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from app.application.exam_pdf import rebrand_pdf_preserve_exam_title
 from app.infrastructure.pdf_engine import DEFAULT_STAMP_FONT, PDFEngineAdapter, Rect
+from app.infrastructure.pdf_typesetter import rebrand_pdf_preserve_exam_title as _rebrand
 from universal_ingestor import UniversalExamAndMaterialIngestor
 
 W, H = 595.0, 842.0
+
+
+def rebrand_pdf_preserve_exam_title(source, out, logo, brand_footer: str = "H2Edu") -> Path:
+    """The paths-in, path-out form the tests were written for, over the bytes-in, bytes-out typesetter function."""
+    Path(out).write_bytes(_rebrand(Path(source).read_bytes(), logo_path=logo, brand_footer=brand_footer))
+    return Path(out)
+
+
 pdfmetrics.registerFont(TTFont("TestVN", str(DEFAULT_STAMP_FONT)))
 
 
