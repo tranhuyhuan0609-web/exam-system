@@ -130,6 +130,8 @@ services:
     restart: unless-stopped
     environment:
       BACKEND_INTERNAL_URL: http://app:8000
+      SITE_URL: https://${PILOT_DOMAIN:?set PILOT_DOMAIN}
+      NEXT_PUBLIC_SITE_URL: https://${PILOT_DOMAIN:?set PILOT_DOMAIN}
       # Caddy overwrites X-Real-IP with the real client address; the API throttles sign-in per address
       PROXY_CLIENT_IP_HEADER: x-real-ip
     depends_on:
