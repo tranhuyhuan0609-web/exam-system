@@ -7,6 +7,12 @@
 (`privacy.public.enroll_member`: e-mail only as a blind index and inside the crypto-shredded PII, bcrypt hash), so it
 signs in with `POST /api/v1/auth/login` like any other member. The school must exist, or `--tenant-name` creates it.
 An e-mail that already has an account gets the membership and keeps its password.
+
+    python -m app.cli run-nightly-harvest [--apply] [--steps drive,crawl,dedup] [--tenant h2edu-demo] [--limit 50]
+    python -m app.cli pilot-preflight [--tenant h2edu-demo] [--json-out preflight.json]
+
+`run-nightly-harvest` runs the drive, crawl and dedup steps into the DRAFT bank (a dry run unless `--apply`); it never
+publishes. `pilot-preflight` is the health check before the pilot teachers are invited (exit 0 ok, 1 warnings).
 """
 
 from __future__ import annotations
@@ -14,13 +20,25 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
+import re
 import sys
+import uuid
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import engine
+from app.infrastructure.ai_solver import AiSolver
+from app.modules.crawler.public import process_crawl_queue_once, start_site_crawl
+from app.modules.dedup.public import match_question_candidate
+from app.modules.drive_sync.public import fetch_and_ingest_folder
 from app.modules.privacy.public import (
     MembershipConflictError,
     TenantConflictError,
@@ -29,9 +47,10 @@ from app.modules.privacy.public import (
     enroll_member,
     key_service,
 )
+from app.modules.quality.public import verify_numeric_answer
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.passwords import hash_password, normalize_email, password_problem
-from app.platform.tenancy import tenant_transaction
+from app.platform.tenancy import DbRole, tenant_transaction
 
 
 class _NeedsPassword(Exception):
@@ -99,6 +118,389 @@ async def create_admin(
     return 0
 
 
+# --- pilot operations: nightly harvest and pre-flight --------------------------------------------------------------
+
+DEFAULT_PILOT_TENANT = "h2edu-demo"
+NIGHTLY_STEPS = ("drive", "crawl", "dedup")
+DEFAULT_LIMIT = 50
+_SECRET_IN_TEXT = re.compile(r"(?i)\b(key|token|api_key|apikey|access_token|authorization)=([^&\s'\"]+)")
+
+
+def _solver() -> AiSolver:
+    """The solver the V11.3 jobs share (SymPy sandbox as the numeric cross-check); built only when a step writes."""
+    return AiSolver(numeric_checker=verify_numeric_answer)
+
+
+def _safe_error(exc: BaseException) -> str:
+    """One line about a failure, with nothing that looks like a credential (an httpx error carries the URL, and a
+    Drive API key travels in it)."""
+    settings = get_settings()
+    secrets = [*settings.gemini_api_key_list, *settings.groq_api_key_list, settings.openrouter_api_key]
+    message = f"{type(exc).__name__}: {exc}"
+    for secret in filter(None, secrets):
+        message = message.replace(secret, "***")
+    return _SECRET_IN_TEXT.sub(lambda m: f"{m.group(1)}=***", message)[:300]
+
+
+async def _tenant_id_by_slug(slug: str) -> uuid.UUID | None:
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID) as session:
+        found = await session.execute(text("SELECT id FROM tenants WHERE slug = :s"), {"s": slug.strip().lower()})
+        return found.scalar()
+
+
+async def _operator_user(tenant_id: uuid.UUID, explicit: uuid.UUID | None) -> uuid.UUID | None:
+    """Who the harvest's imports are recorded under: `explicit` when it is a member, else the school's admin."""
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT user_id FROM memberships WHERE tenant_id = :t AND status = 'ACTIVE' AND left_at IS NULL "
+                    "AND (CAST(:u AS uuid) IS NULL OR user_id = CAST(:u AS uuid)) "
+                    "ORDER BY ('TENANT_ADMIN' = ANY(roles)) DESC, created_at, user_id LIMIT 1"
+                ),
+                {"t": tenant_id, "u": str(explicit) if explicit else None},
+            )
+        ).scalar()
+    return row
+
+
+@dataclass(slots=True)
+class _Harvest:
+    tenant_id: uuid.UUID
+    apply: bool
+    limit: int
+    operator_id: uuid.UUID | None
+    drive_connection: uuid.UUID | None = None
+    drive_folder: str | None = None
+    drive_mode: str = "AUTO"
+
+
+async def _step_drive(ctx: _Harvest) -> dict[str, Any]:
+    if not ctx.drive_folder:
+        return {"status": "SKIPPED", "reason": "DRIVE_FOLDER_NOT_CONFIGURED (pass --drive-folder)"}
+    async with tenant_transaction(ctx.tenant_id, role=DbRole.APP_RW) as session:
+        rows = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT id FROM source_connections WHERE tenant_id = :t AND status = 'CONNECTED' "
+                        "AND (CAST(:c AS uuid) IS NULL OR id = CAST(:c AS uuid)) ORDER BY id"
+                    ),
+                    {"t": ctx.tenant_id, "c": str(ctx.drive_connection) if ctx.drive_connection else None},
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if not rows:
+        return {"status": "SKIPPED", "reason": "NO_CONNECTED_DRIVE_CONNECTION"}
+    if len(rows) > 1:
+        return {"status": "SKIPPED", "reason": "SEVERAL_DRIVE_CONNECTIONS (pass --drive-connection)"}
+    max_files = max(1, min(ctx.limit, 50))
+    base = {"connection_id": str(rows[0]), "folder_id": ctx.drive_folder, "max_files": max_files}
+    if not ctx.apply:
+        return {"status": "DRY_RUN", **base}
+    if ctx.operator_id is None:
+        return {"status": "SKIPPED", "reason": "NO_OPERATOR_USER", **base}
+    result = await fetch_and_ingest_folder(
+        tenant_id=ctx.tenant_id, connection_id=rows[0], folder_id=ctx.drive_folder, created_by=ctx.operator_id,
+        solver=_solver(), mode=ctx.drive_mode, max_files=max_files,
+    )  # fmt: skip
+    kinds = Counter(f.kind for f in result.files)
+    return {
+        "status": "OK", **base, "listed": result.listed, "exam_files": kinds["EXAM"], "documents": kinds["DOCUMENT"],
+        "skipped_files": kinds["SKIPPED"], "created_questions": result.created_question_count,
+        "duplicate_questions": sum(len(f.duplicate_question_ids) for f in result.files),
+        "unresolved_questions": sum(f.unresolved_questions for f in result.files),
+    }  # fmt: skip
+
+
+async def _step_crawl(ctx: _Harvest) -> dict[str, Any]:
+    async with tenant_transaction(ctx.tenant_id, role=DbRole.APP_RW) as session:
+        sources = (
+            await session.execute(
+                text(
+                    "SELECT s.id, s.name, (SELECT count(*) FROM crawl_urls u WHERE u.source_id = s.id "
+                    "AND u.tenant_id = s.tenant_id AND u.status = 'PENDING') AS pending FROM sources s "
+                    "WHERE s.tenant_id = :t AND s.source_type = 'WEB_CRAWLER' AND s.policy_status = 'ACTIVE' "
+                    "ORDER BY s.id"
+                ),
+                {"t": ctx.tenant_id},
+            )
+        ).all()
+    if not sources:
+        return {"status": "SKIPPED", "reason": "NO_ACTIVE_CRAWLER_SOURCE"}
+    listing = [{"source_id": str(s.id), "name": s.name, "pending_urls": int(s.pending)} for s in sources]
+    if not ctx.apply:
+        return {"status": "DRY_RUN", "sources": listing, "pending_urls": sum(s["pending_urls"] for s in listing)}
+    if ctx.operator_id is None:
+        return {"status": "SKIPPED", "reason": "NO_OPERATOR_USER", "sources": listing}
+    seeded: list[dict[str, Any]] = []
+    for src in sources:  # one source failing must not stop the others
+        try:
+            queued = await start_site_crawl(tenant_id=ctx.tenant_id, source_id=src.id, requested_by=ctx.operator_id)
+            seeded.append({"source_id": str(src.id), "seeds_queued": len(queued)})
+        except Exception as exc:
+            seeded.append({"source_id": str(src.id), "error": _safe_error(exc)})
+    stats = await process_crawl_queue_once(ctx.tenant_id, _solver(), requested_by=ctx.operator_id, limit=ctx.limit)
+    failed_sources = [s for s in seeded if "error" in s]
+    return {
+        "status": "PARTIAL" if failed_sources else "OK", "sources": seeded, "listings": stats.listings,
+        "details": stats.details, "queued": stats.queued, "questions_created": stats.questions_created,
+        "failed": stats.failed, "deferred": stats.deferred,
+        "errors": [_safe_error(Exception(e)) for e in stats.errors[:20]],
+    }  # fmt: skip
+
+
+def _stem_and_options(payload: dict[str, Any] | None) -> tuple[str, list[str]]:
+    data = payload or {}
+    stem = str(data.get("stem_md") or data.get("stem") or data.get("prompt") or "")
+    raw = data.get("options_md") or data.get("options") or ()
+    options = [
+        str(o.get("content_md") or o.get("text") or o.get("label") or "") if isinstance(o, dict) else str(o)
+        for o in (raw if isinstance(raw, list) else ())
+    ]
+    return stem, options
+
+
+async def _step_dedup(ctx: _Harvest) -> dict[str, Any]:
+    """Opens PENDING_REVIEW duplicate clusters for the candidates not yet compared; a person decides them (A08)."""
+    count_sql = (
+        "SELECT count(*) FROM question_candidates WHERE tenant_id = :t AND duplicate_cluster_id IS NULL "
+        "AND candidate_status = 'NEEDS_REVIEW'"
+    )
+    async with tenant_transaction(ctx.tenant_id, role=DbRole.APP_RW) as session:
+        total = int((await session.execute(text(count_sql), {"t": ctx.tenant_id})).scalar_one())
+        if not ctx.apply:
+            return {"status": "DRY_RUN", "unclustered_candidates": total, "would_scan": min(total, ctx.limit)}
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT id, payload_json FROM question_candidates WHERE tenant_id = :t "
+                    "AND duplicate_cluster_id IS NULL AND candidate_status = 'NEEDS_REVIEW' "
+                    "ORDER BY created_at, id LIMIT :n"
+                ),
+                {"t": ctx.tenant_id, "n": ctx.limit},
+            )
+        ).all()
+        clusters: set[uuid.UUID] = set()
+        matched = skipped = 0
+        errors: list[str] = []
+        for row in rows:
+            stem, options = _stem_and_options(row.payload_json)
+            try:
+                async with session.begin_nested():
+                    result = await match_question_candidate(
+                        session, tenant_id=ctx.tenant_id, stem_md=stem, options_md=options, candidate_id=row.id,
+                        correlation_id="nightly-harvest",
+                    )  # fmt: skip
+            except Exception as exc:
+                skipped += 1
+                errors.append(f"{row.id}: {_safe_error(exc)}")
+                continue
+            if result.cluster is not None:
+                matched += 1
+                clusters.add(result.cluster.id)
+    return {
+        "status": "PARTIAL" if errors else "OK", "unclustered_before": total, "scanned": len(rows),
+        "matched": matched, "distinct_clusters": len(clusters), "skipped": skipped, "errors": errors[:20],
+    }  # fmt: skip
+
+
+_STEP_FUNCTIONS = {"drive": _step_drive, "crawl": _step_crawl, "dedup": _step_dedup}
+
+
+async def run_nightly_harvest(
+    *,
+    tenant_slug: str,
+    steps: Sequence[str] = NIGHTLY_STEPS,
+    apply: bool = False,
+    limit: int = DEFAULT_LIMIT,
+    operator_user_id: uuid.UUID | None = None,
+    drive_connection: uuid.UUID | None = None,
+    drive_folder: str | None = None,
+    drive_mode: str = "AUTO",
+) -> dict[str, Any]:
+    """Drive -> crawl -> dedup, each in its own try/except. Everything it writes is a DRAFT (the sources are imported as
+    drafts and the duplicate clusters wait for a reviewer): it never publishes and never touches the A09 gate."""
+    started = datetime.now(UTC)
+    report: dict[str, Any] = {
+        "mode": "apply" if apply else "dry-run", "tenant": tenant_slug, "limit": limit, "steps": {},
+        "policy": "DRAFT_ONLY: no question is published, the A09 gate is untouched", "ok": False,
+        "started_at": started.isoformat(),
+    }  # fmt: skip
+    tenant_id = await _tenant_id_by_slug(tenant_slug)
+    if tenant_id is None:
+        report["error"] = f"NO_SUCH_TENANT: {tenant_slug!r}"
+        return report
+    operator = await _operator_user(tenant_id, operator_user_id) if apply else None
+    ctx = _Harvest(tenant_id, apply, limit, operator, drive_connection, drive_folder, drive_mode)
+    for name in steps:
+        try:
+            report["steps"][name] = await _STEP_FUNCTIONS[name](ctx)
+        except Exception as exc:  # a step's failure is its own entry, the next step still runs
+            report["steps"][name] = {"status": "ERROR", "error": _safe_error(exc)}
+    report["ok"] = all(s["status"] not in ("ERROR", "PARTIAL") for s in report["steps"].values())
+    report["finished_at"] = datetime.now(UTC).isoformat()
+    return report
+
+
+async def _check_redis() -> str | None:
+    """None when Redis answers a PING, else a short reason (the URL, which may hold a password, is never shown)."""
+    try:
+        from redis.asyncio import from_url
+
+        client = from_url(get_settings().redis_url, socket_connect_timeout=2, socket_timeout=2)
+        try:
+            await client.ping()
+        finally:
+            await client.aclose()
+    except Exception as exc:
+        return type(exc).__name__
+    return None
+
+
+def _subject_of(root: str | None) -> str:
+    if not root:
+        return "no topic"
+    return re.sub(r"_(10|11|12)$", "", re.sub(r"^ON_THI_THPT_", "", root))
+
+
+async def _scalar(session: Any, sql: str, **params: Any) -> int:
+    return int((await session.execute(text(sql), params)).scalar_one())
+
+
+async def pilot_preflight(
+    *, tenant_slug: str = DEFAULT_PILOT_TENANT, min_teachers: int = 15, min_published: int = 1
+) -> dict[str, Any]:
+    """A health check before the pilot teachers are invited. Only counts and names leave it, never a key."""
+    settings = get_settings()
+    warnings: list[str] = []
+    gemini, groq = len(settings.gemini_api_key_list), len(settings.groq_api_key_list)
+    openrouter = 1 if settings.openrouter_api_key.strip() else 0
+    checks: dict[str, Any] = {"ai_keys": {"gemini": gemini, "groq": groq, "openrouter": openrouter}}
+    if gemini == 0:
+        warnings.append("GEMINI_API_KEYS: no Gemini key is configured")
+    if groq + openrouter == 0:
+        warnings.append("AI fallback: neither GROQ_API_KEY nor OPENROUTER_API_KEY is configured")
+
+    reason = await _check_redis()
+    checks["redis"] = "ok" if reason is None else f"unreachable ({reason})"
+    if reason is not None:
+        warnings.append(f"Redis is unreachable ({reason}): the public-paper cache and the broker are down")
+
+    try:
+        tenant_id = await _tenant_id_by_slug(tenant_slug)
+        checks["postgres"] = "ok"
+    except Exception as exc:
+        checks["postgres"] = f"unreachable ({type(exc).__name__})"
+        warnings.append(f"PostgreSQL is unreachable ({type(exc).__name__})")
+        return {"ok": False, "tenant": tenant_slug, "checks": checks, "warnings": warnings}
+    if tenant_id is None:
+        warnings.append(f"pilot tenant {tenant_slug!r} does not exist")
+        return {"ok": False, "tenant": tenant_slug, "checks": checks, "warnings": warnings}
+
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+        teachers = await _scalar(
+            session,
+            "SELECT count(*) FROM memberships WHERE tenant_id = :t AND status = 'ACTIVE' AND left_at IS NULL "
+            "AND 'TEACHER' = ANY(roles)",
+            t=tenant_id,
+        )
+        by_subject: Counter[str] = Counter()
+        rows = await session.execute(
+            text(
+                "SELECT subltree(n.code_path, 0, 1)::text, count(*) FROM questions q "
+                "LEFT JOIN taxonomy_nodes n ON n.id = q.primary_taxonomy_node_id "
+                "WHERE q.tenant_id = :t AND q.publication_status = 'PUBLISHED' GROUP BY 1"
+            ),
+            {"t": tenant_id},
+        )
+        for root, n in rows.all():
+            by_subject[_subject_of(root)] += int(n)
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        system_public = await _scalar(
+            session,
+            "SELECT count(*) FROM questions WHERE tenant_id = :t AND visibility_scope = 'SYSTEM_PUBLIC' "
+            "AND publication_status = 'PUBLISHED'",
+            t=SYSTEM_PUBLIC_TENANT_ID,
+        )
+    published = sum(by_subject.values())
+    checks |= {
+        "pilot_teachers": teachers, "pilot_published_questions": published,
+        "pilot_published_by_subject": dict(by_subject.most_common()), "system_public_questions": system_public,
+    }  # fmt: skip
+    if teachers < min_teachers:
+        warnings.append(f"pilot teachers: {teachers} account(s), expected at least {min_teachers}")
+    if published < min_published:
+        warnings.append(f"pilot bank: {published} PUBLISHED question(s), expected at least {min_published}")
+    if system_public == 0:
+        warnings.append("SYSTEM_PUBLIC: no public question is PUBLISHED (the SEO pages are empty)")
+    return {"ok": not warnings, "tenant": tenant_slug, "checks": checks, "warnings": warnings}
+
+
+def _emit(report: dict[str, Any], json_out: str | None) -> None:
+    body = json.dumps(report, ensure_ascii=False, indent=2, default=str)
+    print(body)
+    if json_out:
+        Path(json_out).write_text(body + "\n", encoding="utf-8")
+
+
+def _add_ops_parsers(sub: Any) -> None:
+    p = sub.add_parser("run-nightly-harvest", help="Drive -> crawl -> dedup into the DRAFT bank (dry-run by default)")
+    p.add_argument("--apply", action="store_true", help="write to the database (default: dry-run, writes nothing)")
+    p.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    p.add_argument("--steps", default=",".join(NIGHTLY_STEPS), help="comma list of: " + ", ".join(NIGHTLY_STEPS))
+    p.add_argument("--tenant", default=DEFAULT_PILOT_TENANT, help="slug of the school (default: the pilot tenant)")
+    p.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="work items per step (files / URLs / candidates)")
+    p.add_argument("--operator-user-id", type=uuid.UUID, help="member the imports are recorded under (default: admin)")
+    p.add_argument("--drive-connection", type=uuid.UUID, help="source_connections id (default: the only one)")
+    p.add_argument("--drive-folder", help="Drive folder id to ingest (the drive step is skipped without it)")
+    p.add_argument("--drive-mode", default="AUTO", help="ingest mode of the Drive step")
+    p.add_argument("--json-out", help="also write the JSON summary to this file")
+    q = sub.add_parser(
+        "pilot-preflight", help="Health check before inviting the pilot teachers (exit 0 ok, 1 warnings)"
+    )
+    q.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
+    q.add_argument("--min-teachers", type=int, default=15)
+    q.add_argument("--min-published", type=int, default=1)
+    q.add_argument("--json-out")
+
+
+def _run_ops(args: argparse.Namespace) -> int:
+    async def run() -> int:
+        try:
+            if args.command == "pilot-preflight":
+                report = await pilot_preflight(
+                    tenant_slug=args.tenant, min_teachers=args.min_teachers, min_published=args.min_published
+                )
+                _emit(report, args.json_out)
+                return 0 if report["ok"] else 1
+            steps = [s.strip() for s in args.steps.split(",") if s.strip()]
+            if args.apply and args.dry_run:
+                print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+                return 2
+            if bad := [s for s in steps if s not in NIGHTLY_STEPS] or not steps:
+                print(f"Error: --steps takes {', '.join(NIGHTLY_STEPS)}; got {bad or args.steps!r}.", file=sys.stderr)
+                return 2
+            if args.limit < 1:
+                print("Error: --limit must be at least 1.", file=sys.stderr)
+                return 2
+            report = await run_nightly_harvest(
+                tenant_slug=args.tenant, steps=steps, apply=args.apply, limit=args.limit,
+                operator_user_id=args.operator_user_id, drive_connection=args.drive_connection,
+                drive_folder=args.drive_folder, drive_mode=args.drive_mode,
+            )  # fmt: skip
+            _emit(report, args.json_out)
+            if "error" in report:
+                return 2
+            return 0 if report["ok"] else 1
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles default to a legacy code page that cannot print Vietnamese.
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -113,7 +515,11 @@ def main(argv: list[str] | None = None) -> int:
     p_admin.add_argument("--name", default="Admin")
     p_admin.add_argument("--password", help="prompted if omitted (an existing account keeps its own)")
 
+    _add_ops_parsers(sub)
+
     args = parser.parse_args(argv)
+    if args.command in ("run-nightly-harvest", "pilot-preflight"):
+        return _run_ops(args)
     password = args.password
     if password is None and sys.stdin.isatty():
         password = getpass.getpass("Password (empty: keep the account's own): ") or None
