@@ -611,44 +611,62 @@ export function MatrixExamBuilderShell({
         )}
 
         {/* Mode Switcher: Tab 1 (Topic Matrix) vs Tab 2 (Upload PDF -> AI Solve -> Exam Room) */}
-        <nav aria-label="Chế độ tạo đề Giáo viên" className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="tab-matrix"
-            onClick={() => setActiveTab("matrix")}
-            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
-              activeTab === "matrix"
-                ? "bg-blue-700 text-white shadow-xs"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            }`}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <nav aria-label="Chế độ tạo đề Giáo viên" className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="tab-matrix"
+              onClick={() => setActiveTab("matrix")}
+              className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+                activeTab === "matrix"
+                  ? "bg-blue-700 text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              1. Tạo đề theo Chủ đề &amp; Ma trận ({livePoolTotal !== null ? `${livePoolTotal} câu sẵn` : "Kho C03/C04"})
+            </button>
+            <button
+              type="button"
+              data-testid="tab-from-pdf"
+              onClick={() => setActiveTab("from-pdf")}
+              className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+                activeTab === "from-pdf"
+                  ? "bg-blue-700 text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              2. Upload đề PDF (AI tự giải → Mở phòng thi)
+            </button>
+            <button
+              type="button"
+              data-testid="tab-similar"
+              onClick={() => setActiveTab("similar")}
+              className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+                activeTab === "similar"
+                  ? "bg-indigo-700 text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              3. Sinh đề tương tự (SIMILAR)
+            </button>
+          </nav>
+
+          <div
+            data-testid="matrix-pool-summary-badge"
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900"
           >
-            1. Tạo đề theo Chủ đề &amp; Ma trận ({livePoolTotal !== null ? `${livePoolTotal} câu sẵn` : "Kho C03/C04"})
-          </button>
-          <button
-            type="button"
-            data-testid="tab-from-pdf"
-            onClick={() => setActiveTab("from-pdf")}
-            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
-              activeTab === "from-pdf"
-                ? "bg-blue-700 text-white shadow-xs"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            2. Upload đề PDF (AI tự giải → Mở phòng thi)
-          </button>
-          <button
-            type="button"
-            data-testid="tab-similar"
-            onClick={() => setActiveTab("similar")}
-            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
-              activeTab === "similar"
-                ? "bg-indigo-700 text-white shadow-xs"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            3. Sinh đề tương tự (SIMILAR)
-          </button>
-        </nav>
+            <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+            <span>
+              Kho PUBLISHED ({data.subjectGroup === "MATH" ? "Toán" : "KHTN / Vật lí"}):{" "}
+              <strong>
+                {livePoolTotal !== null
+                  ? livePoolTotal
+                  : Object.values(data.availability).reduce((acc, n) => acc + n, 0)}
+              </strong>{" "}
+              câu · {data.topics.length} chủ đề
+            </span>
+          </div>
+        </div>
 
         {activeTab === "from-pdf" ? (
           <TeacherPdfUploadPanel

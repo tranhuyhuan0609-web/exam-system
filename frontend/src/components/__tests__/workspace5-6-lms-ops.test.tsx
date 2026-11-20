@@ -630,4 +630,111 @@ describe("Teacher PDF-to-Exam Room & Admin Live Ingest (Toán 12)", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("shows progress timer banner while uploading PDF, handles HTTP 429 rate-limit with retry button, and shows PUBLISHED pool badge in MatrixExamBuilderShell", async () => {
+    const { buildSessionFromRawToken, clearAuthSession, setAuthSession } = await import(
+      "@/lib/auth-client"
+    );
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const body = Buffer.from(
+      JSON.stringify({
+        sub: "11111111-1111-4111-8111-111111111110",
+        tenant_id: "22222222-2222-4222-8222-222222222220",
+        roles: ["TEACHER"],
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    ).toString("base64url");
+    const session = buildSessionFromRawToken(`${header}.${body}.sig`);
+    expect(session).not.toBeNull();
+    setAuthSession(session!);
+
+    let uploadAttempts = 0;
+    let resolveFirstUpload: ((res: Response) => void) | null = null;
+    const taxNodeId = "11111111-1111-4111-8111-111111111111";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/assessments/pool-summary")) {
+        return new Response(
+          JSON.stringify([
+            {
+              taxonomy_node_id: taxNodeId,
+              code_path: "MATH.12.BAYES",
+              item_type: "SINGLE_CHOICE",
+              difficulty_level: "TH",
+              available: 917,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/v1/teacher/assessments/from-pdf" && init?.method === "POST") {
+        uploadAttempts += 1;
+        if (uploadAttempts === 1) {
+          return await new Promise<Response>((resolve) => {
+            resolveFirstUpload = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            assessment_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            assessment_version_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            assignment_id: null,
+            title: "Đề 50 câu sau retry",
+            question_count: 50,
+            skipped_question_count: 0,
+            duration_minutes: 90,
+            exam_room_url: null,
+            assignment_url: null,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    try {
+      render(<MatrixExamBuilderShell fetchFn={fetchMock as unknown as typeof fetch} />);
+
+      // Verify PUBLISHED pool summary badge reflects hydrated live count
+      await waitFor(() => {
+        expect(screen.getByTestId("matrix-pool-summary-badge").textContent).toContain("917");
+      });
+
+      // Switch to PDF upload tab
+      fireEvent.click(screen.getByTestId("tab-from-pdf"));
+      const pdf = new File(["%PDF-1.4\n"], "de-50-cau.pdf", { type: "application/pdf" });
+      fireEvent.change(screen.getByTestId("teacher-pdf-file-input"), { target: { files: [pdf] } });
+      fireEvent.click(screen.getByTestId("teacher-pdf-submit-btn"));
+
+      // Progress banner visible + submit button locked while pending
+      await waitFor(() => {
+        expect(screen.getByTestId("teacher-pdf-progress-banner")).toBeTruthy();
+        expect(screen.getByTestId("teacher-pdf-elapsed").textContent).toContain("Đã xử lý:");
+        expect((screen.getByTestId("teacher-pdf-submit-btn") as HTMLButtonElement).disabled).toBe(true);
+      });
+
+      // Resolve first upload with HTTP 429 Rate Limit
+      resolveFirstUpload!(
+        new Response(JSON.stringify({ detail: "Too Many Requests" }), {
+          status: 429,
+          headers: { "Content-Type": "application/problem+json" },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teacher-pdf-error").textContent).toContain("HTTP 429");
+        expect(screen.getByTestId("teacher-pdf-retry-btn")).toBeTruthy();
+      });
+
+      // Click retry -> succeeds cleanly
+      fireEvent.click(screen.getByTestId("teacher-pdf-retry-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("teacher-pdf-result-panel").textContent).toContain("50 câu");
+      });
+      expect(uploadAttempts).toBe(2);
+    } finally {
+      clearAuthSession();
+    }
+  });
 });

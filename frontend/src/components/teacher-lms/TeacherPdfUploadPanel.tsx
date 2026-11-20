@@ -123,9 +123,12 @@ export function TeacherPdfUploadPanel({
   const [selectedClassId, setSelectedClassId] = useState<string>("");
   const [reviewMode, setReviewMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [confirming, setConfirming] = useState(false);
   const [savingPosition, setSavingPosition] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isRetryableError, setIsRetryableError] = useState(false);
+  const [lastSubmitUseReview, setLastSubmitUseReview] = useState(false);
   const [draftErrorMsg, setDraftErrorMsg] = useState<string | null>(null);
   const [draft, setDraft] = useState<TeacherPaperDraftResponse | null>(null);
   const [result, setResult] = useState<TeacherPdfPaperResult | null>(null);
@@ -134,6 +137,20 @@ export function TeacherPdfUploadPanel({
 
   const submitLockRef = useRef(false);
   const confirmLockRef = useRef(false);
+
+  useEffect(() => {
+    if (!submitting) {
+      setElapsedSeconds(0);
+      return;
+    }
+    setElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [submitting]);
 
   useEffect(() => {
     if (fetchFn) return;
@@ -175,6 +192,8 @@ export function TeacherPdfUploadPanel({
       return;
     }
     setErrorMsg(null);
+    setIsRetryableError(false);
+    setLastSubmitUseReview(useReview);
     setDraftErrorMsg(null);
     setResult(null);
     setPreviewAttemptId(null);
@@ -217,7 +236,21 @@ export function TeacherPdfUploadPanel({
       });
 
       if (!res.ok) {
-        setErrorMsg(res.error);
+        const isRateLimit = res.status === 429;
+        const isTransient =
+          isRateLimit || res.status === 408 || res.status === 502 || res.status === 503 || res.status === 504 || res.status === 0;
+        setIsRetryableError(isTransient);
+        if (isRateLimit) {
+          setErrorMsg(
+            "Hệ thống AI đang quá tải tạm thời (HTTP 429 — Rate Limit). Vui lòng đợi 15–30 giây rồi bấm Thử lại.",
+          );
+        } else if (res.status === 408 || res.status === 504) {
+          setErrorMsg(
+            "Quá thời gian tách đề do file dài hoặc có nhiều công thức/hình vẽ (Timeout). Bạn có thể bấm Thử lại ngay.",
+          );
+        } else {
+          setErrorMsg(res.error);
+        }
         return;
       }
 
@@ -354,13 +387,46 @@ export function TeacherPdfUploadPanel({
         </p>
       </div>
 
+      {submitting && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="teacher-pdf-progress-banner"
+          className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-950"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-blue-900">
+            <span className="inline-flex items-center gap-2">
+              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-blue-600" aria-hidden="true" />
+              Đang phân tích công thức, hình vẽ &amp; AI tự giải...
+            </span>
+            <span data-testid="teacher-pdf-elapsed" className="font-mono text-[11px] text-blue-800">
+              Đã xử lý: {elapsedSeconds}s
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-blue-800">
+            Đề 40–50 câu có nhiều công thức LaTeX hoặc hình vẽ thường mất 30–120 giây. Vui lòng không tải lại trang hoặc bấm gửi lại.
+          </p>
+        </div>
+      )}
+
       {errorMsg && (
         <div
           role="alert"
           data-testid="teacher-pdf-error"
-          className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900"
         >
-          {errorMsg}
+          <span>{errorMsg}</span>
+          {isRetryableError && selectedFile && (
+            <button
+              type="button"
+              disabled={submitting || confirming}
+              onClick={() => void submitPaper(lastSubmitUseReview)}
+              data-testid="teacher-pdf-retry-btn"
+              className="shrink-0 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-rose-800 disabled:opacity-50"
+            >
+              Thử lại ngay
+            </button>
+          )}
         </div>
       )}
 
