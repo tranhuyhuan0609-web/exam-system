@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   EmptyState,
@@ -13,20 +14,78 @@ import {
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
 import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
 import { AiTutorErrorDrawer } from "./AiTutorErrorDrawer";
+import { ContentPreviewPdfButton } from "./ContentPreviewPdfButton";
 import { CurriculumTreeSidebar } from "./CurriculumTreeSidebar";
 import { H2EduHeader } from "./H2EduHeader";
 import { LessonPracticeColumn } from "./LessonPracticeColumn";
 import {
   createDemoStudyDocument,
   type CurriculumTreeNode,
+  type StudyBlock,
+  type StudyBlockKind,
   type StudyDocumentPayload,
   type StudyHubErrorNoteItem,
   type StudyPracticeItem,
 } from "./types";
 
+const STUDY_BLOCK_KINDS = new Set<StudyBlockKind>([
+  "THEORY_SUMMARY",
+  "FORMULA_BOX",
+  "METHOD_STEPS",
+  "TIP_WARNING",
+  "WORKED_EXAMPLE",
+]);
+
+function mapContentBlocksToStudyBlocks(
+  rawBlocks: readonly { block_order?: number; block_type?: string; payload_json?: Record<string, unknown> }[] | undefined,
+  fallbackTitle: string,
+): StudyBlock[] {
+  if (!Array.isArray(rawBlocks) || rawBlocks.length === 0) return [];
+  const mapped: StudyBlock[] = [];
+  rawBlocks.forEach((b, idx) => {
+    const kind = STUDY_BLOCK_KINDS.has(b.block_type as StudyBlockKind)
+      ? (b.block_type as StudyBlockKind)
+      : "THEORY_SUMMARY";
+    const payload = b.payload_json && typeof b.payload_json === "object" ? b.payload_json : {};
+    const title =
+      typeof payload.title === "string" && payload.title.trim()
+        ? payload.title
+        : typeof payload.heading === "string" && payload.heading.trim()
+          ? payload.heading
+          : fallbackTitle;
+    const content =
+      (typeof payload.content === "string" && payload.content) ||
+      (typeof payload.body_md === "string" && payload.body_md) ||
+      (typeof payload.markdown === "string" && payload.markdown) ||
+      (typeof payload.text === "string" && payload.text) ||
+      (typeof payload.latex === "string" && payload.latex) ||
+      (typeof payload.formula === "string" && payload.formula) ||
+      "";
+    const steps = Array.isArray(payload.steps)
+      ? payload.steps.filter((s: unknown): s is string => typeof s === "string")
+      : undefined;
+    const solutionContent =
+      (typeof payload.solutionContent === "string" && payload.solutionContent) ||
+      (typeof payload.solution_md === "string" && payload.solution_md) ||
+      (typeof payload.solution === "string" && payload.solution) ||
+      undefined;
+    if (!content && (!steps || steps.length === 0)) return;
+    mapped.push({
+      id: `live-blk-${b.block_order ?? idx}`,
+      kind,
+      title,
+      content,
+      ...(steps && steps.length > 0 ? { steps } : {}),
+      ...(solutionContent ? { solutionContent } : {}),
+    });
+  });
+  return mapped;
+}
+
 export interface StudyHubShellProps {
   slug: string;
   initialDocument?: StudyDocumentPayload;
+  initialSummaryMd?: string | null;
   initialUserTier?: UserTier;
   initialUiOverrides?: Partial<WorkspaceUiInput>;
   activeExamAttemptId?: string | null;
@@ -37,6 +96,7 @@ export interface StudyHubShellProps {
 export function StudyHubShell({
   slug,
   initialDocument,
+  initialSummaryMd = null,
   initialUserTier = "FREE",
   initialUiOverrides,
   activeExamAttemptId = null,
@@ -45,6 +105,8 @@ export function StudyHubShell({
 }: StudyHubShellProps) {
   const [userTier, setUserTier] = useState<UserTier>(initialUserTier);
   const [doc, setDoc] = useState<StudyDocumentPayload>(() => initialDocument ?? createDemoStudyDocument(slug));
+  const [summaryMd, setSummaryMd] = useState<string | null>(() => initialSummaryMd ?? null);
+  const [learnerStreak, setLearnerStreak] = useState<number | null>(null);
   const [activeNodeId, setActiveNodeId] = useState<string>(doc.activeNodeId);
   const [errorNotes, setErrorNotes] = useState<readonly StudyHubErrorNoteItem[]>(doc.errorNotes);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -52,73 +114,128 @@ export function StudyHubShell({
   const [conflictDismissed, setConflictDismissed] = useState(false);
 
   useEffect(() => {
-    if (!shouldHydrateLive({ hasInitialData: Boolean(initialDocument), apiBase })) return;
+    // Even when `initialDocument` is provided via SSR, still sync personal error notes & learner progress if signed in.
+    if (!shouldHydrateLive({ hasInitialData: false, apiBase })) return;
     let active = true;
-    void Promise.all([
-      workspaceCall<{
-        items?: Array<{ id?: string; title?: string; slug?: string; subject_code?: string }>;
-      }>({
-        url: `/api/v1/search?q=${encodeURIComponent(slug)}&limit=5`,
-        method: "GET",
-        fetchFn,
-        apiBase,
-        redirectOn401: false,
-      }),
-      workspaceCall<
-        Array<{
-          id?: string;
-          question_version_id?: string;
-          consecutive_correct_count?: number;
-          status?: string;
-          wrong_count?: number;
-        }>
-      >({
-        url: "/api/v1/error-notes",
-        method: "GET",
-        fetchFn,
-        apiBase,
-        redirectOn401: false,
-      }),
-      workspaceCall<{ active_streak?: number }>({
-        url: "/api/v1/learners/me/dashboard",
-        method: "GET",
-        fetchFn,
-        apiBase,
-        redirectOn401: false,
-      }),
-    ]).then(([searchRes, notesRes, dashRes]) => {
-      if (!active) return;
-      const errRes = [searchRes, notesRes, dashRes].find((r) => !r.ok);
-      if (errRes && !errRes.ok && errRes.status !== 404) {
-        setApiError(errRes.error);
-        setApiErrorStatus(errRes.status);
-      }
-      if (searchRes.ok && searchRes.data?.items && searchRes.data.items.length > 0) {
-        const hit = searchRes.data.items[0]!;
-        if (hit.title) {
-          setDoc((prev) => ({ ...prev, title: hit.title! }));
-        }
-      }
-      if (notesRes.ok && Array.isArray(notesRes.data) && notesRes.data.length > 0) {
-        setErrorNotes(
-          notesRes.data.map((n, idx) => ({
-            id: String(n.id ?? `en-${idx + 1}`),
-            questionCode: String(n.question_version_id ?? `Q-${idx + 1}`).slice(0, 12),
-            topicTitle: "Sổ tay câu sai thực tế (D05)",
-            summaryLatex: `Số lần làm sai: ${n.wrong_count ?? 1}`,
-            diagnosis: "Đồng bộ từ máy chủ /api/v1/error-notes — cần đúng liên tiếp 2 câu biến thể.",
-            consecutiveCorrectCount: n.consecutive_correct_count ?? 0,
-            status: n.status === "RESOLVED" ? "RESOLVED" : "ACTIVE",
-            variantDrillPrompt: "Ôn tập biến thể tương tự trong Sổ tay câu sai",
-            variantCorrectOptionKey: "A",
-            variantOptions: [
-              { key: "A", label: "Đáp án chuẩn" },
-              { key: "B", label: "Phương án nhiễu" },
-            ],
-          })),
-        );
-      }
+    const needsContentFetch = !initialDocument;
+
+    const notesPromise = workspaceCall<
+      Array<{
+        id?: string;
+        question_version_id?: string;
+        consecutive_correct_count?: number;
+        status?: string;
+        wrong_count?: number;
+      }>
+    >({
+      url: "/api/v1/error-notes",
+      method: "GET",
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
     });
+
+    const dashPromise = workspaceCall<{ active_streak?: number }>({
+      url: "/api/v1/learners/me/dashboard",
+      method: "GET",
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+
+    const contentPromise = needsContentFetch
+      ? workspaceCall<{
+          item?: { id?: string; slug?: string; access_tier?: string };
+          version?: {
+            title?: string;
+            summary_md?: string | null;
+            blocks?: readonly { block_order?: number; block_type?: string; payload_json?: Record<string, unknown> }[];
+          };
+          has_pdf?: boolean;
+        }>({
+          url: `/api/v1/content/by-slug/${encodeURIComponent(slug)}`,
+          method: "GET",
+          fetchFn,
+          apiBase,
+          redirectOn401: false,
+        })
+      : Promise.resolve(null);
+
+    const searchPromise = needsContentFetch
+      ? workspaceCall<{
+          items?: Array<{ id?: string; entity_id?: string; title?: string; slug?: string; subject_code?: string }>;
+        }>({
+          url: `/api/v1/search?q=${encodeURIComponent(slug)}&limit=5`,
+          method: "GET",
+          fetchFn,
+          apiBase,
+          redirectOn401: false,
+        })
+      : Promise.resolve(null);
+
+    void Promise.all([contentPromise, searchPromise, notesPromise, dashPromise]).then(
+      ([contentRes, searchRes, notesRes, dashRes]) => {
+        if (!active) return;
+        const responses = [contentRes, searchRes, notesRes, dashRes].filter(
+          (r): r is NonNullable<typeof r> => r !== null,
+        );
+        const errRes = responses.find((r) => !r.ok);
+        if (errRes && !errRes.ok && errRes.status !== 404) {
+          setApiError(errRes.error);
+          setApiErrorStatus(errRes.status);
+        }
+        if (contentRes?.ok && contentRes.data?.item?.id) {
+          const contentData = contentRes.data;
+          const item = contentData.item!;
+          const version = contentData.version;
+          const resolvedTitle = version?.title || item.slug || slug;
+          const mappedBlocks = mapContentBlocksToStudyBlocks(version?.blocks, resolvedTitle);
+          if (version?.summary_md) {
+            setSummaryMd(version.summary_md);
+          }
+          setDoc((prev) => ({
+            ...prev,
+            contentItemId: item.id!,
+            slug: item.slug || prev.slug,
+            title: resolvedTitle,
+            requiresProAsset: item.access_tier !== undefined ? item.access_tier !== "FREE" : prev.requiresProAsset,
+            previewPdfUrl: contentData.has_pdf ? `/api/v1/content/${item.id!}/preview.pdf` : null,
+            rawAssetUrl: null,
+            ...(mappedBlocks.length > 0 ? { blocks: mappedBlocks } : {}),
+          }));
+        } else if (searchRes?.ok && searchRes.data?.items && searchRes.data.items.length > 0) {
+          const hit = searchRes.data.items[0]!;
+          const resolvedId = hit.entity_id ?? hit.id;
+          setDoc((prev) => ({
+            ...prev,
+            ...(resolvedId ? { contentItemId: resolvedId } : {}),
+            ...(hit.title ? { title: hit.title } : {}),
+          }));
+        }
+        if (notesRes.ok && Array.isArray(notesRes.data) && notesRes.data.length > 0) {
+          setErrorNotes(
+            notesRes.data.map((n, idx) => ({
+              id: String(n.id ?? `en-${idx + 1}`),
+              questionCode: String(n.question_version_id ?? `Q-${idx + 1}`).slice(0, 12),
+              topicTitle: "Sổ tay câu sai thực tế (D05)",
+              summaryLatex: `Số lần làm sai: ${n.wrong_count ?? 1}`,
+              diagnosis: "Đồng bộ từ máy chủ /api/v1/error-notes — cần đúng liên tiếp 2 câu biến thể.",
+              consecutiveCorrectCount: n.consecutive_correct_count ?? 0,
+              status: n.status === "RESOLVED" ? "RESOLVED" : "ACTIVE",
+              variantDrillPrompt: "Ôn tập biến thể tương tự trong Sổ tay câu sai",
+              variantCorrectOptionKey: "A",
+              variantOptions: [
+                { key: "A", label: "Đáp án chuẩn" },
+                { key: "B", label: "Phương án nhiễu" },
+              ],
+            })),
+          );
+        }
+        if (dashRes.ok && typeof dashRes.data?.active_streak === "number") {
+          setLearnerStreak(dashRes.data.active_streak);
+        }
+      },
+    );
     return () => {
       active = false;
     };
@@ -214,6 +331,28 @@ export function StudyHubShell({
           </div>
         )}
 
+        {(summaryMd || learnerStreak !== null) && uiResolution.kind === "Ready" && (
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 pt-4">
+            {summaryMd && (
+              <div
+                data-testid="study-ssr-summary"
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 shadow-2xs"
+              >
+                <span className="mr-1.5 font-bold text-slate-900">Tóm tắt:</span>
+                <SafeKatexText text={summaryMd} />
+              </div>
+            )}
+            {learnerStreak !== null && (
+              <div
+                data-testid="study-learner-progress-pill"
+                className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900"
+              >
+                Chuỗi học tập: {learnerStreak} ngày · Sổ tay lỗi: {errorNotes.length} mục
+              </div>
+            )}
+          </div>
+        )}
+
         {uiResolution.kind === "LoadingSkeleton" ? (
           <LoadingSkeleton title="Đang tải học liệu H2Edu..." />
         ) : uiResolution.kind === "ErrorBoundary" ? (
@@ -248,6 +387,14 @@ export function StudyHubShell({
               ) : (
                 <p className="mt-2 text-xs text-slate-500">Chưa có bản PDF xem trước cho mục này.</p>
               )}
+              <div className="mt-3">
+                <ContentPreviewPdfButton
+                  contentItemId={doc.contentItemId}
+                  documentTitle={doc.title}
+                  fetchFn={fetchFn}
+                  apiBase={apiBase}
+                />
+              </div>
             </div>
           </main>
         ) : uiResolution.kind === "EmptyState" ? (
@@ -273,12 +420,15 @@ export function StudyHubShell({
             />
 
             <LessonPracticeColumn
+              contentItemId={doc.contentItemId}
               title={doc.title}
               subjectLabel={doc.subjectLabel}
               gradeLabel={doc.gradeLabel}
               bookSeries={doc.bookSeries}
               blocks={doc.blocks}
               practiceItems={doc.practiceItems}
+              fetchFn={fetchFn}
+              apiBase={apiBase}
               onRecordIncorrect={handleRecordIncorrect}
             />
 

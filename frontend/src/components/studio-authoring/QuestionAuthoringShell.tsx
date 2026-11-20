@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   EmptyState,
@@ -519,7 +519,7 @@ export function QuestionAuthoringShell({
                         <span>· {draft.questionType}</span>
                       </div>
                       <div className="text-sm leading-relaxed text-slate-900">
-                        <SafeKatexText text={draft.stemMarkdown} />
+                        <QuestionContent text={draft.stemMarkdown} kind="stem" />
                       </div>
                       {(draft.questionType === "SINGLE_CHOICE" || draft.questionType === "MULTIPLE_SELECT") && (
                         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -529,9 +529,61 @@ export function QuestionAuthoringShell({
                               className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                             >
                               <span className="mr-2 font-bold text-indigo-800">{opt.key}.</span>
-                              <SafeKatexText text={opt.label} />
+                              <QuestionContent text={opt.label} kind="option" />
                             </div>
                           ))}
+                        </div>
+                      )}
+                      {draft.questionType === "CLUSTER_TRUE_FALSE" && (
+                        <div className="mt-3 space-y-2">
+                          {(["a", "b", "c", "d"] as const).map((subKey, idx) => (
+                            <div
+                              key={subKey}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                            >
+                              <div className="text-slate-800">
+                                <span className="mr-1.5 font-bold text-indigo-800">{subKey})</span>
+                                <QuestionContent
+                                  text={draft.options[idx]?.label ?? `Mệnh đề ${subKey}`}
+                                  kind="option"
+                                />
+                              </div>
+                              <div className="flex gap-1.5">
+                                <span
+                                  className={`rounded px-2.5 py-0.5 font-bold ${
+                                    draft.clusterTargets[subKey]
+                                      ? "bg-teal-700 text-white"
+                                      : "border border-slate-300 bg-white text-slate-600"
+                                  }`}
+                                >
+                                  Đúng
+                                </span>
+                                <span
+                                  className={`rounded px-2.5 py-0.5 font-bold ${
+                                    !draft.clusterTargets[subKey]
+                                      ? "bg-rose-700 text-white"
+                                      : "border border-slate-300 bg-white text-slate-600"
+                                  }`}
+                                >
+                                  Sai
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {draft.questionType === "SHORT_NUMERIC" && (
+                        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                          <div className="text-[11px] font-bold uppercase text-slate-500">
+                            Ô nhập số (Trả lời ngắn · tối đa 4 ký tự)
+                          </div>
+                          <input
+                            type="text"
+                            readOnly
+                            value={draft.shortNumericAnswer}
+                            aria-label="Xem trước ô nhập số"
+                            className="mt-1.5 w-40 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm font-bold text-slate-900"
+                          />
                         </div>
                       )}
                     </div>
@@ -549,8 +601,9 @@ export function QuestionAuthoringShell({
                             className={`rounded-xl border border-slate-200 border-l-4 p-3.5 ${meta.accent}`}
                           >
                             <div className="mb-1 text-xs font-bold text-slate-700">{meta.title}</div>
-                            <SafeKatexText
+                            <QuestionContent
                               text={block.markdown ?? ""}
+                              kind="explanation"
                               pureFormula={isFormula}
                               displayMode={isFormula}
                             />

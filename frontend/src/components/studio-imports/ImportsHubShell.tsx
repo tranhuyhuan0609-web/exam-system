@@ -4,6 +4,7 @@ import Link from "next/link";
 import React, { useCallback, useEffect, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
+import { BulkImportTemplatePanel } from "./BulkImportTemplatePanel";
 import {
   AUTH_CHANGED_EVENT,
   getAuthSession,
@@ -186,6 +187,7 @@ export function ImportsHubShell({
   const [demoMode, setDemoMode] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
 
+  const [activeImportTab, setActiveImportTab] = useState<"pdf-pipeline" | "bulk-template">("pdf-pipeline");
   const [pipelineMode, setPipelineMode] = useState<UploadPipelineMode>("BBOX_PIPELINE");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -602,6 +604,38 @@ export function ImportsHubShell({
           </div>
         </div>
 
+        <nav aria-label="Chế độ nhập đề Studio" className="scroll-mt-24 flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="tab-imports-pdf-pipeline"
+            onClick={() => setActiveImportTab("pdf-pipeline")}
+            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+              activeImportTab === "pdf-pipeline"
+                ? "bg-indigo-700 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            1. Nạp PDF / Ảnh / BBox Pipeline
+          </button>
+          <button
+            type="button"
+            data-testid="tab-imports-bulk-template"
+            onClick={() => setActiveImportTab("bulk-template")}
+            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+              activeImportTab === "bulk-template"
+                ? "bg-emerald-700 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            2. Import hàng loạt Excel / Word / Text (.xlsx / .docx / .txt)
+          </button>
+        </nav>
+
+        {activeImportTab === "bulk-template" ? (
+          <BulkImportTemplatePanel fetchFn={fetchFn} apiBase={apiBase} />
+        ) : (
+          <>
+
         <WorkspaceApiAlert
           message={apiError}
           status={apiErrorStatus}
@@ -987,6 +1021,8 @@ export function ImportsHubShell({
             )}
           </section>
         </div>
+          </>
+        )}
       </main>
     </div>
   );

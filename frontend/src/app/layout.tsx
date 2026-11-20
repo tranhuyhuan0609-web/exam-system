@@ -4,7 +4,10 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "H2Edu — Học thông minh - Thi bứt phá",
-  description: "Nền tảng luyện thi THPTQG 2025 chuẩn hóa — Không gian phòng thi trực tuyến H2Edu.",
+  description: "Nền tảng luyện thi THPTQG 2025 chuẩn hóa — Học liệu 4 cấp & Không gian phòng thi trực tuyến H2Edu.",
+  icons: {
+    icon: "/img/favicon.png",
+  },
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

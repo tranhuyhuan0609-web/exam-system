@@ -56,9 +56,11 @@ export function TeacherHeader({
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-3">
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-700 text-sm font-extrabold tracking-tight text-white shadow-xs">
-              H2
-            </span>
+            <img
+              src="/img/logo_transparent_128.png"
+              alt="H2Edu Logo"
+              className="h-9 w-9 rounded-xl object-contain"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-base font-extrabold tracking-tight text-slate-900">H2Edu Teacher LMS</span>

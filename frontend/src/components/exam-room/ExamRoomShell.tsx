@@ -16,6 +16,7 @@ import {
   apiFetch,
   formatProblemMessage,
   getAccessToken,
+  getProblemReason,
   hasDemoQueryFlag,
   parseProblemDetail,
 } from "@/lib/auth-client";
@@ -55,6 +56,7 @@ import {
   createEmptyAnswerState,
   type ExamAttemptData,
   type ExamQuestion,
+  isEssayAnswered,
   isPart1Answered,
   isPart3Answered,
   type QuestionAnswerState,
@@ -104,6 +106,11 @@ function buildExamPayload(
       },
     };
   }
+  if (question.part === "ESSAY") {
+    return {
+      essay_text: state.essayText ?? "",
+    };
+  }
   return {
     kind: "PART_3",
     short_text: state.shortText,
@@ -146,6 +153,17 @@ function parseServerPayloadToAnswer(
         d: typeof rawCluster.d === "boolean" ? rawCluster.d : null,
       },
     };
+  }
+  if (question.part === "ESSAY") {
+    const essayVal =
+      typeof obj.essay_text === "string"
+        ? obj.essay_text
+        : typeof obj.text_value === "string"
+          ? obj.text_value
+          : typeof obj.essayText === "string"
+            ? obj.essayText
+            : "";
+    return { ...prev, essayText: essayVal };
   }
   const shortVal =
     typeof obj.short_text === "string"
@@ -374,10 +392,21 @@ export function ExamRoomShell({
           }
           if (res.status === 409) {
             const problem = await parseProblemDetail(res);
+            const reason = getProblemReason(problem);
+            if (
+              reason === "ATTEMPT_ALREADY_SUBMITTED_OR_CLOSED" ||
+              problem.detail?.toLowerCase().includes("already")
+            ) {
+              return {
+                status: "already_submitted",
+                receiptId: `RCPT-${attemptId.slice(0, 8)}`,
+                submittedAtServerIso: new Date().toISOString(),
+              };
+            }
             return {
               status: "sequence_conflict",
-              errorCode: problem.error_code ?? "STALE_CLIENT_SEQUENCE",
-              errorMessage: problem.detail ?? "Phát hiện xung đột đồng bộ khi nộp bài.",
+              errorCode: reason ?? problem.error_code ?? "STALE_CLIENT_SEQUENCE",
+              errorMessage: formatProblemMessage(problem) || "Phát hiện xung đột đồng bộ khi nộp bài.",
             };
           }
           if (res.status === 400 || res.status === 422 || res.status === 403) {
@@ -397,14 +426,24 @@ export function ExamRoomShell({
             };
           }
           const body = (await res.json()) as {
-            status?: "submitted" | "already_submitted";
+            status?: string;
+            replayed?: boolean;
             receipt_id?: string;
+            submission_id?: string;
             submitted_at_server_iso?: string;
+            submitted_at?: string;
           };
+          const normalizedStatus =
+            typeof body.status === "string" ? body.status.toLowerCase() : "submitted";
+          const mappedStatus: "submitted" | "already_submitted" =
+            normalizedStatus === "already_submitted" || body.replayed === true
+              ? "already_submitted"
+              : "submitted";
           return {
-            status: body.status ?? "submitted",
-            receiptId: body.receipt_id ?? `RCPT-${attemptId.slice(0, 8)}`,
-            submittedAtServerIso: body.submitted_at_server_iso ?? new Date().toISOString(),
+            status: mappedStatus,
+            receiptId: body.receipt_id ?? body.submission_id ?? `RCPT-${attemptId.slice(0, 8)}`,
+            submittedAtServerIso:
+              body.submitted_at_server_iso ?? body.submitted_at ?? new Date().toISOString(),
           };
         } catch {
           return {
@@ -772,6 +811,7 @@ export function ExamRoomShell({
         if (s === "COMPLETE") answered += 1;
         else if (s === "PARTIAL_WARNING") partial += 1;
       } else if (q.part === "PART_3" && isPart3Answered(ans)) answered += 1;
+      else if (q.part === "ESSAY" && isEssayAnswered(ans)) answered += 1;
     }
     return { answered, partial, flagged };
   }, [answers, questions]);
@@ -823,9 +863,16 @@ export function ExamRoomShell({
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
             <div className="flex items-center gap-3">
-              <span className="inline-flex items-center rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
-                H2Edu
-              </span>
+              <Link href="/" className="flex items-center gap-2">
+                <img
+                  src="/img/logo_transparent_128.png"
+                  alt="H2Edu Logo"
+                  className="h-8 w-8 rounded-lg object-contain"
+                />
+                <span className="inline-flex items-center rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
+                  H2Edu
+                </span>
+              </Link>
               <div>
                 <h1 className="text-sm font-bold text-slate-900 sm:text-base">
                   {attempt?.title ?? `Phòng thi ${attemptId}`}
@@ -958,6 +1005,12 @@ export function ExamRoomShell({
                     shortText,
                   }))
                 }
+                onChangeEssayText={(essayText) =>
+                  updateAnswerState(activeQuestion, (prev) => ({
+                    ...prev,
+                    essayText,
+                  }))
+                }
                 onToggleFlag={() =>
                   updateAnswerState(activeQuestion, (prev) => ({
                     ...prev,
@@ -1005,6 +1058,7 @@ export function ExamRoomShell({
         {/* Submission Confirmation & Receipt Modal */}
         <ExamSubmitModal
           open={submitModalOpen}
+          attemptId={attemptId}
           totalQuestions={questions.length}
           answeredCount={stats.answered}
           partialPart2Count={stats.partial}

@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
-import { QuestionFigures } from "./QuestionFigures";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   evaluateClusterTrueFalseState,
   MAX_SHORT_NUMERIC_CHARS,
@@ -24,6 +23,7 @@ export interface ExamQuestionCardProps {
   onToggleEliminate: (choice: ChoiceLetter) => void;
   onToggleClusterValue: (subKey: ClusterSubKey, value: boolean) => void;
   onChangeShortNumeric: (normalizedOrEmpty: string) => void;
+  onChangeEssayText?: (text: string) => void;
   onToggleFlag: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -35,6 +35,7 @@ const PART_LABELS: Record<ExamQuestion["part"], string> = {
   PART_1: "Phần I • Trắc nghiệm nhiều lựa chọn",
   PART_2: "Phần II • Trắc nghiệm Đúng / Sai",
   PART_3: "Phần III • Trả lời ngắn (4 ô)",
+  ESSAY: "Tự luận • Trình bày lời giải",
 };
 
 export function ExamQuestionCard({
@@ -46,6 +47,7 @@ export function ExamQuestionCard({
   onToggleEliminate,
   onToggleClusterValue,
   onChangeShortNumeric,
+  onChangeEssayText,
   onToggleFlag,
   onPrev,
   onNext,
@@ -130,12 +132,11 @@ export function ExamQuestionCard({
 
       {/* Stem */}
       <div className="mt-5 text-base leading-relaxed text-slate-900">
-        <SafeKatexText text={question.stem} />
+        <QuestionContent text={question.stem} media={question.figures} kind="stem" />
       </div>
-      {question.figures && question.figures.length > 0 && <QuestionFigures figures={question.figures} />}
 
       {/* Part I: Multiple Choice with Strike-through Elimination & Keyboard Shortcuts */}
-      {question.part === "PART_1" && (
+      {question.part === "PART_1" && question.options.length > 0 && (
         <div className="mt-6 space-y-3" role="radiogroup" aria-label={`Các phương án câu ${question.number}`}>
           {question.options.map((opt) => {
             const isSelected = answerState.choice === opt.key;
@@ -175,7 +176,7 @@ export function ExamQuestionCard({
                       isEliminated ? "text-slate-400 line-through" : ""
                     }`}
                   >
-                    <SafeKatexText text={opt.text} />
+                    <QuestionContent text={opt.text} kind="option" />
                   </span>
                 </button>
 
@@ -230,7 +231,7 @@ export function ExamQuestionCard({
               >
                 <div className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-900">
                   <span className="font-bold text-blue-800">{stmt.key})</span>
-                  <SafeKatexText text={stmt.text} />
+                  <QuestionContent text={stmt.text} kind="option" />
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
@@ -339,6 +340,33 @@ export function ExamQuestionCard({
               </p>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Part IV: Essay Input */}
+      {question.part === "ESSAY" && (
+        <div className="mt-6 space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor={`essay-input-${question.questionVersionId}`}
+              className="text-sm font-bold text-slate-900"
+            >
+              Bài làm Tự luận của bạn
+            </label>
+            <span className="text-xs font-semibold text-slate-500">
+              {(answerState.essayText ?? "").length} ký tự · Tự động lưu (`essay_text`)
+            </span>
+          </div>
+          <textarea
+            id={`essay-input-${question.questionVersionId}`}
+            rows={8}
+            disabled={disabled}
+            value={answerState.essayText ?? ""}
+            onChange={(e) => onChangeEssayText?.(e.target.value)}
+            placeholder="Nhập bài làm tự luận từng bước (hệ thống tự động đồng bộ liên tục)..."
+            data-testid="essay-answer-input"
+            className="w-full rounded-xl border border-slate-300 bg-white p-3.5 text-sm leading-relaxed text-slate-900 outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-100"
+          />
         </div>
       )}
 

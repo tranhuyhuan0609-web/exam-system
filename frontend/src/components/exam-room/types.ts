@@ -46,13 +46,26 @@ export interface ExamQuestionPart3 {
   readonly figures?: readonly ExamFigure[];
 }
 
-export type ExamQuestion = ExamQuestionPart1 | ExamQuestionPart2 | ExamQuestionPart3;
+export interface ExamQuestionEssay {
+  readonly questionVersionId: string;
+  readonly number: number;
+  readonly part: "ESSAY";
+  readonly stem: string;
+  readonly figures?: readonly ExamFigure[];
+}
+
+export type ExamQuestion =
+  | ExamQuestionPart1
+  | ExamQuestionPart2
+  | ExamQuestionPart3
+  | ExamQuestionEssay;
 
 export interface QuestionAnswerState {
   readonly choice: ChoiceLetter | null;
   readonly eliminated: readonly ChoiceLetter[];
   readonly cluster: ClusterTrueFalseAnswers;
   readonly shortText: string;
+  readonly essayText?: string;
   readonly flagged: boolean;
 }
 
@@ -77,6 +90,7 @@ export function createEmptyAnswerState(): QuestionAnswerState {
     eliminated: [],
     cluster: { a: null, b: null, c: null, d: null },
     shortText: "",
+    essayText: "",
     flagged: false,
   };
 }
@@ -87,6 +101,10 @@ export function isPart1Answered(state: QuestionAnswerState | undefined): boolean
 
 export function isPart3Answered(state: QuestionAnswerState | undefined): boolean {
   return Boolean(state?.shortText && state.shortText.trim().length > 0);
+}
+
+export function isEssayAnswered(state: QuestionAnswerState | undefined): boolean {
+  return Boolean(state?.essayText && state.essayText.trim().length > 0);
 }
 
 export function createDemoExamAttempt(attemptId: string): ExamAttemptData {

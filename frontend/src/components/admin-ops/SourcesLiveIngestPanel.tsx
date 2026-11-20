@@ -1,11 +1,56 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { hasAuthToken } from "@/lib/auth-client";
 import { workspaceCall } from "@/lib/workspace-api";
 
 export interface SourcesLiveIngestPanelProps {
   readonly fetchFn?: typeof fetch;
   readonly apiBase?: string;
+}
+
+interface CrawlerSourceListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly base_uri: string | null;
+  readonly adapter_key: string | null;
+  readonly rights_status: string;
+  readonly policy_status: string;
+  readonly allowed_domains: readonly string[];
+  readonly url_count?: number;
+  readonly last_fetched_at?: string | null;
+}
+
+interface CrawlerSourceListResponse {
+  readonly total: number;
+  readonly items: readonly CrawlerSourceListItem[];
+}
+
+interface SiteAdapterOption {
+  readonly adapter_key: string;
+  readonly name: string;
+  readonly base_url: string;
+  readonly parser: string;
+  readonly seed_count: number;
+  readonly refresh_days: number;
+  readonly allowed_domain: string;
+}
+
+interface SiteCrawlResponsePayload {
+  readonly source_id: string;
+  readonly queued_count: number;
+  readonly queued: readonly string[];
+}
+
+interface DiscoverResponsePayload {
+  readonly source_id: string;
+  readonly url: string;
+  readonly http_status: number;
+  readonly found: number;
+  readonly queued_count: number;
+  readonly queued: readonly string[];
+  readonly already_known: number;
+  readonly drift_detected: boolean;
 }
 
 interface CrawlerFetchResult {
@@ -42,13 +87,64 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Crawler states
+  const [crawlerSources, setCrawlerSources] = useState<readonly CrawlerSourceListItem[]>([]);
+  const [siteAdapters, setSiteAdapters] = useState<readonly SiteAdapterOption[]>([]);
+  const [loadingSources, setLoadingSources] = useState(false);
   const [crawlerSourceId, setCrawlerSourceId] = useState("");
   const [newCrawlerName, setNewCrawlerName] = useState("");
   const [newCrawlerDomain, setNewCrawlerDomain] = useState("");
+  const [newCrawlerAdapter, setNewCrawlerAdapter] = useState("web_html_v1");
   const [crawlUrl, setCrawlUrl] = useState("");
   const [crawlMaxQ, setCrawlMaxQ] = useState(20);
   const [crawlRunning, setCrawlRunning] = useState(false);
   const [crawlResult, setCrawlResult] = useState<CrawlerFetchResult | null>(null);
+  const [siteCrawlResult, setSiteCrawlResult] = useState<SiteCrawlResponsePayload | null>(null);
+  const [discoverResult, setDiscoverResult] = useState<DiscoverResponsePayload | null>(null);
+
+  const loadCrawlerSources = useCallback(async () => {
+    if (apiBase === "__OFFLINE__" || (!hasAuthToken() && !fetchFn)) return;
+    setLoadingSources(true);
+    const [sourcesRes, adaptersRes] = await Promise.all([
+      workspaceCall<CrawlerSourceListResponse>({
+        url: "/api/v1/crawler/sources?limit=200",
+        method: "GET",
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      }),
+      workspaceCall<readonly SiteAdapterOption[]>({
+        url: "/api/v1/crawler/sources/site-adapters",
+        method: "GET",
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      }),
+    ]);
+    setLoadingSources(false);
+    if (sourcesRes.ok && Array.isArray(sourcesRes.data?.items)) {
+      setCrawlerSources(sourcesRes.data.items);
+      const firstSource = sourcesRes.data.items[0];
+      if (firstSource) {
+        setCrawlerSourceId((curr) => curr || firstSource.id);
+      }
+    }
+    if (adaptersRes.ok && Array.isArray(adaptersRes.data)) {
+      setSiteAdapters(adaptersRes.data);
+    }
+  }, [apiBase, fetchFn]);
+
+  useEffect(() => {
+    void loadCrawlerSources();
+  }, [loadCrawlerSources]);
+
+  const handleAdapterChange = (adapterKey: string) => {
+    setNewCrawlerAdapter(adapterKey);
+    const matched = siteAdapters.find((a) => a.adapter_key === adapterKey);
+    if (matched) {
+      setNewCrawlerName(matched.name);
+      setNewCrawlerDomain(matched.allowed_domain);
+    }
+  };
 
   // Google Drive states
   const [driveConnId, setDriveConnId] = useState("");
@@ -67,16 +163,19 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
       setErrorMsg("Nhập tên nguồn và domain hợp lệ để tạo Crawler Source.");
       return;
     }
+    const matchedAdapter = siteAdapters.find((a) => a.adapter_key === newCrawlerAdapter);
+    const baseUri = matchedAdapter?.base_url || `https://${newCrawlerDomain.trim()}/`;
     setCrawlRunning(true);
     const res = await workspaceCall<{ id: string }>({
       url: "/api/v1/crawler/sources",
       method: "POST",
       json: {
         name: newCrawlerName.trim(),
-        base_uri: `https://${newCrawlerDomain.trim()}/`,
+        base_uri: baseUri,
         allowed_domains: [newCrawlerDomain.trim()],
         allowed_path_prefixes: ["/"],
         rights_status: "LICENSED",
+        adapter_key: newCrawlerAdapter,
       },
       fetchFn,
       apiBase,
@@ -87,15 +186,20 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
       setErrorMsg(res.error);
       return;
     }
-    if (res.data?.id) setCrawlerSourceId(res.data.id);
+    if (res.data?.id) {
+      setCrawlerSourceId(res.data.id);
+      void loadCrawlerSources();
+    }
   };
 
   const handleRunCrawlerFetch = async (event: React.FormEvent) => {
     event.preventDefault();
     setErrorMsg(null);
     setCrawlResult(null);
+    setSiteCrawlResult(null);
+    setDiscoverResult(null);
     if (!crawlerSourceId.trim() || !crawlUrl.trim()) {
-      setErrorMsg("Cần nhập `source_id` (UUID) và `url` trang đích để chạy Fetch & Import.");
+      setErrorMsg("Cần chọn hoặc nhập `source_id` (UUID) và `url` trang đích để chạy Fetch & Import.");
       return;
     }
     setCrawlRunning(true);
@@ -112,7 +216,69 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
       setErrorMsg(res.error);
       return;
     }
-    if (res.data) setCrawlResult(res.data);
+    if (res.data) {
+      setCrawlResult(res.data);
+      void loadCrawlerSources();
+    }
+  };
+
+  const handleRunDiscoverListing = async () => {
+    setErrorMsg(null);
+    setDiscoverResult(null);
+    if (!crawlerSourceId.trim() || !crawlUrl.trim()) {
+      setErrorMsg("Cần chọn `source_id` và nhập URL trang mục lục để quét link (`discover`).");
+      return;
+    }
+    setCrawlRunning(true);
+    const res = await workspaceCall<DiscoverResponsePayload>({
+      url: `/api/v1/crawler/sources/${encodeURIComponent(crawlerSourceId.trim())}/discover`,
+      method: "POST",
+      json: { url: crawlUrl.trim() },
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+    setCrawlRunning(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    if (res.data) {
+      setDiscoverResult(res.data);
+      void loadCrawlerSources();
+    }
+  };
+
+  const handleRunSiteCrawl = async () => {
+    setErrorMsg(null);
+    setSiteCrawlResult(null);
+    if (!crawlerSourceId.trim()) {
+      setErrorMsg("Vui lòng chọn nguồn Site Adapter trước khi kích hoạt quét toàn bộ Seed.");
+      return;
+    }
+    setCrawlRunning(true);
+    const res = await workspaceCall<SiteCrawlResponsePayload>({
+      url: `/api/v1/crawler/sources/${encodeURIComponent(crawlerSourceId.trim())}/site-crawl`,
+      method: "POST",
+      json: { seed_urls: null },
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+    setCrawlRunning(false);
+    if (!res.ok) {
+      const policyCode = res.problem?.extensions?.policy_code;
+      setErrorMsg(
+        policyCode === "NO_SITE_ADAPTER"
+          ? "Nguồn này dùng `web_html_v1`, chưa cấu hình Site Adapter YAML (VietJack/loigiaihay/hoc247/tuyensinh247). Hãy dùng Fetch & Import từng URL."
+          : res.error,
+      );
+      return;
+    }
+    if (res.data) {
+      setSiteCrawlResult(res.data);
+      void loadCrawlerSources();
+    }
   };
 
   const handleConnectDrive = async (event: React.FormEvent) => {
@@ -205,7 +371,7 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
           <h3 className="text-sm font-extrabold text-slate-900">1. A02 Web Fetch &amp; Import</h3>
 
-          <form onSubmit={handleRegisterCrawlerSource} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <form onSubmit={handleRegisterCrawlerSource} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
             <input
               type="text"
               value={newCrawlerName}
@@ -222,6 +388,20 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
               data-testid="crawler-new-domain-input"
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             />
+            <select
+              value={newCrawlerAdapter}
+              onChange={(e) => handleAdapterChange(e.target.value)}
+              aria-label="Adapter bóc tách"
+              data-testid="crawler-adapter-select"
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <option value="web_html_v1">web_html_v1 (Tổng quát)</option>
+              {siteAdapters.map((adapter) => (
+                <option key={adapter.adapter_key} value={adapter.adapter_key}>
+                  {adapter.adapter_key} · {adapter.name} ({adapter.seed_count} seed)
+                </option>
+              ))}
+            </select>
             <button
               type="submit"
               disabled={crawlRunning}
@@ -233,6 +413,32 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
           </form>
 
           <form onSubmit={handleRunCrawlerFetch} className="space-y-2 border-t border-slate-200 pt-3">
+            {crawlerSources.length > 0 && (
+              <div className="flex items-center gap-2">
+                <select
+                  value={crawlerSourceId}
+                  onChange={(e) => setCrawlerSourceId(e.target.value)}
+                  aria-label="Chọn nguồn Crawler đã đăng ký"
+                  data-testid="crawler-source-select"
+                  className="flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                >
+                  <option value="">-- Chọn nguồn từ CSDL ({crawlerSources.length}) --</option>
+                  {crawlerSources.map((src) => (
+                    <option key={src.id} value={src.id}>
+                      {src.name} ({src.adapter_key ?? "web_html_v1"} · {src.policy_status} · {src.url_count ?? 0} URL)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={loadingSources}
+                  onClick={() => void loadCrawlerSources()}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  {loadingSources ? "Đang tải..." : "Làm mới"}
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <input
                 type="text"
@@ -270,6 +476,26 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
                 {crawlRunning ? "Đang quét..." : "Fetch & Import"}
               </button>
             </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                disabled={crawlRunning}
+                onClick={() => void handleRunDiscoverListing()}
+                data-testid="crawler-discover-btn"
+                className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
+              >
+                Quét trang mục lục (`discover`)
+              </button>
+              <button
+                type="button"
+                disabled={crawlRunning}
+                onClick={() => void handleRunSiteCrawl()}
+                data-testid="crawler-site-crawl-btn"
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                Chạy toàn bộ Seed Site (`site-crawl`)
+              </button>
+            </div>
           </form>
 
           {crawlResult && (
@@ -280,6 +506,25 @@ export function SourcesLiveIngestPanel({ fetchFn, apiBase = "" }: SourcesLiveIng
               <strong>HTTP {crawlResult.http_status}</strong> · Tách được {crawlResult.extracted_count} câu ·{" "}
               Tạo mới: <strong>{crawlResult.created_count}</strong> · Trùng: {crawlResult.duplicate_count} · Trạng thái:{" "}
               <code>{crawlResult.source_policy_status}</code>
+            </div>
+          )}
+
+          {discoverResult && (
+            <div
+              data-testid="crawler-discover-result"
+              className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950"
+            >
+              <strong>Discover HTTP {discoverResult.http_status}:</strong> Tìm thấy {discoverResult.found} liên kết ·{" "}
+              Đẩy vào hàng đợi: <strong>{discoverResult.queued_count}</strong> · Đã có sẵn: {discoverResult.already_known}
+            </div>
+          )}
+
+          {siteCrawlResult && (
+            <div
+              data-testid="crawler-site-crawl-result"
+              className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950"
+            >
+              <strong>Đã kích hoạt Site Crawl:</strong> Đưa <strong>{siteCrawlResult.queued_count}</strong> trang seed vào hàng đợi Worker (`v113_crawl_loop`).
             </div>
           )}
         </div>

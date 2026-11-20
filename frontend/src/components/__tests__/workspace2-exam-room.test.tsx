@@ -6,8 +6,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ExamRoomPage from "@/app/phong-thi/[attempt_id]/page";
+import { ExamQuestionCard } from "@/components/exam-room/ExamQuestionCard";
+import { mapPaperPayloadToExamAttempt } from "@/components/exam-room/paper-adapter";
+import { ExamResultReportShell } from "@/components/exam-room/ExamResultReportShell";
 import { ExamRoomShell } from "@/components/exam-room/ExamRoomShell";
-import { createDemoExamAttempt } from "@/components/exam-room/types";
+import { StudentSelfQuizWidget } from "@/components/portal/StudentSelfQuizWidget";
+import { createDemoExamAttempt, createEmptyAnswerState } from "@/components/exam-room/types";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { ErrorBoundary } from "@/components/workspace/WorkspaceStateViews";
 import { createExamAutosaveStore } from "@/lib/exam-autosave-store";
@@ -395,10 +400,160 @@ describe("Workspace 2 THPTQG 3-Part Exam Interactions, Autosave 409 & Submit", (
       await waitFor(() => {
         const receipt = screen.getByTestId("exam-submitted-receipt");
         expect(receipt.textContent).toContain("DEMO-RCPT-");
+        expect(screen.getByTestId("open-result-report-link").getAttribute("href")).toBe(
+          "/ket-qua/demo-attempt",
+        );
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("renders V1-inspired ExamResultReportShell with score ring, weak-topic alert, and StudentSelfQuizWidget summary", () => {
+    render(<ExamResultReportShell attemptId="demo-attempt" />);
+    expect(screen.getByTestId("result-score-value").textContent).toBe("7.75");
+    expect(screen.getByTestId("weak-topic-alert").textContent).toContain("Công thức Bayes");
+    expect(screen.getByTestId("practice-weak-topic-btn-TOAN12_BAYES")).toBeTruthy();
+
+    render(<StudentSelfQuizWidget />);
+    expect(screen.getByTestId("self-quiz-summary").textContent).toContain("Tổng 12 câu");
+    fireEvent.change(screen.getByTestId("self-quiz-count-SINGLE_CHOICE"), { target: { value: "10" } });
+    expect(screen.getByTestId("self-quiz-summary").textContent).toContain("Tổng 14 câu");
+  });
+
+  it("renders Markdown GFM tables with KaTeX inside cells, horizontal scroll, legacy cleanup, and SHORT_NUMERIC / CLUSTER_TRUE_FALSE views", () => {
+    const tableStem = [
+      "Cho bảng thống kê chỉ số chất lượng không khí [[FIG_P1_0]] (với $x \\neq 0$):\\n",
+      "| Chỉ số (AQI) | $[130;145)$ | $[145;160)$ |",
+      "| ---: | :---: | :---: |",
+      "| Số ngày | $8$ | $\\frac{14}{2}$ |",
+    ].join("\n");
+
+    const { container } = render(
+      <ExamQuestionCard
+        question={{
+          questionVersionId: "q-tbl-1",
+          number: 4,
+          part: "PART_1",
+          stem: tableStem,
+          options: [
+            { key: "A", text: "S = \\int_{0}^{2} 3^x \\mathrm{d}x" },
+            { key: "B", text: "$S = \\int_{0}^{2} 2^x \\mathrm{d}x$" },
+            { key: "C", text: "15" },
+            { key: "D", text: "\\frac{\\pi}{2}" },
+          ],
+        }}
+        totalQuestions={22}
+        answerState={createEmptyAnswerState()}
+        onSelectChoice={vi.fn()}
+        onToggleEliminate={vi.fn()}
+        onToggleClusterValue={vi.fn()}
+        onChangeShortNumeric={vi.fn()}
+        onToggleFlag={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        canPrev={false}
+        canNext={true}
+      />,
+    );
+
+    // Table structure, borders, mobile scroll wrapper, and KaTeX inside cells
+    const tableWrap = screen.getByTestId("question-markdown-table-wrap");
+    expect(tableWrap.className).toContain("overflow-x-auto");
+    expect(tableWrap.querySelector("table")).toBeTruthy();
+    expect(tableWrap.querySelectorAll("th").length).toBe(3);
+    expect(tableWrap.querySelectorAll("td").length).toBe(3);
+    expect(tableWrap.querySelectorAll('[data-katex-rendered="true"]').length).toBeGreaterThanOrEqual(4);
+
+    // Legacy marker stripped, \neq preserved, and raw LaTeX option A wrapped & rendered via KaTeX
+    expect(container.textContent).not.toContain("[[FIG_P1_0]]");
+    expect(container.textContent).toContain("Chỉ số (AQI)");
+    const optA = screen.getByTestId("part1-option-A");
+    expect(optA.querySelector('[data-katex-rendered="true"]')).toBeTruthy();
+
+    // Also test direct QuestionContent standalone with single-newline before table
+    cleanup();
+    const standalone = render(
+      <QuestionContent
+        text={"Bảng đơn:\\n| A | B |\\n| --- | --- |\\n| $x_1$ | $x_2$ |"}
+        kind="stem"
+      />,
+    );
+    expect(standalone.getByTestId("question-markdown-table-wrap").querySelectorAll("td").length).toBe(2);
+
+    // Verify SHORT_NUMERIC has numeric input only (no options) and CLUSTER_TRUE_FALSE has a..d True/False buttons
+    cleanup();
+    const mapped = mapPaperPayloadToExamAttempt(
+      {
+        attempt_id: "att-mixed-22",
+        questions: [
+          {
+            question_version_id: "q-p2",
+            display_position: 1,
+            section_code: "PART_II_TF4",
+            item_type: "CLUSTER_TRUE_FALSE",
+            stem_json: { text: "Xét 4 mệnh đề sau:" },
+            options: [
+              { display_label: "a)", content_json: { text: "Mệnh đề a" } },
+              { display_label: "b)", content_json: { text: "Mệnh đề b" } },
+              { display_label: "c)", content_json: { text: "Mệnh đề c" } },
+              { display_label: "d)", content_json: { text: "Mệnh đề d" } },
+            ],
+          },
+          {
+            question_version_id: "q-p3",
+            display_position: 2,
+            section_code: "PART_III_SHORT",
+            item_type: "SHORT_NUMERIC",
+            stem_json: { text: "Tính giá trị $T$:" },
+            options: [],
+          },
+        ],
+      },
+      "att-mixed-22",
+    );
+
+    const p2View = render(
+      <ExamQuestionCard
+        question={mapped.questions[0]!}
+        totalQuestions={22}
+        answerState={createEmptyAnswerState()}
+        onSelectChoice={vi.fn()}
+        onToggleEliminate={vi.fn()}
+        onToggleClusterValue={vi.fn()}
+        onChangeShortNumeric={vi.fn()}
+        onToggleFlag={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        canPrev={false}
+        canNext={true}
+      />,
+    );
+    for (const k of ["a", "b", "c", "d"] as const) {
+      expect(screen.getByTestId(`tf-${k}-true`)).toBeTruthy();
+      expect(screen.getByTestId(`tf-${k}-false`)).toBeTruthy();
+    }
+    expect(screen.queryAllByRole("radio").length).toBe(0);
+    p2View.unmount();
+
+    render(
+      <ExamQuestionCard
+        question={mapped.questions[1]!}
+        totalQuestions={22}
+        answerState={createEmptyAnswerState()}
+        onSelectChoice={vi.fn()}
+        onToggleEliminate={vi.fn()}
+        onToggleClusterValue={vi.fn()}
+        onChangeShortNumeric={vi.fn()}
+        onToggleFlag={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        canPrev={true}
+        canNext={false}
+      />,
+    );
+    expect(screen.getByTestId("part3-short-input")).toBeTruthy();
+    expect(screen.queryAllByRole("radio").length).toBe(0);
   });
 });

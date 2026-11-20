@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { evaluateClusterTrueFalseState, validateShortNumericInput } from "@/lib/exam-input-policy";
 import { buildInteractivePracticeTabs, type PracticeTabType } from "@/lib/workspace1-study-hub";
+import { ContentPreviewPdfButton } from "./ContentPreviewPdfButton";
 import type { StudyBlock, StudyPracticeItem } from "./types";
 
 const BLOCK_STYLES: Record<
@@ -38,22 +40,28 @@ const BLOCK_STYLES: Record<
 };
 
 export interface LessonPracticeColumnProps {
+  contentItemId?: string | null;
   title: string;
   subjectLabel: string;
   gradeLabel: string;
   bookSeries: string;
   blocks: readonly StudyBlock[];
   practiceItems: readonly StudyPracticeItem[];
+  fetchFn?: typeof fetch;
+  apiBase?: string;
   onRecordIncorrect?: (item: StudyPracticeItem) => void;
 }
 
 export function LessonPracticeColumn({
+  contentItemId,
   title,
   subjectLabel,
   gradeLabel,
   bookSeries,
   blocks,
   practiceItems,
+  fetchFn,
+  apiBase = "",
   onRecordIncorrect,
 }: LessonPracticeColumnProps) {
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
@@ -195,14 +203,24 @@ export function LessonPracticeColumn({
     >
       {/* Lesson header card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-700">
-          <span className="rounded-full bg-blue-50 px-2.5 py-0.5">{bookSeries}</span>
-          <span>·</span>
-          <span>{subjectLabel}</span>
-          <span>·</span>
-          <span>{gradeLabel}</span>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-700">
+              <span className="rounded-full bg-blue-50 px-2.5 py-0.5">{bookSeries}</span>
+              <span>·</span>
+              <span>{subjectLabel}</span>
+              <span>·</span>
+              <span>{gradeLabel}</span>
+            </div>
+            <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">{title}</h1>
+          </div>
+          <ContentPreviewPdfButton
+            contentItemId={contentItemId}
+            documentTitle={title}
+            fetchFn={fetchFn}
+            apiBase={apiBase}
+          />
         </div>
-        <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">{title}</h1>
       </div>
 
       {/* 5 VietJack-style lesson blocks */}
@@ -329,7 +347,7 @@ export function LessonPracticeColumn({
                 >
                   <div className="text-xs font-bold uppercase tracking-wide text-blue-700">{item.label}</div>
                   <div className="mt-1.5 text-sm leading-relaxed text-slate-900">
-                    <SafeKatexText text={item.promptLatex} />
+                    <QuestionContent text={item.promptLatex} kind="stem" />
                   </div>
 
                   {item.tabType === "SINGLE_CHOICE" && item.options && (
@@ -351,7 +369,7 @@ export function LessonPracticeColumn({
                             }`}
                           >
                             <span className="font-bold">{opt.key}.</span>
-                            <SafeKatexText text={opt.label} />
+                            <QuestionContent text={opt.label} kind="option" />
                           </button>
                         );
                       })}
@@ -369,7 +387,7 @@ export function LessonPracticeColumn({
                           >
                             <div>
                               <span className="mr-1.5 font-bold">{stmt.key})</span>
-                              <SafeKatexText text={stmt.text} />
+                              <QuestionContent text={stmt.text} kind="option" />
                             </div>
                             <div className="flex gap-1.5">
                               <button
@@ -482,7 +500,7 @@ export function LessonPracticeColumn({
                       data-testid={`practice-hint-${item.id}`}
                       className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-950"
                     >
-                      <SafeKatexText text={item.hintText} />
+                      <QuestionContent text={item.hintText} kind="explanation" />
                     </div>
                   )}
 
@@ -497,7 +515,7 @@ export function LessonPracticeColumn({
                     >
                       <div className="font-bold">{feedback.message}</div>
                       <div className="mt-1 text-slate-800">
-                        <SafeKatexText text={item.explanationLatex} />
+                        <QuestionContent text={item.explanationLatex} kind="explanation" />
                       </div>
                     </div>
                   )}

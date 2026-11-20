@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QuestionFigures } from "@/components/exam-room/QuestionFigures";
@@ -85,5 +85,18 @@ describe("QuestionFigures", () => {
     const { container } = render(<QuestionFigures figures={[]} />);
     expect(container.innerHTML).toBe("");
     expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it("opens zoom lightbox modal on click and closes cleanly", async () => {
+    apiFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ signed_url: `/api/v1/assets/${ASSET}/download?sig=zoom` }),
+    });
+    render(<QuestionFigures figures={[{ assetId: ASSET, alt: "Bảng xét dấu" }]} />);
+    const zoomBtn = await screen.findByTestId(`figure-zoom-btn-${ASSET}`);
+    fireEvent.click(zoomBtn);
+    expect(screen.getByTestId("figure-lightbox-modal")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("figure-lightbox-close-btn"));
+    expect(screen.queryByTestId("figure-lightbox-modal")).toBeNull();
   });
 });

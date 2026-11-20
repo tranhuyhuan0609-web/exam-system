@@ -14,6 +14,7 @@ import { AdminSourcesShell } from "@/components/admin-ops/AdminSourcesShell";
 import { AdminTakedownsShell } from "@/components/admin-ops/AdminTakedownsShell";
 import { MatrixExamBuilderShell } from "@/components/teacher-lms/MatrixExamBuilderShell";
 import { TeacherClassLmsShell } from "@/components/teacher-lms/TeacherClassLmsShell";
+import { TeacherPdfUploadPanel } from "@/components/teacher-lms/TeacherPdfUploadPanel";
 import {
   createDemoMatrixBuilderData,
   createDemoTeacherClassData,
@@ -434,5 +435,199 @@ describe("Teacher PDF-to-Exam Room & Admin Live Ingest (Toán 12)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("drive-fetch-result").textContent).toContain("Câu hỏi tạo mới: 8");
     });
+  });
+
+  it("supports review=true KaTeX preview, cropped skipped-question image, inline edit, and single-submit confirm", async () => {
+    const figAssetId = "aaaaaaaa-1111-4111-8111-111111111111";
+    const skippedAssetId = "bbbbbbbb-2222-4222-8222-222222222222";
+    const classId = "cccccccc-3333-4333-8333-333333333333";
+    let confirmCount = 0;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/signed-url")) {
+        return new Response(JSON.stringify({ signed_url: "data:image/png;base64,iVBORw0KGgo=" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/teacher/assessments/from-pdf" && init?.method === "POST") {
+        const fd = init.body as FormData;
+        expect(fd.get("review")).toBe("true");
+        return new Response(
+          JSON.stringify({
+            status: "DRAFT",
+            draft_token: "draft.token.v1",
+            expires_at: 1999999999,
+            title: "Đề Toán 12 Chương I",
+            duration_minutes: 45,
+            class_id: classId,
+            question_count: 1,
+            skipped_question_count: 2,
+            questions: [
+              {
+                position: 1,
+                label: "Câu 1",
+                section_code: "P1",
+                item_type: "SINGLE_CHOICE",
+                points: "0.25",
+                stem_text: "Tính đạo hàm $y = x^2$:",
+                options: ["$2x$", "$x$", "$x^2$", "$2$"],
+                answer: { correct_option: "A" },
+                figure_asset_ids: [figAssetId],
+                source: "AI",
+                confidence: "AI_CONSENSUS",
+                needs_review: true,
+              },
+            ],
+            skipped_questions: [
+              {
+                label: "Câu 2",
+                section_code: "P1",
+                reason: "OPTIONS_NOT_FOUND",
+                image_asset_id: skippedAssetId,
+              },
+              {
+                label: "Câu 3",
+                section_code: "P1",
+                reason: "NO_ANSWER",
+                image_asset_id: null,
+              },
+            ],
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/teacher/assessments/draft/questions/1" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { draft_token: string; stem_text: string; answer: string };
+        expect(body.draft_token).toBe("draft.token.v1");
+        expect(body.answer).toBe("B");
+        return new Response(
+          JSON.stringify({
+            status: "DRAFT",
+            draft_token: "draft.token.v2",
+            expires_at: 1999999999,
+            title: "Đề Toán 12 Chương I",
+            duration_minutes: 45,
+            class_id: classId,
+            question_count: 1,
+            skipped_question_count: 1,
+            questions: [
+              {
+                position: 1,
+                label: "Câu 1",
+                section_code: "P1",
+                item_type: "SINGLE_CHOICE",
+                points: "0.25",
+                stem_text: body.stem_text,
+                options: ["$x$", "$2x$", "$x^2$", "$2$"],
+                answer: { correct_option: "B" },
+                figure_asset_ids: [figAssetId],
+                source: "TEACHER",
+                confidence: "TEACHER",
+                needs_review: false,
+              },
+            ],
+            skipped_questions: [
+              {
+                label: "Câu 2",
+                section_code: "P1",
+                reason: "OPTIONS_NOT_FOUND",
+                image_asset_id: skippedAssetId,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/teacher/assessments/draft/confirm" && init?.method === "POST") {
+        confirmCount += 1;
+        const body = JSON.parse(String(init.body)) as { draft_token: string };
+        expect(body.draft_token).toBe("draft.token.v2");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return new Response(
+          JSON.stringify({
+            assessment_id: "11111111-1111-4111-8111-111111111111",
+            assessment_version_id: "22222222-2222-4222-8222-222222222222",
+            assignment_id: "33333333-3333-4333-8333-333333333333",
+            title: "Đề Toán 12 Chương I",
+            question_count: 1,
+            skipped_question_count: 1,
+            duration_minutes: 45,
+            exam_room_url: `/teacher/classes/${classId}`,
+            assignment_url: `/teacher/classes/${classId}?assignment_id=33333333-3333-4333-8333-333333333333`,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    });
+
+    try {
+      render(
+        <TeacherPdfUploadPanel
+          classes={[{ id: classId, name: "12A1" }]}
+          fetchFn={fetchMock as unknown as typeof fetch}
+        />,
+      );
+
+      // Unsupported .txt fails closed client-side
+      const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+      fireEvent.change(screen.getByTestId("teacher-pdf-file-input"), { target: { files: [badFile] } });
+      fireEvent.click(screen.getByTestId("teacher-pdf-review-btn"));
+      expect(await screen.findByTestId("teacher-pdf-error")).toBeTruthy();
+
+      // Word .docx is accepted and opens draft review with KaTeX + skipped cropped asset
+      const docxFile = new File(["PK\x03\x04"], "de-toan-12.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      fireEvent.change(screen.getByTestId("teacher-pdf-file-input"), { target: { files: [docxFile] } });
+      fireEvent.click(screen.getByTestId("teacher-pdf-review-btn"));
+
+      await screen.findByTestId("teacher-pdf-draft-review");
+      const skippedPanel = screen.getByTestId("teacher-pdf-skipped-panel");
+      expect(skippedPanel.textContent).toContain("Không tách đủ các lựa chọn");
+      expect(skippedPanel.textContent).toContain("Câu 3");
+      expect(skippedPanel.textContent).toContain("Chưa tìm thấy đáp án tin cậy");
+      await waitFor(() => {
+        expect(screen.getByTestId(`figure-zoom-btn-${figAssetId}`)).toBeTruthy();
+        expect(screen.getByTestId(`figure-zoom-btn-${skippedAssetId}`)).toBeTruthy();
+      });
+      const signedUrls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+      expect(signedUrls.some((u) => u.includes("null") || u.includes("undefined"))).toBe(false);
+
+      // Edit question 1 via PATCH
+      fireEvent.click(screen.getByTestId("teacher-pdf-edit-btn-1"));
+      fireEvent.change(screen.getByTestId("teacher-pdf-edit-stem-1"), {
+        target: { value: "Tính đạo hàm $y = x^2 + 1$:" },
+      });
+      fireEvent.change(screen.getByTestId("teacher-pdf-edit-answer-1"), { target: { value: "B" } });
+      fireEvent.click(screen.getByTestId("teacher-pdf-save-edit-btn-1"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teacher-pdf-draft-q-1").textContent).toContain("Đáp án đúng: B");
+      });
+
+      // Double click Confirm -> must fire strictly ONCE
+      const confirmBtn = screen.getByTestId("teacher-pdf-confirm-btn");
+      fireEvent.click(confirmBtn);
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teacher-pdf-result-panel")).toBeTruthy();
+      });
+      expect(confirmCount).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

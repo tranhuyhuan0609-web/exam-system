@@ -15,10 +15,21 @@ export interface WorkspaceCallOptions {
   apiBase?: string;
   isDemoMode?: boolean;
   redirectOn401?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export type WorkspaceCallResult<T = unknown> =
   | { ok: true; data?: T; skippedOffline?: boolean }
+  | { ok: false; status: number; error: string; problem: ProblemDetail };
+
+export type WorkspaceBlobResult =
+  | {
+      ok: true;
+      blob: Blob;
+      filename: string | null;
+      headers: Headers;
+    }
   | { ok: false; status: number; error: string; problem: ProblemDetail };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,17 +79,29 @@ export async function workspaceCall<T = unknown>({
   apiBase = "",
   isDemoMode,
   redirectOn401 = true,
+  timeoutMs,
+  signal,
 }: WorkspaceCallOptions): Promise<WorkspaceCallResult<T>> {
   const caller = fetchFn ?? (typeof fetch === "function" ? fetch : null);
   if (!caller || apiBase === "__OFFLINE__") {
     return { ok: true, skippedOffline: true };
   }
 
+  const effectiveSignal =
+    signal ??
+    (typeof timeoutMs === "number" &&
+    timeoutMs > 0 &&
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined);
+
   try {
     const res = await apiFetch(`${apiBase}${url}`, {
       method,
       fetchFn: caller,
       ...(formData !== undefined ? { body: formData } : { json }),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
       redirectOn401,
       throwOnError: true,
     });
@@ -120,4 +143,94 @@ export async function workspaceCall<T = unknown>({
       problem: networkProblem,
     };
   }
+}
+
+function parseContentDispositionFilename(header: string | null | undefined): string | null {
+  if (!header) return null;
+  const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utfMatch?.[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].trim());
+    } catch {
+      return utfMatch[1].trim();
+    }
+  }
+  const plainMatch = /filename="?([^";]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() || null;
+}
+
+export async function workspaceDownloadBlob({
+  url,
+  fetchFn,
+  apiBase = "",
+  redirectOn401 = false,
+  timeoutMs,
+}: {
+  url: string;
+  fetchFn?: typeof fetch;
+  apiBase?: string;
+  redirectOn401?: boolean;
+  timeoutMs?: number;
+}): Promise<WorkspaceBlobResult> {
+  const caller = fetchFn ?? (typeof fetch === "function" ? fetch : null);
+  if (!caller || apiBase === "__OFFLINE__") {
+    return {
+      ok: false,
+      status: 0,
+      error: "Đang ngoại tuyến — không thể tải tệp từ máy chủ.",
+      problem: { status: 0, title: "Offline", detail: "Đang ngoại tuyến." },
+    };
+  }
+
+  const effectiveSignal =
+    typeof timeoutMs === "number" &&
+    timeoutMs > 0 &&
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+
+  try {
+    const res = await apiFetch(`${apiBase}${url}`, {
+      method: "GET",
+      fetchFn: caller,
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      redirectOn401,
+      throwOnError: true,
+    });
+    const blob = await res.blob();
+    const filename = parseContentDispositionFilename(res.headers?.get?.("content-disposition"));
+    return { ok: true, blob, filename, headers: res.headers };
+  } catch (error) {
+    if (error instanceof ApiRequestError) {
+      return {
+        ok: false,
+        status: error.status,
+        error: error.message,
+        problem: error.problem,
+      };
+    }
+    return {
+      ok: false,
+      status: 0,
+      error: "Không thể tải tệp từ máy chủ Backend API.",
+      problem: { status: 0, title: "Network Error", detail: "Lỗi kết nối khi tải tệp." },
+    };
+  }
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (typeof window === "undefined" || typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1500);
 }

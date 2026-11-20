@@ -29,9 +29,11 @@ export function AdminHeader({ activeRoute, userTier }: AdminHeaderProps) {
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-3">
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-sm font-extrabold tracking-tight text-white shadow-xs">
-              H2
-            </span>
+            <img
+              src="/img/logo_transparent_128.png"
+              alt="H2Edu Logo"
+              className="h-9 w-9 rounded-xl object-contain"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-base font-extrabold tracking-tight text-slate-900">H2Edu Admin Console</span>
@@ -64,6 +66,20 @@ export function AdminHeader({ activeRoute, userTier }: AdminHeaderProps) {
               </Link>
             );
           })}
+          <Link
+            href="/studio/questions"
+            data-testid="admin-nav-studio-questions"
+            className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-900 transition hover:bg-emerald-100"
+          >
+            Ngân hàng Câu hỏi
+          </Link>
+          <Link
+            href="/studio/imports"
+            data-testid="admin-nav-studio-imports"
+            className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-900 transition hover:bg-indigo-100"
+          >
+            AI Nhập đề &amp; Excel
+          </Link>
           <Link
             href="/teacher/exam-builder"
             className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"

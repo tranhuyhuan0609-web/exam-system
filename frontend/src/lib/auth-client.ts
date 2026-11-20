@@ -674,6 +674,17 @@ export async function parseProblemDetail(response: Response): Promise<ProblemDet
   };
 }
 
+export function getProblemReason(problem: ProblemDetail | null | undefined): string | null {
+  const raw = problem?.extensions?.reason;
+  if (typeof raw === "string" && raw.trim()) {
+    return raw.trim().toUpperCase();
+  }
+  if (typeof problem?.error_code === "string" && problem.error_code.trim()) {
+    return problem.error_code.trim().toUpperCase();
+  }
+  return null;
+}
+
 export function formatProblemMessage(problem: ProblemDetail): string {
   const head = `[${problem.status} ${problem.title}]`;
   const detail = problem.detail || "";

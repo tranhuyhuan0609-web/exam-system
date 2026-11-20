@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   EmptyState,
@@ -13,7 +13,13 @@ import {
 } from "@/components/workspace/WorkspaceStateViews";
 import { hasAuthToken, isDemoModeClient } from "@/lib/auth-client";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
-import { isUuid, shouldHydrateLive, shouldSyncLiveEntity, workspaceCall } from "@/lib/workspace-api";
+import {
+  isUuid,
+  shouldHydrateLive,
+  shouldSyncLiveEntity,
+  triggerBlobDownload,
+  workspaceCall,
+} from "@/lib/workspace-api";
 import { TeacherHeader } from "./TeacherHeader";
 import {
   createDemoTeacherClassData,
@@ -132,6 +138,8 @@ export function TeacherClassLmsShell({
   const [publishedPapers, setPublishedPapers] = useState<readonly PublishedPaperOption[]>([]);
   const [pickedPaperId, setPickedPaperId] = useState("");
   const [isAssigning, setIsAssigning] = useState(false);
+  const [activeRevealPolicy, setActiveRevealPolicy] = useState<string>("AFTER_DUE");
+  const [isUpdatingReveal, setIsUpdatingReveal] = useState(false);
 
   /** The assignments of the class (newest first) and the gradebook of the chosen one, from the backend. */
   const loadAssignmentsAndGradebook = useCallback(
@@ -154,6 +162,7 @@ export function TeacherClassLmsShell({
       setClassAssignments(assignments);
       const active = assignments.find((a) => a.id === preferredAssignmentId) ?? assignments[0];
       if (!active) return;
+      setActiveRevealPolicy(active.reveal_policy ?? "AFTER_DUE");
       setClassData((prev) => ({
         ...prev,
         classId: liveClassId,
@@ -339,6 +348,7 @@ export function TeacherClassLmsShell({
     const localCsv = buildGradebookCsv(classData.students);
     setLastExportCsv(localCsv);
     const targetClassId = classData.classId || classId;
+    const csvFilename = `bang-diem-${targetClassId || "lop"}.csv`;
     if (
       !shouldSyncLiveEntity({
         fetchFn,
@@ -346,6 +356,7 @@ export function TeacherClassLmsShell({
         entityIds: [targetClassId, classData.activeAssignmentId],
       })
     ) {
+      triggerBlobDownload(new Blob([localCsv], { type: "text/csv;charset=utf-8;" }), csvFilename);
       setStatusFeedback(`Đã xuất bảng điểm CSV demo gồm ${classData.students.length} học sinh (cục bộ).`);
       return;
     }
@@ -364,9 +375,10 @@ export function TeacherClassLmsShell({
       setStatusFeedback(null);
       return;
     }
-    if (typeof result.data === "string" && result.data.includes(",")) {
-      setLastExportCsv(result.data);
-    }
+    const csvPayload =
+      typeof result.data === "string" && result.data.includes(",") ? result.data : localCsv;
+    setLastExportCsv(csvPayload);
+    triggerBlobDownload(new Blob([csvPayload], { type: "text/csv;charset=utf-8;" }), csvFilename);
     setStatusFeedback(`Đã xuất bảng điểm CSV gồm ${classData.students.length} học sinh.`);
   };
 
@@ -399,6 +411,41 @@ export function TeacherClassLmsShell({
 
   const canAssignLive =
     isUuid(classData.classId) && (Boolean(fetchFn) || shouldSyncLiveEntity({ apiBase, entityIds: [classData.classId] }));
+
+  const handleUpdateRevealPolicy = async (nextPolicy: string) => {
+    const activeAssignmentId = classData.activeAssignmentId;
+    if (!activeAssignmentId || !isUuid(activeAssignmentId)) return;
+    setIsUpdatingReveal(true);
+    setApiError(null);
+    setApiErrorStatus(null);
+    const res = await workspaceCall<{ reveal_policy?: string }>({
+      url: `/api/v1/assignments/${encodeURIComponent(activeAssignmentId)}`,
+      method: "PATCH",
+      json: {
+        reveal_policy: nextPolicy,
+        ...(nextPolicy === "IMMEDIATE" ? { manually_released: true } : {}),
+      },
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+    setIsUpdatingReveal(false);
+    if (!res.ok) {
+      setApiError(res.error);
+      setApiErrorStatus(res.status);
+      return;
+    }
+    const updatedPolicy = res.data?.reveal_policy ?? nextPolicy;
+    setActiveRevealPolicy(updatedPolicy);
+    setClassAssignments((prev) =>
+      prev.map((a) => (a.id === activeAssignmentId ? { ...a, reveal_policy: updatedPolicy } : a)),
+    );
+    setStatusFeedback(
+      updatedPolicy === "IMMEDIATE"
+        ? "Đã công bố điểm cho học sinh xem ngay (IMMEDIATE)."
+        : `Đã cập nhật chế độ công bố điểm sang ${updatedPolicy}.`,
+    );
+  };
 
   const handleConfirmRemediation = async (cluster: CopilotRemediationCluster) => {
     setIsSubmitting(true);
@@ -523,8 +570,15 @@ export function TeacherClassLmsShell({
               {classData.className} — {classData.activeAssessmentTitle}
             </h1>
             <p className="mt-1 text-xs text-slate-600">
-              {classData.subjectName} · Mã mời lớp: <code className="font-bold">{classData.inviteCode}</code> · Đã
-              nộp: {submittedCount}/{classData.students.length} học sinh
+              {classData.subjectName} · Mã mời lớp: <code className="font-bold">{classData.inviteCode}</code>{" "}
+              <a
+                href={`/lop-hoc/tham-gia/${encodeURIComponent(classData.inviteCode)}`}
+                data-testid="class-invite-join-link"
+                className="ml-1 font-semibold text-blue-700 underline hover:text-blue-900"
+              >
+                (Link tham gia)
+              </a>{" "}
+              · Đã nộp: {submittedCount}/{classData.students.length} học sinh
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -595,6 +649,42 @@ export function TeacherClassLmsShell({
             >
               {isAssigning ? "Đang giao..." : "Giao bài"}
             </button>
+          </section>
+        )}
+
+        {canAssignLive && isUuid(classData.activeAssignmentId) && (
+          <section
+            data-testid="assignment-reveal-policy-panel"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 px-4 py-3 text-xs"
+          >
+            <div>
+              <span className="font-extrabold text-slate-900">Chính sách công bố điểm bài đang chọn: </span>
+              <code className="rounded bg-white px-2 py-0.5 font-bold text-indigo-900">{activeRevealPolicy}</code>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={activeRevealPolicy}
+                disabled={isUpdatingReveal}
+                data-testid="assignment-reveal-policy-select"
+                onChange={(e) => void handleUpdateRevealPolicy(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+              >
+                <option value="IMMEDIATE">IMMEDIATE (HS xem điểm ngay)</option>
+                <option value="AFTER_DUE">AFTER_DUE (Xem sau hạn nộp)</option>
+                <option value="MANUAL_RELEASE">MANUAL_RELEASE (GV công bố tay)</option>
+              </select>
+              {activeRevealPolicy !== "IMMEDIATE" && (
+                <button
+                  type="button"
+                  disabled={isUpdatingReveal}
+                  data-testid="release-assignment-scores-now-btn"
+                  onClick={() => void handleUpdateRevealPolicy("IMMEDIATE")}
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {isUpdatingReveal ? "Đang cập nhật..." : "Công bố điểm ngay"}
+                </button>
+              )}
+            </div>
           </section>
         )}
 
@@ -779,7 +869,7 @@ export function TeacherClassLmsShell({
                 </div>
                 {item.stemMd && (
                   <div className="mt-2 rounded-lg bg-white p-3 text-sm text-slate-900">
-                    <SafeKatexText text={item.stemMd} />
+                    <QuestionContent text={item.stemMd} kind="stem" />
                   </div>
                 )}
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">

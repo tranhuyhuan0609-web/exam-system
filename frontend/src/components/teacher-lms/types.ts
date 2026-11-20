@@ -78,6 +78,7 @@ export interface ClassAssignmentOption {
   readonly assessment_title: string | null;
   readonly due_at: string | null;
   readonly max_attempts: number;
+  readonly reveal_policy?: "IMMEDIATE" | "AFTER_DUE" | "MANUAL_RELEASE" | string;
 }
 
 /** One published paper of `GET /api/v1/assessments`. */
@@ -413,4 +414,144 @@ export function createDemoTeacherClassData(classId: string): TeacherClassLmsData
       },
     ],
   };
+}
+
+export interface TeacherPaperKeyReviewItem {
+  readonly position: number;
+  readonly label?: string | null;
+  readonly section_code?: string | null;
+  readonly item_type: string;
+  readonly source: string;
+  readonly confidence: string;
+  readonly needs_review: boolean;
+}
+
+export interface TeacherPaperSkippedQuestion {
+  readonly label?: string | null;
+  readonly section_code?: string | null;
+  readonly reason: string;
+  readonly image_asset_id?: string | null;
+}
+
+export interface TeacherPaperDraftQuestion {
+  readonly position: number;
+  readonly label?: string | null;
+  readonly section_code?: string | null;
+  readonly item_type: string;
+  readonly points: string;
+  readonly stem_text: string;
+  readonly options: readonly string[];
+  readonly answer: Record<string, unknown>;
+  readonly figure_asset_ids: readonly string[];
+  readonly source: string;
+  readonly confidence: string;
+  readonly needs_review: boolean;
+}
+
+export interface TeacherPaperDraftResponse {
+  readonly status: "DRAFT";
+  readonly draft_token: string;
+  readonly expires_at: number;
+  readonly title: string;
+  readonly duration_minutes: number;
+  readonly class_id: string | null;
+  readonly question_count: number;
+  readonly skipped_question_count: number;
+  readonly questions: readonly TeacherPaperDraftQuestion[];
+  readonly skipped_questions?: readonly TeacherPaperSkippedQuestion[];
+}
+
+const SKIP_REASON_LABELS: Readonly<Record<string, string>> = {
+  OPTIONS_NOT_FOUND: "Không tách đủ các lựa chọn (A–D / a–d)",
+  NO_ANSWER: "Chưa tìm thấy đáp án tin cậy từ file hoặc AI",
+  TEXT_UNREADABLE: "File PDF lỗi font công thức (không đọc được từ lớp chữ)",
+  TEXT_UNREADABLE_NO_AI: "File PDF lỗi font công thức — cần cấu hình AI key để đọc ảnh trang",
+  OPTIONS_UNREADABLE: "Phương án lựa chọn lỗi font công thức",
+  OPTIONS_UNREADABLE_NO_AI: "Phương án lỗi font công thức — cần AI đọc ảnh trang",
+  STORED_TEXT_UNREADABLE: "Bản trùng cũ trong kho bị lỗi font công thức",
+  NOT_PUBLISHABLE: "Chưa đủ điều kiện phát hành vào đề",
+  DUPLICATE: "Câu bị trùng lặp trong cùng đề",
+};
+
+export function formatSkippedReason(reason: string): string {
+  if (SKIP_REASON_LABELS[reason]) return SKIP_REASON_LABELS[reason];
+  if (reason.startsWith("INVALID_QUESTION:")) {
+    return `Cấu trúc câu chưa hợp lệ (${reason.slice("INVALID_QUESTION:".length)})`;
+  }
+  return reason;
+}
+
+export function formatDraftAnswerLabel(
+  itemType: string,
+  answer: Readonly<Record<string, unknown>> | null | undefined,
+): string {
+  if (!answer || typeof answer !== "object") return "Chưa có đáp án";
+  const upper = itemType.toUpperCase();
+  if (upper === "SINGLE_CHOICE") {
+    const opt = answer.correct_option;
+    return typeof opt === "string" && opt ? `Đáp án đúng: ${opt}` : "Chưa có đáp án";
+  }
+  if (upper === "CLUSTER_TRUE_FALSE") {
+    const rawStatements = answer.statements;
+    if (rawStatements && typeof rawStatements === "object" && !Array.isArray(rawStatements)) {
+      const obj = rawStatements as Record<string, unknown>;
+      const parts = ["a", "b", "c", "d"]
+        .filter((k) => k in obj)
+        .map((k) => `${k}: ${obj[k] ? "Đ" : "S"}`);
+      if (parts.length > 0) return parts.join(" · ");
+    }
+    const items = answer.items;
+    if (Array.isArray(items) && items.length > 0) {
+      return items
+        .map((it) => {
+          const rec = it as Record<string, unknown>;
+          return `${String(rec.key ?? "?")}: ${rec.is_correct ? "Đ" : "S"}`;
+        })
+        .join(" · ");
+    }
+    return "Đúng/Sai";
+  }
+  if (upper === "SHORT_NUMERIC") {
+    const val = answer.value;
+    return val !== undefined && val !== null && String(val).trim()
+      ? `Đáp số: ${String(val)}`
+      : "Chưa có đáp số";
+  }
+  if (upper === "ESSAY") {
+    const rubric = answer.rubric ?? answer.sample_answer ?? answer.expected_keywords;
+    if (typeof rubric === "string" && rubric.trim()) return `Gợi ý chấm: ${rubric.trim()}`;
+    return "Tự luận (giáo viên tự chấm / AI rubric)";
+  }
+  return JSON.stringify(answer);
+}
+
+export function extractEditableAnswerValue(
+  itemType: string,
+  answer: Readonly<Record<string, unknown>> | null | undefined,
+): string {
+  if (!answer || typeof answer !== "object") return "";
+  const upper = itemType.toUpperCase();
+  if (upper === "SINGLE_CHOICE") {
+    return typeof answer.correct_option === "string" ? answer.correct_option : "A";
+  }
+  if (upper === "CLUSTER_TRUE_FALSE") {
+    const rawStatements = answer.statements;
+    if (rawStatements && typeof rawStatements === "object" && !Array.isArray(rawStatements)) {
+      const obj = rawStatements as Record<string, unknown>;
+      return ["a", "b", "c", "d"].map((k) => (obj[k] ? "Đ" : "S")).join("");
+    }
+    const items = answer.items;
+    if (Array.isArray(items) && items.length === 4) {
+      return items.map((it) => ((it as Record<string, unknown>).is_correct ? "Đ" : "S")).join("");
+    }
+    return "ĐSĐS";
+  }
+  if (upper === "SHORT_NUMERIC") {
+    return answer.value !== undefined && answer.value !== null ? String(answer.value) : "";
+  }
+  if (upper === "ESSAY") {
+    const rubric = answer.rubric ?? answer.sample_answer;
+    return typeof rubric === "string" ? rubric : "";
+  }
+  return "";
 }

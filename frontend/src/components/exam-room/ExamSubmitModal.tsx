@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import React from "react";
 import type { SubmissionStateSnapshot } from "@/lib/exam-submission";
 
 export interface ExamSubmitModalProps {
   open: boolean;
+  attemptId?: string;
   totalQuestions: number;
   answeredCount: number;
   partialPart2Count: number;
@@ -18,6 +20,7 @@ export interface ExamSubmitModalProps {
 
 export function ExamSubmitModal({
   open,
+  attemptId,
   totalQuestions,
   answeredCount,
   partialPart2Count,
@@ -70,6 +73,17 @@ export function ExamSubmitModal({
                 </div>
               )}
             </dl>
+            {attemptId && (
+              <div className="mt-4 flex flex-wrap justify-end gap-2">
+                <Link
+                  href={`/ket-qua/${encodeURIComponent(attemptId)}`}
+                  data-testid="open-result-report-link"
+                  className="inline-flex items-center rounded-xl bg-blue-700 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-blue-800"
+                >
+                  Xem Báo cáo Kết quả &amp; Điểm yếu →
+                </Link>
+              </div>
+            )}
           </div>
         ) : phase === "rejected" && submissionState.canSubmitWithUnsynced ? (
           <div>

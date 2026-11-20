@@ -67,6 +67,7 @@ export interface StudyHubErrorNoteItem {
 export type AiTutorMode = "HINT_MODE" | "EXPLAIN_MODE" | "CHALLENGE_MODE";
 
 export interface StudyDocumentPayload {
+  readonly contentItemId?: string | null;
   readonly slug: string;
   readonly title: string;
   readonly subjectLabel: string;

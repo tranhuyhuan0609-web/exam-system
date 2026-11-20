@@ -1,8 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import React, { useState } from "react";
-import { workspaceCall } from "@/lib/workspace-api";
+import React, { useEffect, useRef, useState } from "react";
+import { QuestionFigures } from "@/components/exam-room/QuestionFigures";
+import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
+import { AssessmentPdfDownloadButtons } from "./AssessmentPdfDownloadButtons";
+import { TeacherPdfDraftReview, type DraftQuestionPatchPayload } from "./TeacherPdfDraftReview";
+import {
+  formatSkippedReason,
+  type TeacherPaperDraftResponse,
+  type TeacherPaperSkippedQuestion,
+} from "./types";
+
+const STORAGE_KEY_PDF_DRAFT_TOKEN = "h2edu_pdf_draft_token_v1";
 
 export interface TeacherClassOption {
   readonly id: string;
@@ -20,6 +30,7 @@ export interface TeacherPdfPaperResult {
   readonly duration_minutes: number;
   readonly exam_room_url: string | null;
   readonly assignment_url: string | null;
+  readonly skipped_questions?: readonly TeacherPaperSkippedQuestion[];
 }
 
 export interface TeacherPdfUploadPanelProps {
@@ -30,6 +41,49 @@ export interface TeacherPdfUploadPanelProps {
 }
 
 const VALID_DURATIONS = [15, 30, 45, 60, 90, 120, 150, 180] as const;
+
+const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"] as const;
+const ACCEPTED_MIME_TYPES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+
+function isSupportedExamFile(file: File): boolean {
+  const lower = file.name.toLowerCase();
+  if (ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+    return true;
+  }
+  return Boolean(file.type && ACCEPTED_MIME_TYPES.has(file.type));
+}
+
+function stripExamFileExtension(filename: string): string {
+  return filename.replace(/\.(pdf|docx|png|jpe?g|webp)$/i, "");
+}
+
+function readStoredDraftToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(STORAGE_KEY_PDF_DRAFT_TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDraftToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(STORAGE_KEY_PDF_DRAFT_TOKEN, token);
+    } else {
+      window.sessionStorage.removeItem(STORAGE_KEY_PDF_DRAFT_TOKEN);
+    }
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+}
 
 const SUBJECT_OPTIONS = [
   { code: "math", label: "Toán học (Trọng tâm)" },
@@ -44,6 +98,17 @@ const GRADE_OPTIONS = [
   { code: "GRADE_10", label: "Lớp 10" },
 ] as const;
 
+function isDraftResponse(
+  payload: TeacherPdfPaperResult | TeacherPaperDraftResponse,
+): payload is TeacherPaperDraftResponse {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "draft_token" in payload &&
+    typeof payload.draft_token === "string"
+  );
+}
+
 export function TeacherPdfUploadPanel({
   classes,
   fetchFn,
@@ -56,39 +121,75 @@ export function TeacherPdfUploadPanel({
   const [gradeBand, setGradeBand] = useState<string>("GRADE_12");
   const [durationMinutes, setDurationMinutes] = useState<number>(45);
   const [selectedClassId, setSelectedClassId] = useState<string>("");
+  const [reviewMode, setReviewMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [savingPosition, setSavingPosition] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [draftErrorMsg, setDraftErrorMsg] = useState<string | null>(null);
+  const [draft, setDraft] = useState<TeacherPaperDraftResponse | null>(null);
   const [result, setResult] = useState<TeacherPdfPaperResult | null>(null);
   const [previewAttemptId, setPreviewAttemptId] = useState<string | null>(null);
   const [startingPreview, setStartingPreview] = useState(false);
+
+  const submitLockRef = useRef(false);
+  const confirmLockRef = useRef(false);
+
+  useEffect(() => {
+    if (fetchFn) return;
+    if (!shouldHydrateLive({ hasInitialData: Boolean(draft || result), apiBase })) return;
+    const savedToken = readStoredDraftToken();
+    if (!savedToken) return;
+    let active = true;
+    void workspaceCall<TeacherPaperDraftResponse>({
+      url: "/api/v1/teacher/assessments/draft/view",
+      method: "POST",
+      json: { draft_token: savedToken },
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    }).then((res) => {
+      if (!active) return;
+      if (res.ok && res.data && isDraftResponse(res.data)) {
+        setDraft(res.data);
+      } else if (!res.ok) {
+        writeStoredDraftToken(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [apiBase, draft, fetchFn, result]);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
     setSelectedFile(file);
     setErrorMsg(null);
     if (file && !title.trim()) {
-      setTitle(file.name.replace(/\.pdf$/i, ""));
+      setTitle(stripExamFileExtension(file.name));
     }
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitPaper = async (useReview: boolean) => {
+    if (submitLockRef.current || submitting || confirming) {
+      return;
+    }
     setErrorMsg(null);
+    setDraftErrorMsg(null);
     setResult(null);
     setPreviewAttemptId(null);
 
     if (!selectedFile) {
-      setErrorMsg("Vui lòng chọn file đề PDF (.pdf) trước khi gửi.");
+      setErrorMsg("Vui lòng chọn file đề (.pdf, .docx hoặc ảnh đề thi) trước khi gửi.");
       return;
     }
 
-    const lowerName = selectedFile.name.toLowerCase();
-    if (selectedFile.type && selectedFile.type !== "application/pdf" && !lowerName.endsWith(".pdf")) {
-      setErrorMsg("Endpoint /teacher/assessments/from-pdf hiện chỉ nhận file .pdf.");
+    if (!isSupportedExamFile(selectedFile)) {
+      setErrorMsg("Định dạng chưa hỗ trợ: vui lòng chọn file .pdf, .docx hoặc ảnh (.png, .jpg, .webp).");
       return;
     }
 
-    const cleanTitle = title.trim() || selectedFile.name.replace(/\.pdf$/i, "") || "Đề kiểm tra PDF";
+    const cleanTitle = title.trim() || stripExamFileExtension(selectedFile.name) || "Đề kiểm tra PDF";
 
     const formData = new FormData();
     formData.append("file", selectedFile);
@@ -96,30 +197,119 @@ export function TeacherPdfUploadPanel({
     formData.append("subject_code", subjectCode);
     formData.append("grade_band", gradeBand);
     formData.append("duration_minutes", String(durationMinutes));
+    if (useReview) {
+      formData.append("review", "true");
+    }
     if (selectedClassId) {
       formData.append("class_id", selectedClassId);
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
-    const res = await workspaceCall<TeacherPdfPaperResult>({
-      url: "/api/v1/teacher/assessments/from-pdf",
-      method: "POST",
-      formData,
-      fetchFn,
-      apiBase,
-      redirectOn401: false,
-    });
-    setSubmitting(false);
+    try {
+      const res = await workspaceCall<TeacherPdfPaperResult | TeacherPaperDraftResponse>({
+        url: "/api/v1/teacher/assessments/from-pdf",
+        method: "POST",
+        formData,
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      });
 
-    if (!res.ok) {
-      setErrorMsg(res.error);
-      return;
-    }
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        return;
+      }
 
-    if (res.data) {
-      setResult(res.data);
-      onPaperCreated?.(res.data);
+      if (res.data) {
+        if (isDraftResponse(res.data)) {
+          setDraft(res.data);
+          writeStoredDraftToken(res.data.draft_token);
+        } else {
+          setDraft(null);
+          writeStoredDraftToken(null);
+          setResult(res.data);
+          onPaperCreated?.(res.data);
+        }
+      }
+    } finally {
+      submitLockRef.current = false;
+      setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await submitPaper(reviewMode);
+  };
+
+  const handleSaveDraftEdit = async (position: number, patch: DraftQuestionPatchPayload): Promise<boolean> => {
+    if (!draft) return false;
+    setDraftErrorMsg(null);
+    setSavingPosition(position);
+    try {
+      const res = await workspaceCall<TeacherPaperDraftResponse>({
+        url: `/api/v1/teacher/assessments/draft/questions/${position}`,
+        method: "PATCH",
+        json: {
+          draft_token: draft.draft_token,
+          stem_text: patch.stem_text,
+          options: patch.options,
+          answer: patch.answer,
+        },
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      });
+      if (!res.ok) {
+        setDraftErrorMsg(res.error);
+        return false;
+      }
+      if (res.data && isDraftResponse(res.data)) {
+        setDraft(res.data);
+        writeStoredDraftToken(res.data.draft_token);
+      }
+      return true;
+    } finally {
+      setSavingPosition(null);
+    }
+  };
+
+  const handleConfirmDraft = async () => {
+    if (!draft || confirmLockRef.current || confirming) return;
+    confirmLockRef.current = true;
+    setConfirming(true);
+    setDraftErrorMsg(null);
+    const tokenToConfirm = draft.draft_token;
+    try {
+      const res = await workspaceCall<TeacherPdfPaperResult>({
+        url: "/api/v1/teacher/assessments/draft/confirm",
+        method: "POST",
+        json: { draft_token: tokenToConfirm },
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      });
+      if (!res.ok) {
+        setDraftErrorMsg(res.error);
+        return;
+      }
+      if (res.data) {
+        writeStoredDraftToken(null);
+        setDraft(null);
+        setResult(res.data);
+        onPaperCreated?.(res.data);
+      }
+    } finally {
+      confirmLockRef.current = false;
+      setConfirming(false);
+    }
+  };
+
+  const handleDiscardDraft = () => {
+    writeStoredDraftToken(null);
+    setDraft(null);
+    setDraftErrorMsg(null);
   };
 
   const handleStartPreview = async () => {
@@ -178,11 +368,11 @@ export function TeacherPdfUploadPanel({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              Chọn file đề PDF (.pdf)
+              Chọn file đề (.pdf, .docx, ảnh)
             </label>
             <input
               type="file"
-              accept=".pdf,application/pdf"
+              accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/webp"
               data-testid="teacher-pdf-file-input"
               onChange={handleFileChange}
               className="block w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs file:mr-3 file:rounded-lg file:border-0 file:bg-blue-700 file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white"
@@ -280,19 +470,55 @@ export function TeacherPdfUploadPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-          <span className="text-[11px] text-slate-500">
-            * Câu nào chưa xác định được đáp án chắc chắn sẽ được thống kê vào mục <code>skipped_question_count</code>.
-          </span>
-          <button
-            type="submit"
-            disabled={submitting}
-            data-testid="teacher-pdf-submit-btn"
-            className="rounded-xl bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-800 disabled:opacity-50"
-          >
-            {submitting ? "Đang tách đề & AI giải..." : "Tách đề, AI tự giải & Mở phòng thi"}
-          </button>
+          <div className="space-y-1">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={reviewMode}
+                onChange={(e) => setReviewMode(e.target.checked)}
+                data-testid="teacher-pdf-review-toggle"
+                className="h-4 w-4 rounded border-slate-300 text-indigo-700"
+              />
+              <span>Xem trước KaTeX &amp; chỉnh sửa đáp án trước khi mở phòng (review=true)</span>
+            </label>
+            <div className="text-[11px] text-slate-500">
+              * Câu chưa đủ điều kiện hoặc thiếu đáp án sẽ được liệt kê vào mục <code>skipped_question_count</code>.
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={submitting || confirming}
+              onClick={() => void submitPaper(true)}
+              data-testid="teacher-pdf-review-btn"
+              className="rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-900 transition hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {submitting ? "Đang xử lý đề..." : "Xem trước KaTeX & Duyệt đáp án"}
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || confirming}
+              data-testid="teacher-pdf-submit-btn"
+              className="rounded-xl bg-blue-700 px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-800 disabled:opacity-50"
+            >
+              {submitting ? "Đang tách đề & AI giải..." : "Tách đề, AI tự giải & Mở phòng thi"}
+            </button>
+          </div>
         </div>
       </form>
+
+      {draft && (
+        <TeacherPdfDraftReview
+          draft={draft}
+          confirming={confirming}
+          savingPosition={savingPosition}
+          errorMsg={draftErrorMsg}
+          onSaveEdit={handleSaveDraftEdit}
+          onConfirm={handleConfirmDraft}
+          onDiscard={handleDiscardDraft}
+        />
+      )}
 
       {result && (
         <div
@@ -334,6 +560,41 @@ export function TeacherPdfUploadPanel({
                 {startingPreview ? "Đang tạo lượt thi..." : "Xem thử Phòng thi"}
               </button>
             </div>
+          </div>
+
+          {result.skipped_questions && result.skipped_questions.length > 0 && (
+            <div
+              data-testid="teacher-pdf-result-skipped"
+              className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-950"
+            >
+              <div className="font-bold text-amber-900">
+                Chi tiết {result.skipped_questions.length} câu bị bỏ qua:
+              </div>
+              <ul className="mt-1.5 space-y-2">
+                {result.skipped_questions.map((sq, idx) => (
+                  <li key={`${sq.label ?? "skip"}-${idx}`} className="rounded-lg bg-white/80 p-2">
+                    <span className="font-bold">{sq.label || `Câu #${idx + 1}`}:</span>{" "}
+                    <span>{formatSkippedReason(sq.reason)}</span>
+                    {sq.image_asset_id && (
+                      <div className="mt-1.5">
+                        <QuestionFigures
+                          figures={[{ assetId: sq.image_asset_id, alt: `Ảnh cắt ${sq.label || `#${idx + 1}`}` }]}
+                        />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="mt-3 border-t border-emerald-200/80 pt-3">
+            <AssessmentPdfDownloadButtons
+              assessmentId={result.assessment_id}
+              assessmentTitle={result.title}
+              fetchFn={fetchFn}
+              apiBase={apiBase}
+            />
           </div>
 
           {previewAttemptId && (

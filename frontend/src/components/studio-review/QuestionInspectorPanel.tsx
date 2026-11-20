@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   evaluatePublishButtonState,
   inspectAnswerDispute,
@@ -172,7 +172,7 @@ export function QuestionInspectorPanel({
           data-testid="ws3-stem-katex-preview"
           className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm leading-relaxed text-slate-800"
         >
-          <SafeKatexText text={selectedItem.stemMarkdown} />
+          <QuestionContent text={selectedItem.stemMarkdown} kind="stem" />
         </div>
       </div>
 

@@ -20,7 +20,9 @@ import { hasAuthToken, isDemoModeClient } from "@/lib/auth-client";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
 import { isUuid, shouldHydrateLive, shouldSyncLiveEntity, workspaceCall } from "@/lib/workspace-api";
 import { TeacherHeader } from "./TeacherHeader";
+import { AssessmentPdfDownloadButtons } from "./AssessmentPdfDownloadButtons";
 import { TeacherPdfUploadPanel, type TeacherClassOption } from "./TeacherPdfUploadPanel";
+import { TeacherSimilarPanel } from "./TeacherSimilarPanel";
 import {
   createDemoMatrixBuilderData,
   createEmptyMatrixBuilderData,
@@ -46,7 +48,7 @@ interface TaxonomyNodeRow {
   readonly code_path?: string | null;
 }
 
-type BuilderTab = "matrix" | "from-pdf";
+type BuilderTab = "matrix" | "from-pdf" | "similar";
 type MatrixValidationMode = "THPTQG_2025" | "CUSTOM_TOPIC";
 
 export interface MatrixExamBuilderShellProps {
@@ -527,7 +529,7 @@ export function MatrixExamBuilderShell({
     const firstTopicId = shortageReport.shortages[0]?.topicId;
     // Backend POST /api/v1/ai/generations requires CreateGenerationRequest (grounded DB anchors + draft_stem),
     // which the matrix gap-fill widget does not supply directly from browser demo fixtures.
-    if (!shouldSyncLiveEntity({ fetchFn, apiBase, entityIds: [firstTopicId] }) || !fetchFn) {
+    if (!shouldSyncLiveEntity({ fetchFn, apiBase, entityIds: [firstTopicId] })) {
       setApiError(null);
       setApiErrorStatus(null);
       setStatusFeedback(
@@ -634,10 +636,39 @@ export function MatrixExamBuilderShell({
           >
             2. Upload đề PDF (AI tự giải → Mở phòng thi)
           </button>
+          <button
+            type="button"
+            data-testid="tab-similar"
+            onClick={() => setActiveTab("similar")}
+            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition ${
+              activeTab === "similar"
+                ? "bg-indigo-700 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            3. Sinh đề tương tự (SIMILAR)
+          </button>
         </nav>
 
         {activeTab === "from-pdf" ? (
           <TeacherPdfUploadPanel
+            classes={teacherClasses}
+            fetchFn={fetchFn}
+            apiBase={apiBase}
+            onPaperCreated={(paper) => {
+              setLivePapers((prev) => [
+                {
+                  id: paper.assessment_id,
+                  title: paper.title,
+                  subject_code: activeSubjectCode,
+                  publication_status: "PUBLISHED",
+                },
+                ...prev,
+              ]);
+            }}
+          />
+        ) : activeTab === "similar" ? (
+          <TeacherSimilarPanel
             classes={teacherClasses}
             fetchFn={fetchFn}
             apiBase={apiBase}
@@ -1019,6 +1050,12 @@ export function MatrixExamBuilderShell({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <AssessmentPdfDownloadButtons
+                assessmentId={assembledAssessmentId ?? (createNewOnAssemble ? null : data.examId)}
+                assessmentTitle={data.examTitle}
+                fetchFn={fetchFn}
+                apiBase={apiBase}
+              />
               <button
                 type="button"
                 data-testid="assemble-exam-btn"

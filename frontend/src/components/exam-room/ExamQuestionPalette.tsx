@@ -5,6 +5,7 @@ import { evaluateClusterTrueFalseState } from "@/lib/exam-input-policy";
 import {
   type AnswerMap,
   type ExamQuestion,
+  isEssayAnswered,
   isPart1Answered,
   isPart3Answered,
 } from "./types";
@@ -32,7 +33,10 @@ export function getPaletteItemStatus(
     if (clusterState === "PARTIAL_WARNING") return "partial";
     return "unanswered";
   }
-  return isPart3Answered(ans) ? "answered" : "unanswered";
+  if (question.part === "PART_3") {
+    return isPart3Answered(ans) ? "answered" : "unanswered";
+  }
+  return isEssayAnswered(ans) ? "answered" : "unanswered";
 }
 
 type PaletteFilter = "all" | "attention" | "flagged";
@@ -62,6 +66,7 @@ export function ExamQuestionPalette({
     { part: "PART_1", heading: "Phần I (Trắc nghiệm)" },
     { part: "PART_2", heading: "Phần II (Đúng / Sai)" },
     { part: "PART_3", heading: "Phần III (Trả lời ngắn)" },
+    { part: "ESSAY", heading: "Tự luận (Trình bày lời giải)" },
   ];
 
   return (

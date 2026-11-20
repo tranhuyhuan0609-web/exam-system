@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   EmptyState,
@@ -256,19 +256,19 @@ export function ErrorNotebookShell({
                     </span>
                   </div>
 
-                  <p className="mt-2 text-sm text-slate-800">
-                    <SafeKatexText text={note.summaryLatex} />
-                  </p>
-                  <p className="mt-1 text-xs text-slate-600">
-                    <strong>Chẩn đoán:</strong> <SafeKatexText text={note.diagnosis} />
-                  </p>
+                  <div className="mt-2 text-sm text-slate-800">
+                    <QuestionContent text={note.summaryLatex} kind="stem" />
+                  </div>
+                  <div className="mt-1 text-xs text-slate-600">
+                    <strong>Chẩn đoán:</strong> <QuestionContent text={note.diagnosis} kind="explanation" />
+                  </div>
 
                   <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
                     <div className="text-xs font-bold uppercase tracking-wide text-blue-700">
                       Câu hỏi biến thể khắc phục
                     </div>
                     <div className="mt-1.5 text-sm text-slate-900">
-                      <SafeKatexText text={note.variantDrillPrompt} />
+                      <QuestionContent text={note.variantDrillPrompt} kind="stem" />
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
                       {note.variantOptions.map((opt) => {
@@ -287,7 +287,7 @@ export function ErrorNotebookShell({
                                 : "border-slate-200 bg-white text-slate-800 hover:bg-slate-100"
                             }`}
                           >
-                            {opt.key}. <SafeKatexText text={opt.label} />
+                            {opt.key}. <QuestionContent text={opt.label} kind="option" />
                           </button>
                         );
                       })}

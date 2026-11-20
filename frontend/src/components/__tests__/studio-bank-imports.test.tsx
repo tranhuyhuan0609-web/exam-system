@@ -9,8 +9,10 @@ import { StudioHeader } from "@/components/studio/StudioHeader";
 import { QuestionBankShell } from "@/components/studio-bank/QuestionBankShell";
 import { ImportsHubShell } from "@/components/studio-imports/ImportsHubShell";
 import { MatrixExamBuilderShell } from "@/components/teacher-lms/MatrixExamBuilderShell";
+import { TeacherClassLmsShell } from "@/components/teacher-lms/TeacherClassLmsShell";
 import { TeacherHeader } from "@/components/teacher-lms/TeacherHeader";
 import { buildSessionFromRawToken, clearAuthSession, setAuthSession } from "@/lib/auth-client";
+import { createDemoMatrixBuilderData, createDemoTeacherClassData } from "@/components/teacher-lms/types";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -260,6 +262,519 @@ describe("QuestionBankShell (/studio/questions)", () => {
     expect(forkCreatedCalls).toEqual([
       { change_reason: "Cập nhật diễn đạt thử", stem_text: "Nội dung đã cập nhật v2" },
     ]);
+  });
+
+  it("displays 5-axis status badges and supports client-side verification/rights filtering without invalid query params", async () => {
+    signInTeacher();
+    const taxId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+    const autoId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11";
+    const pubId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12";
+    const requestedUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      requestedUrls.push(`${method} ${url}`);
+
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(
+          JSON.stringify({ items: [], next_cursor: null, has_more: false, limit: 100 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === `/api/v1/questions/${pubId}` && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            question: {
+              id: pubId,
+              tenant_id: "22222222-2222-4222-8222-222222222222",
+              visibility_scope: "TENANT_PRIVATE",
+              stable_code: "V1_PUBLISHED_READY",
+              item_type: "SINGLE_CHOICE",
+              primary_taxonomy_node_id: taxId,
+              curriculum_node_id: null,
+              exam_framework_tags: ["THPTQG_2025"],
+              difficulty_level: "TH",
+              current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc12",
+              acquisition_status: "AUTHORED",
+              verification_status: "VERIFIED",
+              rights_status: "OWNED",
+              publication_status: "PUBLISHED",
+              access_tier: "FREE",
+              created_at: "2026-11-18T00:00:00Z",
+            },
+            shown_version: {
+              id: "cccccccc-cccc-4ccc-8ccc-cccccccccc12",
+              question_id: pubId,
+              version_no: 1,
+              stem: { text: "Câu đã duyệt" },
+              options: [
+                { key: "A", text: "1" },
+                { key: "B", text: "2" },
+              ],
+              is_immutable: true,
+              content_hash: "hash-pub",
+              change_reason: "Xuất bản",
+              created_at: "2026-11-18T00:00:00Z",
+            },
+            versions: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.startsWith("/api/v1/questions?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: autoId,
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "SYSTEM_PUBLIC",
+                stable_code: "V1_MIGRATED_AUTO",
+                item_type: "SINGLE_CHOICE",
+                primary_taxonomy_node_id: null,
+                curriculum_node_id: null,
+                exam_framework_tags: ["THPTQG_2025"],
+                difficulty_level: "NB",
+                current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc11",
+                acquisition_status: "NORMALIZED",
+                verification_status: "AUTO_VERIFIED",
+                rights_status: "PENDING_REVIEW",
+                publication_status: "DRAFT",
+                access_tier: "FREE",
+                created_at: "2026-11-18T00:00:00Z",
+                version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc11",
+                version_no: 1,
+                is_immutable: false,
+                stimulus_id: null,
+                stem_text: "Câu V1 chờ duyệt",
+                options: [],
+              },
+              {
+                id: pubId,
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "TENANT_PRIVATE",
+                stable_code: "V1_PUBLISHED_READY",
+                item_type: "SINGLE_CHOICE",
+                primary_taxonomy_node_id: taxId,
+                curriculum_node_id: null,
+                exam_framework_tags: ["THPTQG_2025"],
+                difficulty_level: "TH",
+                current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc12",
+                acquisition_status: "AUTHORED",
+                verification_status: "VERIFIED",
+                rights_status: "OWNED",
+                publication_status: "PUBLISHED",
+                access_tier: "FREE",
+                created_at: "2026-11-18T00:00:00Z",
+                version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc12",
+                version_no: 1,
+                is_immutable: true,
+                stimulus_id: null,
+                stem_text: "Câu đã duyệt",
+                options: [],
+              },
+            ],
+            next_cursor: null,
+            has_more: false,
+            limit: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-card-V1_MIGRATED_AUTO")).toBeTruthy();
+      expect(screen.getByTestId("qb-card-V1_PUBLISHED_READY")).toBeTruthy();
+    });
+
+    const autoAxes = screen.getByTestId("qb-card-axes-V1_MIGRATED_AUTO").textContent ?? "";
+    expect(autoAxes).toContain("XB: DRAFT");
+    expect(autoAxes).toContain("TD: AUTO_VERIFIED");
+    expect(autoAxes).toContain("BQ: PENDING_REVIEW");
+    expect(autoAxes).toContain("PV: SYSTEM_PUBLIC");
+    expect(autoAxes).toContain("NK: NORMALIZED");
+
+    // Client-side filter by verification_status does NOT invent backend query params
+    fireEvent.change(screen.getByTestId("qb-verification-select"), { target: { value: "VERIFIED" } });
+    expect(screen.queryByTestId("qb-card-V1_MIGRATED_AUTO")).toBeNull();
+    expect(screen.getByTestId("qb-card-V1_PUBLISHED_READY")).toBeTruthy();
+    for (const req of requestedUrls) {
+      expect(req).not.toContain("verification_status=");
+      expect(req).not.toContain("rights_status=");
+    }
+
+    // Reset verification and filter by rights_status
+    fireEvent.change(screen.getByTestId("qb-verification-select"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("qb-rights-select"), { target: { value: "PENDING_REVIEW" } });
+    expect(screen.getByTestId("qb-card-V1_MIGRATED_AUTO")).toBeTruthy();
+    expect(screen.queryByTestId("qb-card-V1_PUBLISHED_READY")).toBeNull();
+
+    // Reset all filters and inspect detail panel 5 axes
+    fireEvent.click(screen.getByRole("button", { name: "Xóa bộ lọc" }));
+    fireEvent.click(screen.getByTestId("qb-card-V1_PUBLISHED_READY"));
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-panel")).toBeTruthy();
+    });
+    const detailAxes = screen.getByTestId("qb-detail-axes").textContent ?? "";
+    expect(detailAxes).toContain("XB: PUBLISHED");
+    expect(detailAxes).toContain("TD: VERIFIED");
+    expect(detailAxes).toContain("BQ: OWNED");
+    expect(detailAxes).toContain("PV: TENANT_PRIVATE");
+    expect(detailAxes).toContain("NK: AUTHORED");
+  });
+
+  it("supports single Publish with 422 PUBLISH_GATE_BLOCKED blocking_codes handling, UI badge update, bulk publish, and j/k shortcuts", async () => {
+    signInTeacher();
+    const blockedId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa21";
+    const readyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa22";
+    const publishedIds: string[] = [];
+
+    const qBlocked = {
+      id: blockedId,
+      tenant_id: "22222222-2222-4222-8222-222222222222",
+      visibility_scope: "TENANT_PRIVATE",
+      stable_code: "PILOT_Q_BLOCKED",
+      item_type: "SINGLE_CHOICE",
+      primary_taxonomy_node_id: null,
+      curriculum_node_id: null,
+      exam_framework_tags: ["THPTQG_2025"],
+      difficulty_level: "TH",
+      current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc21",
+      acquisition_status: "NORMALIZED",
+      verification_status: "UNCHECKED",
+      rights_status: "PENDING_REVIEW",
+      publication_status: "DRAFT",
+      access_tier: "FREE",
+      created_at: "2026-11-18T00:00:00Z",
+      version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc21",
+      version_no: 1,
+      is_immutable: false,
+      stimulus_id: null,
+      stem_text: "Câu hỏi crawler chưa duyệt bản quyền",
+      options: [
+        { key: "A", text: "1" },
+        { key: "B", text: "2" },
+      ],
+    };
+
+    const qReady = {
+      ...qBlocked,
+      id: readyId,
+      stable_code: "PILOT_Q_READY",
+      current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc22",
+      version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc22",
+      verification_status: "VERIFIED",
+      rights_status: "OWNED",
+      stem_text: "Câu hỏi đã đạt chuẩn Publish Gate",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(
+          JSON.stringify({ items: [], next_cursor: null, has_more: false, limit: 100 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.startsWith("/api/v1/questions?")) {
+        return new Response(
+          JSON.stringify({ items: [qBlocked, qReady], next_cursor: null, has_more: false, limit: 20 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === `/api/v1/questions/${blockedId}` && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            question: qBlocked,
+            shown_version: {
+              id: qBlocked.version_id,
+              question_id: blockedId,
+              version_no: 1,
+              stem: { text: qBlocked.stem_text },
+              options: qBlocked.options,
+              is_immutable: false,
+              content_hash: "h-b",
+              change_reason: "Crawler",
+              created_at: qBlocked.created_at,
+            },
+            versions: [
+              {
+                id: qBlocked.version_id,
+                version_no: 1,
+                is_immutable: false,
+                is_current: true,
+                change_reason: "Crawler",
+                created_by: null,
+                created_at: qBlocked.created_at,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === `/api/v1/questions/${readyId}` && method === "GET") {
+        const isNowPublished = publishedIds.includes(readyId);
+        return new Response(
+          JSON.stringify({
+            question: {
+              ...qReady,
+              ...(isNowPublished ? { publication_status: "PUBLISHED" } : {}),
+            },
+            shown_version: {
+              id: qReady.version_id,
+              question_id: readyId,
+              version_no: 1,
+              stem: { text: qReady.stem_text },
+              options: qReady.options,
+              is_immutable: isNowPublished,
+              content_hash: "h-r",
+              change_reason: "Reviewer verified",
+              created_at: qReady.created_at,
+            },
+            versions: [
+              {
+                id: qReady.version_id,
+                version_no: 1,
+                is_immutable: isNowPublished,
+                is_current: true,
+                change_reason: "Reviewer verified",
+                created_by: null,
+                created_at: qReady.created_at,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === `/api/v1/questions/${blockedId}/publish` && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            type: "https://errors.ulp.edu.vn/problems/PUBLISH_GATE_BLOCKED",
+            title: "Publish Gate Check Failed",
+            status: 422,
+            detail: "Question cannot be published until verification and rights gates clear.",
+            error_code: "PUBLISH_GATE_BLOCKED",
+            blocking_codes: ["PUBLISH_NOT_VERIFIED", "PUBLISH_RIGHTS_BLOCKED"],
+          }),
+          { status: 422, headers: { "Content-Type": "application/problem+json" } },
+        );
+      }
+
+      if (url === `/api/v1/questions/${readyId}/publish` && method === "POST") {
+        publishedIds.push(readyId);
+        return new Response(
+          JSON.stringify({
+            question: { ...qReady, publication_status: "PUBLISHED" },
+            version: {
+              id: qReady.version_id,
+              question_id: readyId,
+              version_no: 1,
+              stem: { text: qReady.stem_text },
+              options: qReady.options,
+              is_immutable: true,
+              content_hash: "h-r",
+              change_reason: "Reviewer verified",
+              created_at: qReady.created_at,
+            },
+            publication_id: "99999999-9999-4999-8999-999999999901",
+            event_id: "99999999-9999-4999-8999-999999999902",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-card-PILOT_Q_BLOCKED")).toBeTruthy();
+      expect(screen.getByTestId("qb-card-PILOT_Q_READY")).toBeTruthy();
+    });
+
+    // 1) Keyboard shortcut `j` selects first question (PILOT_Q_BLOCKED)
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-panel").textContent).toContain("PILOT_Q_BLOCKED");
+    });
+
+    // Clicking Publish on blocked question surfaces 422 PUBLISH_GATE_BLOCKED & blocking_codes
+    fireEvent.click(screen.getByTestId("qb-publish-btn"));
+    await waitFor(() => {
+      const blockedBox = screen.getByTestId("qb-publish-gate-blocked").textContent ?? "";
+      expect(blockedBox).toContain("PUBLISH_NOT_VERIFIED");
+      expect(blockedBox).toContain("PUBLISH_RIGHTS_BLOCKED");
+    });
+    expect(screen.getByTestId("workspace-api-error").textContent).toContain("PUBLISH_GATE_BLOCKED");
+
+    // Typing `j` inside search input MUST NOT jump to next question
+    fireEvent.keyDown(screen.getByTestId("qb-search-input"), { key: "j" });
+    expect(screen.getByTestId("qb-detail-panel").textContent).toContain("PILOT_Q_BLOCKED");
+
+    // 2) Keyboard `j` advances to PILOT_Q_READY, and `k` goes back
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-panel").textContent).toContain("PILOT_Q_READY");
+    });
+    fireEvent.keyDown(window, { key: "k" });
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-panel").textContent).toContain("PILOT_Q_BLOCKED");
+    });
+
+    // 3) Bulk select both questions & run sequential bulk publish
+    fireEvent.click(screen.getByTestId("qb-select-checkbox-PILOT_Q_BLOCKED"));
+    fireEvent.click(screen.getByTestId("qb-select-checkbox-PILOT_Q_READY"));
+    expect(screen.getByTestId("qb-bulk-publish-btn").textContent).toContain("Xuất bản hàng loạt (2 câu)");
+
+    fireEvent.click(screen.getByTestId("qb-bulk-publish-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-bulk-result-summary")).toBeTruthy();
+    });
+
+    const summaryText = screen.getByTestId("qb-bulk-result-summary").textContent ?? "";
+    expect(summaryText).toContain("Thành công: 1 câu");
+    expect(summaryText).toContain("Bị chặn gate: 1 câu");
+    expect(summaryText).toContain("PUBLISH_NOT_VERIFIED");
+    expect(summaryText).toContain("PUBLISH_RIGHTS_BLOCKED");
+    expect(publishedIds).toEqual([readyId]);
+
+    // PILOT_Q_READY badge updates immediately on UI to XB: PUBLISHED
+    expect(screen.getByTestId("qb-card-axes-PILOT_Q_READY").textContent).toContain("XB: PUBLISHED");
+
+    // Single publish on ready question reflects Published state
+    fireEvent.keyDown(window, { key: "j" });
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-axes").textContent).toContain("XB: PUBLISHED");
+    });
+    expect((screen.getByTestId("qb-publish-btn") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("updates card & detail XB: PUBLISHED badges immediately after single Publish succeeds", async () => {
+    signInTeacher();
+    const readyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa33";
+    const baseItem = {
+      id: readyId,
+      tenant_id: "22222222-2222-4222-8222-222222222222",
+      visibility_scope: "TENANT_PRIVATE",
+      stable_code: "PILOT_SINGLE_PUB_OK",
+      item_type: "SINGLE_CHOICE",
+      primary_taxonomy_node_id: null,
+      curriculum_node_id: null,
+      exam_framework_tags: ["THPTQG_2025"],
+      difficulty_level: "TH",
+      current_version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc33",
+      acquisition_status: "AUTHORED",
+      verification_status: "VERIFIED",
+      rights_status: "OWNED",
+      publication_status: "DRAFT",
+      access_tier: "FREE",
+      created_at: "2026-11-18T00:00:00Z",
+      version_id: "cccccccc-cccc-4ccc-8ccc-cccccccccc33",
+      version_no: 1,
+      is_immutable: false,
+      stimulus_id: null,
+      stem_text: "Câu hỏi sẵn sàng xuất bản đơn lẻ",
+      options: [{ key: "A", text: "Đúng" }],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/questions?")) {
+        return new Response(
+          JSON.stringify({ items: [baseItem], next_cursor: null, has_more: false, limit: 20 }),
+          { status: 200 },
+        );
+      }
+      if (url === `/api/v1/questions/${readyId}` && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            question: baseItem,
+            shown_version: {
+              id: baseItem.version_id,
+              question_id: readyId,
+              version_no: 1,
+              stem: { text: baseItem.stem_text },
+              options: baseItem.options,
+              is_immutable: false,
+              content_hash: "h-33",
+              change_reason: "Author",
+              created_at: baseItem.created_at,
+            },
+            versions: [
+              {
+                id: baseItem.version_id,
+                version_no: 1,
+                is_immutable: false,
+                is_current: true,
+                change_reason: "Author",
+                created_by: null,
+                created_at: baseItem.created_at,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === `/api/v1/questions/${readyId}/publish` && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            question: { ...baseItem, publication_status: "PUBLISHED" },
+            version: {
+              id: baseItem.version_id,
+              question_id: readyId,
+              version_no: 1,
+              stem: { text: baseItem.stem_text },
+              options: baseItem.options,
+              is_immutable: true,
+              content_hash: "h-33",
+              change_reason: "Author",
+              created_at: baseItem.created_at,
+            },
+            publication_id: "99999999-9999-4999-8999-999999999933",
+            event_id: "99999999-9999-4999-8999-999999999934",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-card-PILOT_SINGLE_PUB_OK")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("qb-card-PILOT_SINGLE_PUB_OK"));
+    await waitFor(() => {
+      expect(screen.getByTestId("qb-detail-axes").textContent).toContain("XB: DRAFT");
+    });
+
+    fireEvent.click(screen.getByTestId("qb-publish-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("question-bank-feedback").textContent).toContain("PILOT_SINGLE_PUB_OK");
+    });
+    expect(screen.getByTestId("qb-card-axes-PILOT_SINGLE_PUB_OK").textContent).toContain("XB: PUBLISHED");
+    expect(screen.getByTestId("qb-detail-axes").textContent).toContain("XB: PUBLISHED");
+    expect((screen.getByTestId("qb-publish-btn") as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -612,5 +1127,78 @@ describe("Unified Studio, Home & Exam Builder Navigation Integration", () => {
       expect(selector.value).toBe(realPaperId);
       expect(selector.selectedOptions[0]?.textContent).toContain("(PUBLISHED)");
     });
+  });
+});
+
+describe("V1 Migration Teacher Readiness Fixes (Matrix AI Gap Filler & Class CSV Download)", () => {
+  it("submits live POST /api/v1/ai/generations in MatrixExamBuilderShell without an explicit fetchFn prop", async () => {
+    signInTeacher();
+    const topicUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+    const baseData = createDemoMatrixBuilderData("MATH");
+    const liveData = {
+      ...baseData,
+      examId: "11111111-1111-4111-8111-111111111111",
+      topics: [{ topicId: topicUuid, chapterCode: "TOAN.12.01", topicName: "Hàm số" }],
+      availability: { [`${topicUuid}::NB::SINGLE_CHOICE`]: 0 },
+      initialDesired: { [`${topicUuid}::NB::SINGLE_CHOICE`]: 2 },
+    };
+
+    const aiPayloads: unknown[] = [];
+    const globalFetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/ai/generations" && init?.method === "POST") {
+        aiPayloads.push(JSON.parse(String(init.body ?? "{}")));
+        return new Response(JSON.stringify({ queued: true }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", globalFetchMock);
+
+    try {
+      render(<MatrixExamBuilderShell initialData={liveData} />);
+      const triggerBtn = await screen.findByTestId("trigger-ai-gap-fill-btn");
+      fireEvent.click(triggerBtn);
+
+      await waitFor(() => {
+        expect(aiPayloads).toHaveLength(1);
+      });
+      expect(globalFetchMock).toHaveBeenCalledWith(
+        "/api/v1/ai/generations",
+        expect.objectContaining({ method: "POST" }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("triggers Blob download via triggerBlobDownload alongside CSV preview in TeacherClassLmsShell", async () => {
+    const createObjectUrlMock = vi.fn(() => "blob:mock-csv-url");
+    const revokeObjectUrlMock = vi.fn();
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectUrlMock;
+    URL.revokeObjectURL = revokeObjectUrlMock;
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      const demoClass = createDemoTeacherClassData("class-12a1");
+      render(<TeacherClassLmsShell classId="class-12a1" initialData={demoClass} />);
+      fireEvent.click(screen.getByTestId("export-gradebook-csv-btn"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("exported-csv-preview")).toBeTruthy();
+      });
+      expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+      const blobArg = (createObjectUrlMock.mock.calls as unknown[][])[0]?.[0];
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+      anchorClickSpy.mockRestore();
+    }
   });
 });

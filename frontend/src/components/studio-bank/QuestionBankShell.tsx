@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   AUTH_CHANGED_EVENT,
@@ -11,6 +11,7 @@ import {
   hasAuthToken,
   isDemoModeClient,
   type AuthSession,
+  type ProblemDetail,
 } from "@/lib/auth-client";
 import type { UserTier } from "@/lib/ui-state-machine";
 import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
@@ -59,7 +60,7 @@ export interface QuestionVersionDetail {
   readonly id: string;
   readonly question_id: string;
   readonly version_no: number;
-  readonly stem: { readonly text?: string };
+  readonly stem: { readonly text?: string; readonly media?: unknown };
   readonly options: readonly QuestionBankOption[];
   readonly is_immutable: boolean;
   readonly content_hash: string;
@@ -117,6 +118,55 @@ const PUBLICATION_BADGE_CLASS: Readonly<Record<string, string>> = {
   ARCHIVED: "bg-slate-200 text-slate-700 border-slate-300",
 };
 
+interface PublishQuestionResponse {
+  readonly question?: QuestionDetailPayload["question"];
+  readonly version?: QuestionVersionDetail;
+  readonly publication_id?: string;
+  readonly event_id?: string;
+}
+
+interface PublishBlockedEntry {
+  readonly id: string;
+  readonly stableCode: string;
+  readonly blockingCodes: readonly string[];
+  readonly detail: string;
+}
+
+interface BulkPublishSummary {
+  readonly total: number;
+  readonly succeededCodes: readonly string[];
+  readonly blocked: readonly PublishBlockedEntry[];
+  readonly failed: readonly { readonly id: string; readonly stableCode: string; readonly error: string }[];
+}
+
+const BLOCKING_CODE_LABELS: Readonly<Record<string, string>> = {
+  PUBLISH_NOT_VERIFIED: "Chưa thẩm định đạt chuẩn (verification_status chưa là VERIFIED)",
+  PUBLISH_RIGHTS_BLOCKED: "Bản quyền chưa được khơi thông (còn PENDING_REVIEW / RESTRICTED)",
+  PUBLISH_VERSION_NOT_REVIEWED: "Phiên bản nháp mới chưa có quyết định APPROVE từ người duyệt",
+  PUBLISH_TAKEDOWN_ACTIVE: "Câu hỏi đang bị gỡ (TAKEN_DOWN / TAKEDOWN)",
+  PUBLISH_MISSING_VERSION: "Chưa có phiên bản câu hỏi hợp lệ",
+};
+
+function extractBlockingCodes(problem?: ProblemDetail): string[] {
+  if (!problem) return [];
+  const raw = problem.extensions?.blocking_codes;
+  if (Array.isArray(raw)) {
+    return raw.map((c) => String(c).trim()).filter((c) => c.length > 0);
+  }
+  const reason = problem.extensions?.reason;
+  if (typeof reason === "string" && reason.trim()) {
+    return [reason.trim()];
+  }
+  if (problem.error_code === "PUBLISH_GATE_BLOCKED") {
+    return ["PUBLISH_GATE_BLOCKED"];
+  }
+  return [];
+}
+
+function formatBlockingLabel(code: string): string {
+  return BLOCKING_CODE_LABELS[code] ?? code;
+}
+
 const DEMO_TAXONOMY: readonly TaxonomyNodeOption[] = [
   {
     id: "demo-tax-bayes",
@@ -140,7 +190,7 @@ const DEMO_QUESTIONS: readonly QuestionBankListItem[] = [
     difficulty_level: "TH",
     current_version_id: "demo-v-1",
     acquisition_status: "AUTHORED",
-    verification_status: "UNVERIFIED",
+    verification_status: "UNCHECKED",
     rights_status: "OWNED",
     publication_status: "DRAFT",
     access_tier: "FREE",
@@ -158,6 +208,88 @@ const DEMO_QUESTIONS: readonly QuestionBankListItem[] = [
     ],
   },
 ];
+
+function getAxisBadgeClass(kind: "verification" | "rights" | "visibility" | "acquisition", value: string): string {
+  const v = value.toUpperCase();
+  if (kind === "verification") {
+    if (v === "VERIFIED") return "border-emerald-200 bg-emerald-50 text-emerald-800";
+    if (v === "AUTO_VERIFIED") return "border-amber-200 bg-amber-50 text-amber-800";
+    if (v === "DISPUTED" || v === "REJECTED") return "border-rose-200 bg-rose-50 text-rose-800";
+    return "border-slate-200 bg-slate-100 text-slate-700";
+  }
+  if (kind === "rights") {
+    if (v === "OWNED" || v === "LICENSED" || v === "ALLOWED_DERIVATIVE") {
+      return "border-emerald-200 bg-emerald-50 text-emerald-800";
+    }
+    if (v === "PENDING_REVIEW") return "border-amber-200 bg-amber-50 text-amber-800";
+    if (v === "RESTRICTED" || v === "TAKEDOWN") return "border-rose-200 bg-rose-50 text-rose-800";
+    return "border-slate-200 bg-slate-100 text-slate-700";
+  }
+  if (kind === "visibility") {
+    return v === "SYSTEM_PUBLIC"
+      ? "border-indigo-200 bg-indigo-50 text-indigo-800"
+      : "border-slate-200 bg-slate-100 text-slate-700";
+  }
+  return "border-sky-200 bg-sky-50 text-sky-800";
+}
+
+function QuestionAxesBadges({
+  publicationStatus,
+  verificationStatus,
+  rightsStatus,
+  visibilityScope,
+  acquisitionStatus,
+  testId,
+}: {
+  publicationStatus: string;
+  verificationStatus: string;
+  rightsStatus: string;
+  visibilityScope: string;
+  acquisitionStatus: string;
+  testId?: string;
+}) {
+  const pubClass =
+    PUBLICATION_BADGE_CLASS[publicationStatus] ?? "border-slate-200 bg-slate-100 text-slate-800";
+  return (
+    <div data-testid={testId} className="flex flex-wrap items-center gap-1.5">
+      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${pubClass}`}>
+        XB: {publicationStatus}
+      </span>
+      <span
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${getAxisBadgeClass(
+          "verification",
+          verificationStatus,
+        )}`}
+      >
+        TD: {verificationStatus}
+      </span>
+      <span
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${getAxisBadgeClass(
+          "rights",
+          rightsStatus,
+        )}`}
+      >
+        BQ: {rightsStatus}
+      </span>
+      <span
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getAxisBadgeClass(
+          "visibility",
+          visibilityScope,
+        )}`}
+      >
+        PV: {visibilityScope}
+      </span>
+      <span
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getAxisBadgeClass(
+          "acquisition",
+          acquisitionStatus,
+        )}`}
+      >
+        NK: {acquisitionStatus}
+      </span>
+    </div>
+  );
+}
 
 export interface QuestionBankShellProps {
   initialItems?: readonly QuestionBankListItem[];
@@ -193,6 +325,8 @@ export function QuestionBankShell({
   const [difficultyLevel, setDifficultyLevel] = useState("");
   const [publicationStatus, setPublicationStatus] = useState("");
   const [taxonomyNodeId, setTaxonomyNodeId] = useState("");
+  const [verificationFilter, setVerificationFilter] = useState("");
+  const [rightsFilter, setRightsFilter] = useState("");
 
   const [loadingList, setLoadingList] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -203,6 +337,12 @@ export function QuestionBankShell({
   const [forkReason, setForkReason] = useState("Cập nhật diễn đạt câu hỏi");
   const [forkStemText, setForkStemText] = useState("");
   const [forking, setForking] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishBlockingCodes, setPublishBlockingCodes] = useState<readonly string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkPublishing, setBulkPublishing] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
+  const [bulkSummary, setBulkSummary] = useState<BulkPublishSummary | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [apiError, setApiError] = useState<string | null>(null);
@@ -215,6 +355,18 @@ export function QuestionBankShell({
     }
     return map;
   }, [taxonomyNodes]);
+
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      if (verificationFilter && item.verification_status !== verificationFilter) {
+        return false;
+      }
+      if (rightsFilter && item.rights_status !== rightsFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [items, rightsFilter, verificationFilter]);
 
   useEffect(() => {
     const syncAuth = () => {
@@ -332,6 +484,7 @@ export function QuestionBankShell({
       setFeedback(null);
       setApiError(null);
       setApiErrorStatus(null);
+      setPublishBlockingCodes([]);
 
       if (isDemoModeClient() || !hasAuthToken()) {
         setDetail({
@@ -438,6 +591,269 @@ export function QuestionBankShell({
     }
   };
 
+  const applyPublishedQuestionState = useCallback(
+    (questionId: string, payload?: PublishQuestionResponse) => {
+      const updatedQuestion = payload?.question;
+      const updatedVersion = payload?.version;
+      const nextPublicationStatus = updatedQuestion?.publication_status ?? "PUBLISHED";
+      const nextVerificationStatus = updatedQuestion?.verification_status;
+      const nextRightsStatus = updatedQuestion?.rights_status;
+      const nextCurrentVersionId = updatedVersion?.id ?? updatedQuestion?.current_version_id;
+
+      setItems((prev) =>
+        prev.map((item) => {
+          if (item.id !== questionId) return item;
+          return {
+            ...item,
+            publication_status: nextPublicationStatus,
+            ...(nextVerificationStatus ? { verification_status: nextVerificationStatus } : {}),
+            ...(nextRightsStatus ? { rights_status: nextRightsStatus } : {}),
+            ...(nextCurrentVersionId ? { current_version_id: nextCurrentVersionId, version_id: nextCurrentVersionId } : {}),
+            ...(updatedVersion ? { version_no: updatedVersion.version_no, is_immutable: updatedVersion.is_immutable } : { is_immutable: true }),
+          };
+        }),
+      );
+
+      setDetail((prev) => {
+        if (!prev || prev.question.id !== questionId) return prev;
+        return {
+          ...prev,
+          question: {
+            ...prev.question,
+            ...(updatedQuestion ?? {}),
+            publication_status: nextPublicationStatus,
+          },
+          shown_version: prev.shown_version
+            ? {
+                ...prev.shown_version,
+                ...(updatedVersion && prev.shown_version.id === updatedVersion.id
+                  ? { is_immutable: updatedVersion.is_immutable }
+                  : prev.shown_version.id === nextCurrentVersionId || !nextCurrentVersionId
+                    ? { is_immutable: true }
+                    : {}),
+              }
+            : null,
+          versions: prev.versions.map((ver) => {
+            if (updatedVersion && ver.id === updatedVersion.id) {
+              return { ...ver, is_immutable: updatedVersion.is_immutable, is_current: true };
+            }
+            if (!updatedVersion) {
+              return ver.is_current ? { ...ver, is_immutable: true } : ver;
+            }
+            return { ...ver, is_current: ver.id === updatedVersion.id };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
+  const handlePublishSelected = async () => {
+    if (!detail) return;
+    const questionId = detail.question.id;
+    const stableCode = detail.question.stable_code;
+
+    setPublishing(true);
+    setFeedback(null);
+    setApiError(null);
+    setApiErrorStatus(null);
+    setPublishBlockingCodes([]);
+
+    const res = await workspaceCall<PublishQuestionResponse>({
+      url: `/api/v1/questions/${encodeURIComponent(questionId)}/publish`,
+      method: "POST",
+      json: {},
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+    setPublishing(false);
+
+    if (!res.ok) {
+      const codes = extractBlockingCodes(res.problem);
+      setPublishBlockingCodes(codes);
+      const codeSuffix = codes.length > 0 ? ` [blocking_codes: ${codes.join(", ")}]` : "";
+      setApiError(`${res.error}${codeSuffix}`);
+      setApiErrorStatus(res.status);
+      return;
+    }
+
+    applyPublishedQuestionState(questionId, res.data);
+    setFeedback(`Đã xuất bản câu hỏi ${stableCode} (PUBLISHED).`);
+  };
+
+  const toggleSelectId = useCallback((questionId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(questionId)) {
+        next.delete(questionId);
+      } else {
+        next.add(questionId);
+      }
+      return next;
+    });
+  }, []);
+
+  const allVisibleSelected =
+    filteredItems.length > 0 && filteredItems.every((item) => selectedIds.has(item.id));
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const item of filteredItems) next.delete(item.id);
+      } else {
+        for (const item of filteredItems) next.add(item.id);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkPublish = async () => {
+    const targets = items.filter((item) => selectedIds.has(item.id));
+    if (targets.length === 0 || bulkPublishing || publishing) return;
+
+    setBulkPublishing(true);
+    setBulkProgress({ current: 0, total: targets.length });
+    setBulkSummary(null);
+    setFeedback(null);
+    setApiError(null);
+    setApiErrorStatus(null);
+
+    const succeededIds: string[] = [];
+    const succeededCodes: string[] = [];
+    const blocked: PublishBlockedEntry[] = [];
+    const failed: { id: string; stableCode: string; error: string }[] = [];
+    let firstFailureStatus: number | null = null;
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const target = targets[i]!;
+      setBulkProgress({ current: i + 1, total: targets.length });
+
+      const res = await workspaceCall<PublishQuestionResponse>({
+        url: `/api/v1/questions/${encodeURIComponent(target.id)}/publish`,
+        method: "POST",
+        json: {},
+        fetchFn,
+        apiBase,
+        redirectOn401: false,
+      });
+
+      if (res.ok) {
+        applyPublishedQuestionState(target.id, res.data);
+        succeededIds.push(target.id);
+        succeededCodes.push(target.stable_code);
+      } else {
+        if (firstFailureStatus === null) firstFailureStatus = res.status;
+        const codes = extractBlockingCodes(res.problem);
+        if (
+          codes.length > 0 ||
+          res.problem.error_code === "PUBLISH_GATE_BLOCKED" ||
+          res.status === 422
+        ) {
+          blocked.push({
+            id: target.id,
+            stableCode: target.stable_code,
+            blockingCodes: codes.length > 0 ? codes : ["PUBLISH_GATE_BLOCKED"],
+            detail: res.problem.detail ?? res.error,
+          });
+        } else {
+          failed.push({
+            id: target.id,
+            stableCode: target.stable_code,
+            error: res.error,
+          });
+        }
+      }
+    }
+
+    setBulkPublishing(false);
+    setBulkProgress(null);
+
+    if (succeededIds.length > 0) {
+      const doneSet = new Set(succeededIds);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of doneSet) next.delete(id);
+        return next;
+      });
+    }
+
+    setBulkSummary({
+      total: targets.length,
+      succeededCodes,
+      blocked,
+      failed,
+    });
+
+    if (succeededCodes.length > 0) {
+      const extraParts: string[] = [];
+      if (blocked.length > 0) extraParts.push(`${blocked.length} câu bị Publish Gate chặn`);
+      if (failed.length > 0) extraParts.push(`${failed.length} câu lỗi hệ thống`);
+      const suffix = extraParts.length > 0 ? ` (${extraParts.join(", ")})` : "";
+      setFeedback(`Xuất bản hàng loạt: thành công ${succeededCodes.length}/${targets.length} câu${suffix}.`);
+    }
+
+    if (blocked.length > 0 || failed.length > 0) {
+      const blockedDesc = blocked
+        .map((b) => `${b.stableCode}: [${b.blockingCodes.join(", ")}]`)
+        .join("; ");
+      const failedDesc = failed.map((f) => `${f.stableCode}: ${f.error}`).join("; ");
+      const details = [blockedDesc, failedDesc].filter(Boolean).join(" | ");
+      setApiError(
+        `Xuất bản hàng loạt: ${succeededCodes.length} thành công, ${blocked.length} bị chặn gate${
+          failed.length > 0 ? `, ${failed.length} lỗi` : ""
+        }. ${details}`,
+      );
+      setApiErrorStatus(blocked.length > 0 ? 422 : firstFailureStatus);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (target.isContentEditable || tag === "TEXTAREA" || tag === "SELECT") {
+          return;
+        }
+        if (tag === "INPUT") {
+          const inputType = (target as HTMLInputElement).type.toLowerCase();
+          if (inputType !== "checkbox" && inputType !== "radio" && inputType !== "button") {
+            return;
+          }
+        }
+      }
+
+      const key = event.key.toLowerCase();
+      if (key !== "j" && key !== "k") return;
+      if (filteredItems.length === 0) return;
+
+      event.preventDefault();
+      const currentIdx = selectedQuestionId
+        ? filteredItems.findIndex((item) => item.id === selectedQuestionId)
+        : -1;
+      const targetIdx =
+        key === "j"
+          ? currentIdx < 0
+            ? 0
+            : Math.min(currentIdx + 1, filteredItems.length - 1)
+          : currentIdx < 0
+            ? 0
+            : Math.max(currentIdx - 1, 0);
+      const nextItem = filteredItems[targetIdx];
+      if (nextItem) {
+        void handleSelectQuestion(nextItem);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredItems, handleSelectQuestion, selectedQuestionId]);
+
   const handleSearchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     setAppliedSearch(searchInput);
@@ -450,6 +866,8 @@ export function QuestionBankShell({
     setDifficultyLevel("");
     setPublicationStatus("");
     setTaxonomyNodeId("");
+    setVerificationFilter("");
+    setRightsFilter("");
   };
 
   return (
@@ -607,8 +1025,10 @@ export function QuestionBankShell({
               >
                 <option value="">Tất cả trạng thái</option>
                 <option value="DRAFT">Bản nháp (DRAFT)</option>
+                <option value="READY">Sẵn sàng (READY)</option>
                 <option value="PUBLISHED">Đã xuất bản (PUBLISHED)</option>
                 <option value="ARCHIVED">Lưu trữ (ARCHIVED)</option>
+                <option value="TAKEN_DOWN">Đã gỡ (TAKEN_DOWN)</option>
               </select>
             </div>
 
@@ -628,6 +1048,45 @@ export function QuestionBankShell({
                     {node.code} — {node.name}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                Thẩm định (trang đã tải)
+              </label>
+              <select
+                value={verificationFilter}
+                onChange={(e) => setVerificationFilter(e.target.value)}
+                data-testid="qb-verification-select"
+                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="">Mọi trạng thái thẩm định</option>
+                <option value="VERIFIED">Đã thẩm định (VERIFIED)</option>
+                <option value="AUTO_VERIFIED">Tự động đối chiếu (AUTO_VERIFIED)</option>
+                <option value="UNCHECKED">Chưa kiểm tra (UNCHECKED)</option>
+                <option value="DISPUTED">Đang tranh chấp (DISPUTED)</option>
+                <option value="REJECTED">Từ chối (REJECTED)</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                Bản quyền (trang đã tải)
+              </label>
+              <select
+                value={rightsFilter}
+                onChange={(e) => setRightsFilter(e.target.value)}
+                data-testid="qb-rights-select"
+                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="">Mọi trạng thái bản quyền</option>
+                <option value="OWNED">Sở hữu (OWNED)</option>
+                <option value="LICENSED">Cấp phép (LICENSED)</option>
+                <option value="ALLOWED_DERIVATIVE">Chuyển thể hợp lệ (ALLOWED_DERIVATIVE)</option>
+                <option value="PENDING_REVIEW">Chờ rà soát (PENDING_REVIEW)</option>
+                <option value="RESTRICTED">Hạn chế (RESTRICTED)</option>
+                <option value="TAKEDOWN">Gỡ bản quyền (TAKEDOWN)</option>
               </select>
             </div>
 
@@ -659,11 +1118,113 @@ export function QuestionBankShell({
 
         <div className="grid gap-5 lg:grid-cols-12">
           <section className="space-y-3 lg:col-span-7" aria-label="Danh sách câu hỏi">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-xs">
+              <label className="flex cursor-pointer items-center gap-2 font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllVisible}
+                  disabled={filteredItems.length === 0 || bulkPublishing}
+                  data-testid="qb-select-all-checkbox"
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Chọn tất cả ({filteredItems.length} câu đang hiển thị)</span>
+              </label>
+              <span
+                data-testid="qb-keyboard-hint"
+                className="rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+              >
+                Phím tắt duyệt nhanh: <kbd className="font-mono font-bold">j</kbd> /{" "}
+                <kbd className="font-mono font-bold">k</kbd> chuyển câu
+              </span>
+            </div>
+
+            {selectedIds.size > 0 && (
+              <div
+                data-testid="qb-bulk-bar"
+                className="sticky top-20 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-300 bg-indigo-50/95 px-4 py-3 text-xs shadow-sm backdrop-blur"
+              >
+                <div className="font-bold text-indigo-950">
+                  Đã chọn <span data-testid="qb-bulk-count">{selectedIds.size}</span> câu hỏi
+                  {bulkProgress && (
+                    <span className="ml-2 font-medium text-indigo-700">
+                      (Đang xử lý {bulkProgress.current}/{bulkProgress.total}...)
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkPublish()}
+                    disabled={bulkPublishing || publishing || !hasToken}
+                    data-testid="qb-bulk-publish-btn"
+                    className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {bulkPublishing
+                      ? `Đang xuất bản (${bulkProgress?.current ?? 0}/${bulkProgress?.total ?? selectedIds.size})...`
+                      : `Xuất bản hàng loạt (${selectedIds.size} câu)`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    disabled={bulkPublishing}
+                    data-testid="qb-bulk-clear-btn"
+                    className="rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {bulkSummary && (
+              <div
+                data-testid="qb-bulk-result-summary"
+                className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">
+                    Kết quả xuất bản hàng loạt ({bulkSummary.total} câu)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
+                      Thành công: {bulkSummary.succeededCodes.length} câu
+                    </span>
+                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900">
+                      Bị chặn gate: {bulkSummary.blocked.length} câu
+                    </span>
+                    {bulkSummary.failed.length > 0 && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                        Lỗi khác: {bulkSummary.failed.length} câu
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {bulkSummary.blocked.length > 0 && (
+                  <ul className="space-y-1 border-t border-slate-100 pt-2">
+                    {bulkSummary.blocked.map((entry) => (
+                      <li key={entry.id} className="flex flex-wrap items-center gap-1.5 text-[11px] text-rose-900">
+                        <span className="font-mono font-bold">{entry.stableCode}:</span>
+                        {entry.blockingCodes.map((code) => (
+                          <span
+                            key={`${entry.id}-${code}`}
+                            className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-900"
+                          >
+                            {code}
+                          </span>
+                        ))}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {loadingList ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
                 Đang tải danh sách câu hỏi từ API...
               </div>
-            ) : items.length === 0 ? (
+            ) : filteredItems.length === 0 ? (
               <div
                 data-testid="qb-empty-state"
                 className="rounded-2xl border border-slate-200 bg-white p-6 text-xs text-slate-600"
@@ -675,14 +1236,12 @@ export function QuestionBankShell({
                 .
               </div>
             ) : (
-              items.map((item) => {
+              filteredItems.map((item) => {
                 const selected = selectedQuestionId === item.id;
+                const checked = selectedIds.has(item.id);
                 const taxNode = item.primary_taxonomy_node_id
                   ? taxonomyById.get(item.primary_taxonomy_node_id)
                   : undefined;
-                const badgeClass =
-                  PUBLICATION_BADGE_CLASS[item.publication_status] ??
-                  "bg-slate-100 text-slate-800 border-slate-200";
                 return (
                   <article
                     key={item.id}
@@ -691,16 +1250,28 @@ export function QuestionBankShell({
                     className={`cursor-pointer rounded-2xl border bg-white p-4 shadow-xs transition ${
                       selected
                         ? "border-indigo-600 ring-2 ring-indigo-100"
-                        : "border-slate-200 hover:border-indigo-300"
+                        : checked
+                          ? "border-indigo-300 bg-indigo-50/20"
+                          : "border-slate-200 hover:border-indigo-300"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center pr-1"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectId(item.id)}
+                            aria-label={`Chọn câu ${item.stable_code}`}
+                            data-testid={`qb-select-checkbox-${item.stable_code}`}
+                            className="h-4 w-4 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                        </span>
                         <span className="font-mono text-xs font-bold text-indigo-800">
                           {item.stable_code}
-                        </span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
-                          {item.publication_status}
                         </span>
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
                           {ITEM_TYPE_LABELS[item.item_type] ?? item.item_type}
@@ -712,9 +1283,17 @@ export function QuestionBankShell({
                           v{item.version_no}
                         </span>
                       </div>
-                      <span className="text-[11px] font-medium text-slate-500">
-                        {item.visibility_scope} · {item.rights_status}
-                      </span>
+                    </div>
+
+                    <div className="mt-2">
+                      <QuestionAxesBadges
+                        publicationStatus={item.publication_status}
+                        verificationStatus={item.verification_status}
+                        rightsStatus={item.rights_status}
+                        visibilityScope={item.visibility_scope}
+                        acquisitionStatus={item.acquisition_status}
+                        testId={`qb-card-axes-${item.stable_code}`}
+                      />
                     </div>
 
                     {taxNode && (
@@ -724,7 +1303,7 @@ export function QuestionBankShell({
                     )}
 
                     <div className="mt-2 text-sm text-slate-900">
-                      <SafeKatexText text={item.stem_text || "(Chưa có nội dung dẫn)"} />
+                      <QuestionContent text={item.stem_text || "(Chưa có nội dung dẫn)"} kind="stem" />
                     </div>
 
                     {item.options.length > 0 && (
@@ -737,7 +1316,7 @@ export function QuestionBankShell({
                             <span className="mr-1 font-bold text-slate-900">
                               {opt.key ?? String.fromCharCode(65 + idx)}.
                             </span>
-                            <SafeKatexText text={opt.text ?? ""} />
+                            <QuestionContent text={opt.text ?? ""} kind="option" />
                           </li>
                         ))}
                       </ul>
@@ -775,19 +1354,67 @@ export function QuestionBankShell({
                 <p className="text-xs text-slate-600">Đang tải chi tiết câu hỏi...</p>
               ) : detail ? (
                 <div data-testid="qb-detail-panel" className="space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div>
-                      <p className="font-mono text-sm font-extrabold text-indigo-900">
-                        {detail.question.stable_code}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        ID: <code>{detail.question.id}</code>
-                      </p>
+                  <div className="space-y-2 border-b border-slate-100 pb-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-sm font-extrabold text-indigo-900">
+                          {detail.question.stable_code}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          ID: <code>{detail.question.id}</code>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handlePublishSelected()}
+                        disabled={
+                          publishing ||
+                          bulkPublishing ||
+                          !hasToken ||
+                          (detail.question.publication_status === "PUBLISHED" &&
+                            !detail.versions.some((v) => !v.is_immutable) &&
+                            detail.shown_version?.is_immutable !== false)
+                        }
+                        data-testid="qb-publish-btn"
+                        className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {publishing
+                          ? "Đang xuất bản..."
+                          : detail.question.publication_status === "PUBLISHED" &&
+                              !detail.versions.some((v) => !v.is_immutable) &&
+                              detail.shown_version?.is_immutable !== false
+                            ? "Đã xuất bản"
+                            : "Xuất bản (Publish)"}
+                      </button>
                     </div>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                      {detail.question.publication_status} · {detail.question.verification_status}
-                    </span>
+                    <QuestionAxesBadges
+                      publicationStatus={detail.question.publication_status}
+                      verificationStatus={detail.question.verification_status}
+                      rightsStatus={detail.question.rights_status}
+                      visibilityScope={detail.question.visibility_scope}
+                      acquisitionStatus={detail.question.acquisition_status}
+                      testId="qb-detail-axes"
+                    />
                   </div>
+
+                  {publishBlockingCodes.length > 0 && (
+                    <div
+                      data-testid="qb-publish-gate-blocked"
+                      className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950"
+                    >
+                      <p className="font-bold">Publish Gate đã chặn xuất bản câu hỏi này:</p>
+                      <ul className="space-y-1">
+                        {publishBlockingCodes.map((code) => (
+                          <li key={code} className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="rounded bg-rose-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-950">
+                              {code}
+                            </span>
+                            <span>{formatBlockingLabel(code)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   {detail.shown_version && (
                     <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
@@ -798,8 +1425,27 @@ export function QuestionBankShell({
                         </span>
                       </div>
                       <div className="text-xs text-slate-900">
-                        <SafeKatexText text={detail.shown_version.stem?.text ?? ""} />
+                        <QuestionContent
+                          text={detail.shown_version.stem?.text ?? ""}
+                          media={detail.shown_version.stem?.media}
+                          kind="stem"
+                        />
                       </div>
+                      {detail.shown_version.options.length > 0 && (
+                        <ul className="mt-2 grid gap-1 sm:grid-cols-2">
+                          {detail.shown_version.options.map((opt, idx) => (
+                            <li
+                              key={`${detail.shown_version!.id}-opt-${idx}`}
+                              className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700"
+                            >
+                              <span className="mr-1 font-bold text-slate-900">
+                                {opt.key ?? String.fromCharCode(65 + idx)}.
+                              </span>
+                              <QuestionContent text={opt.text ?? ""} kind="option" />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   )}
 

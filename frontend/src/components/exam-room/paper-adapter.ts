@@ -35,7 +35,10 @@ function normalizeChoiceKey(rawLabel: unknown, fallbackIndex: number): ChoiceLet
 
 function normalizeClusterKey(rawLabel: unknown, fallbackIndex: number): ClusterSubKey {
   const keys: readonly ClusterSubKey[] = ["a", "b", "c", "d"];
-  const normalized = String(rawLabel ?? "").trim().toLowerCase();
+  const normalized = String(rawLabel ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[).:\s]+$/g, "");
   if (normalized === "a" || normalized === "b" || normalized === "c" || normalized === "d") {
     return normalized;
   }
@@ -100,7 +103,32 @@ export function mapPaperPayloadToExamAttempt(
 
     const rawOptions = Array.isArray(q.options) ? q.options : [];
 
-    if (section === "PART_2" || itemType === "CLUSTER_TRUE_FALSE") {
+    if (
+      itemType === "SHORT_NUMERIC" ||
+      itemType === "NUMERIC" ||
+      itemType === "SHORT_ANSWER" ||
+      /^PART_(?:III|3)(?:$|_)/.test(section)
+    ) {
+      return {
+        questionVersionId: qId,
+        number: num,
+        part: "PART_3",
+        stem,
+        ...withFigures,
+      };
+    }
+
+    if (itemType === "ESSAY" || section === "ESSAY" || /^PART_(?:IV|4)(?:$|_)/.test(section)) {
+      return {
+        questionVersionId: qId,
+        number: num,
+        part: "ESSAY",
+        stem,
+        ...withFigures,
+      };
+    }
+
+    if (itemType === "CLUSTER_TRUE_FALSE" || /^PART_(?:II|2)(?:$|_)/.test(section)) {
       const statements: ClusterStatementItem[] = rawOptions.slice(0, 4).map((opt, optIdx) => {
         const optObj = (opt ?? {}) as Record<string, unknown>;
         return {
@@ -115,16 +143,6 @@ export function mapPaperPayloadToExamAttempt(
         stem,
         ...withFigures,
         statements,
-      };
-    }
-
-    if (section === "PART_3" || itemType === "SHORT_NUMERIC" || itemType === "NUMERIC") {
-      return {
-        questionVersionId: qId,
-        number: num,
-        part: "PART_3",
-        stem,
-        ...withFigures,
       };
     }
 
