@@ -43,6 +43,9 @@ _LIBRARY_KIND_MAP: dict[str, str] = {
     "BOOK": "DOCUMENT",
     "TOPIC": "DOCUMENT",
     "PAPER": "DOCUMENT",
+    "EXAM": "DOCUMENT",
+    "HSG": "DOCUMENT",
+    "OTHER": "DOCUMENT",
     "KNOWLEDGE_ARTICLE": "ARTICLE",
     "ARTICLE": "ARTICLE",
 }
@@ -123,33 +126,49 @@ def resolve_legacy_five_axis_state(
     legacy_is_verified: bool,
     has_answer_source: bool,
     visibility_scope: VisibilityScope = "SYSTEM_PUBLIC",
+    trusted_rights: bool = False,
+    trust_legacy_verified: bool = False,
+    allow_publish: bool = True,
 ) -> FiveAxisState:
     """Resolve V11.3 5-axis fail-closed state per BACKFILL_MAP.md section 3.
 
-    Fail-closed rules:
+    Fail-closed rules (the defaults):
     - Only `origin_type == "AUTHORED"` receives `rights_status = "OWNED"`; crawler,
       file-import, and unattributed records default to `PENDING_REVIEW`.
     - `legacy_is_verified` alone is NOT verification evidence (it defaulted to True
       in legacy schema). `VERIFIED` requires explicit consensus/human audit; otherwise
       records with `answer_source` become `AUTO_VERIFIED`, and others `UNCHECKED`.
     - `publication_status` becomes `PUBLISHED` ONLY if `VERIFIED` and rights allow.
+
+    Explicit operator decisions (never implied by a default):
+    - `trusted_rights`: the operator named this record's origin as lawful, so a record that is not AUTHORED gets
+      `ALLOWED_DERIVATIVE` instead of `PENDING_REVIEW`.
+    - `trust_legacy_verified`: a legacy `is_verified = TRUE` record that also has an `answer_source` counts as
+      `VERIFIED` (instead of `AUTO_VERIFIED`).
+    - `allow_publish = False` keeps every record a `DRAFT` whatever its verification and rights are; the runner
+      passes `True` only for `--auto-publish-cleared`.
     """
     if visibility_scope not in _VISIBILITY_SCOPES:
         raise BackfillMappingError("visibility_scope must be SYSTEM_PUBLIC or TENANT_PRIVATE")
     norm_origin = origin_type.strip().upper() if isinstance(origin_type, str) else ""
-    rights = RightsStatus.OWNED if norm_origin == "AUTHORED" else RightsStatus.PENDING_REVIEW
+    if norm_origin == "AUTHORED":
+        rights = RightsStatus.OWNED
+    elif trusted_rights:
+        rights = RightsStatus.ALLOWED_DERIVATIVE
+    else:
+        rights = RightsStatus.PENDING_REVIEW
 
     norm_audit = audit_status.strip().upper() if isinstance(audit_status, str) else ""
     if norm_audit in _VERIFIED_AUDIT_STATUSES:
         verification = VerificationStatus.VERIFIED
     elif legacy_is_verified is True and has_answer_source is True:
-        verification = VerificationStatus.AUTO_VERIFIED
+        verification = VerificationStatus.VERIFIED if trust_legacy_verified else VerificationStatus.AUTO_VERIFIED
     else:
         verification = VerificationStatus.UNCHECKED
 
     publication = (
         PublicationStatus.PUBLISHED
-        if verification == VerificationStatus.VERIFIED and rights in _ALLOWED_PUBLISH_RIGHTS
+        if allow_publish and verification == VerificationStatus.VERIFIED and rights in _ALLOWED_PUBLISH_RIGHTS
         else PublicationStatus.DRAFT
     )
 

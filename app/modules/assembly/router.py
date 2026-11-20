@@ -20,7 +20,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.ai_solver import AiSolver
 from app.infrastructure.pdf_typesetter import PdfTypesetError, Renderer, chromium_pdf, render_exam_pdf
-from app.modules.assembly.internal.from_pdf import DURATIONS_MINUTES, TeacherPaperError, create_paper_from_pdf
+from app.modules.assembly.internal.from_pdf import (
+    DURATIONS_MINUTES,
+    TeacherPaperDraftResult,
+    TeacherPaperError,
+    TeacherPaperResult,
+    confirm_paper_draft,
+    create_paper_from_pdf,
+    edit_draft_question,
+    get_paper_draft,
+)
 from app.modules.assembly.internal.printing import attach_figures, load_printable_paper
 from app.modules.assembly.internal.service import (
     AssemblyShortageFailed,
@@ -414,6 +423,8 @@ class SkippedQuestionItem(BaseModel):
     label: str | None
     section_code: str | None
     reason: str
+    # `review=true` only: the printed question as a picture (asset id), to show what was left out
+    image_asset_id: str | None = None
 
 
 class TeacherPaperResponse(BaseModel):
@@ -432,6 +443,91 @@ class TeacherPaperResponse(BaseModel):
     assignment_url: str | None
     key_review: list[KeyReviewItem] = []
     skipped_questions: list[SkippedQuestionItem] = []
+
+
+class DraftQuestionItem(BaseModel):
+    """A question of the teacher's own paper under review, key included (never sent to a learner)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int
+    label: str | None
+    section_code: str | None
+    item_type: str
+    points: str
+    stem_text: str
+    options: list[str]
+    answer: dict[str, Any]
+    figure_asset_ids: list[str]
+    source: str
+    confidence: str
+    needs_review: bool
+
+
+class TeacherPaperDraftResponse(BaseModel):
+    """`review=true`: nothing is published yet. Check the questions (KaTeX), fix one with
+    `PATCH /teacher/assessments/draft/questions/{position}`, then `POST /teacher/assessments/draft/confirm`.
+    `draft_token` carries the draft (signed, valid 24 h); every call returns the new one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["DRAFT"] = "DRAFT"
+    draft_token: str
+    expires_at: int
+    title: str
+    duration_minutes: int
+    class_id: uuid.UUID | None
+    question_count: int
+    skipped_question_count: int
+    questions: list[DraftQuestionItem]
+    skipped_questions: list[SkippedQuestionItem] = []
+
+
+class DraftTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    draft_token: str = Field(min_length=10, max_length=20_000)
+
+
+class DraftQuestionEditRequest(DraftTokenRequest):
+    stem_text: str = Field(min_length=1, max_length=20_000)
+    options: list[str] = Field(default_factory=list, max_length=8)
+    answer: Any = Field(description="A–D, a 4-mark 'ĐSĐS' string or {a: true, ...}, a number, or an essay rubric")
+
+
+def _draft_response(result: TeacherPaperDraftResult) -> TeacherPaperDraftResponse:
+    draft = result.draft
+    return TeacherPaperDraftResponse(
+        draft_token=result.token,
+        expires_at=draft.expires_at,
+        title=draft.title,
+        duration_minutes=draft.duration_minutes,
+        class_id=draft.class_id,
+        question_count=len(result.questions),
+        skipped_question_count=len(draft.skipped),
+        questions=[
+            DraftQuestionItem(**{**vars_of(q), "options": list(q.options), "figure_asset_ids": list(q.figure_asset_ids)})  # noqa: E501
+            for q in result.questions
+        ],
+        skipped_questions=[SkippedQuestionItem(**vars_of(s)) for s in draft.skipped],
+    )
+
+
+def _paper_response(result: TeacherPaperResult) -> TeacherPaperResponse:
+    class_url = None if result.class_id is None else f"/teacher/classes/{result.class_id}"
+    return TeacherPaperResponse(
+        assessment_id=result.assessment_id,
+        assessment_version_id=result.assessment_version_id,
+        assignment_id=result.assignment_id,
+        title=result.title,
+        question_count=result.question_count,
+        skipped_question_count=result.skipped_question_count,
+        duration_minutes=result.duration_minutes,
+        exam_room_url=class_url,
+        assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
+        key_review=[KeyReviewItem(**vars_of(k)) for k in result.key_review],
+        skipped_questions=[SkippedQuestionItem(**vars_of(q)) for q in result.skipped],
+    )
 
 
 def vars_of(record: Any) -> dict[str, Any]:
@@ -455,14 +551,17 @@ async def post_teacher_paper_from_pdf(
     class_id: Annotated[uuid.UUID | None, Form()] = None,
     starts_at: Annotated[datetime | None, Form()] = None,
     due_at: Annotated[datetime | None, Form()] = None,
+    review: Annotated[bool, Form()] = False,
     credentials: OptionalBearer = None,
     solver: AiSolver = Depends(get_paper_solver),  # noqa: B008
 ) -> Any:
     """A teacher's PDF -> questions solved and silently added to the bank -> a published paper -> an open room.
 
     `duration_minutes` is one of 15, 30, 45, 60, 90, 120, 150, 180. With `class_id` (a class the caller runs) the
-    paper is assigned to it at once (`starts_at` / `due_at` optional). 422 `reason`: INVALID_FILE,
-    NO_QUESTIONS_FOUND, NO_USABLE_QUESTION, INVALID_DURATION; 404 for a class the teacher does not run.
+    paper is assigned to it at once (`starts_at` / `due_at` optional). With `review=true` nothing is published: the
+    answer is a `TeacherPaperDraftResponse` (the questions with their keys, to check), and the paper is published on
+    `POST /teacher/assessments/draft/confirm`. 422 `reason`: INVALID_FILE, NO_QUESTIONS_FOUND, NO_USABLE_QUESTION,
+    TEXT_UNREADABLE, INVALID_DURATION; 404 for a class the teacher does not run.
     """
     actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
     if err is not None:
@@ -498,30 +597,90 @@ async def post_teacher_paper_from_pdf(
             starts_at=starts_at,
             due_at=due_at,
             correlation_id=correlation_id,
+            review=review,
         )
     except TeacherPaperError as exc:
-        return _problem(
-            PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422,
-            extensions={"reason": exc.code},
-        )  # fmt: skip
+        return _paper_error(exc, request, correlation_id)
     except (AssessmentNotFoundError, AssessmentConflictError, PublishGateBlockedError) as exc:
         return _service_error(exc, request, correlation_id)
-    class_url = None if result.class_id is None else f"/teacher/classes/{result.class_id}"
+    body = _draft_response(result) if isinstance(result, TeacherPaperDraftResult) else _paper_response(result)
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content=TeacherPaperResponse(
-            assessment_id=result.assessment_id,
-            assessment_version_id=result.assessment_version_id,
-            assignment_id=result.assignment_id,
-            title=result.title,
-            question_count=result.question_count,
-            skipped_question_count=result.skipped_question_count,
-            duration_minutes=result.duration_minutes,
-            exam_room_url=class_url,
-            assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
-            key_review=[KeyReviewItem(**vars_of(k)) for k in result.key_review],
-            skipped_questions=[SkippedQuestionItem(**vars_of(q)) for q in result.skipped],
-        ).model_dump(mode="json"),
+        content=body.model_dump(mode="json"),
+        headers={"X-Correlation-Id": correlation_id},
+    )
+
+
+def _paper_error(exc: TeacherPaperError, request: Request, correlation_id: str) -> JSONResponse:
+    code = status.HTTP_404_NOT_FOUND if exc.code == "DRAFT_QUESTION_NOT_FOUND" else 422
+    return _problem(
+        PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=code,
+        extensions={"reason": exc.code},
+    )  # fmt: skip
+
+
+@router.post("/teacher/assessments/draft/view", response_model=TeacherPaperDraftResponse)
+async def post_teacher_paper_draft_view(
+    body: DraftTokenRequest, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """The draft again (after a reload), read from its token: only its own teacher can open it."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        result = await get_paper_draft(token=body.draft_token, tenant_id=actor.tenant_id, teacher_id=actor.user_id)
+    except TeacherPaperError as exc:
+        return _paper_error(exc, request, correlation_id)
+    return _draft_response(result)
+
+
+@router.patch("/teacher/assessments/draft/questions/{position}", response_model=TeacherPaperDraftResponse)
+async def patch_teacher_paper_draft_question(
+    position: int, body: DraftQuestionEditRequest, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """Fix one question of the draft (its text, options or key); the answer carries the new `draft_token`."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        result = await edit_draft_question(
+            token=body.draft_token, tenant_id=actor.tenant_id, teacher_id=actor.user_id, position=position,
+            stem_text=body.stem_text, options=body.options, answer=body.answer,
+        )  # fmt: skip
+    except TeacherPaperError as exc:
+        return _paper_error(exc, request, correlation_id)
+    return _draft_response(result)
+
+
+@router.post(
+    "/teacher/assessments/draft/confirm", response_model=TeacherPaperResponse, status_code=status.HTTP_201_CREATED
+)
+async def post_teacher_paper_draft_confirm(
+    body: DraftTokenRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+    solver: AiSolver = Depends(get_paper_solver),  # noqa: B008
+) -> Any:
+    """Publish the reviewed paper: its questions, the paper itself, and the assignment to the class (if any)."""
+    actor, correlation_id, err = _authenticate(request, credentials, TEACHER_PAPER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        result = await confirm_paper_draft(
+            token=body.draft_token, tenant_id=actor.tenant_id, teacher_id=actor.user_id,
+            tenant_wide=bool({r.upper() for r in actor.roles} & TENANT_WIDE_ROLES), correlation_id=correlation_id,
+            has_provider=solver.has_provider,
+        )  # fmt: skip
+    except TeacherPaperError as exc:
+        return _paper_error(exc, request, correlation_id)
+    except (AssessmentNotFoundError, AssessmentConflictError, PublishGateBlockedError) as exc:
+        return _service_error(exc, request, correlation_id)
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=_paper_response(result).model_dump(mode="json"),
         headers={"X-Correlation-Id": correlation_id},
     )
 

@@ -90,7 +90,7 @@ class CSRFProtectMiddleware(BaseHTTPMiddleware):
             return False
         if "exam_session" in request.cookies:
             return False
-        if request.url.path == "/api/v1/auth/login":
+        if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/register"}:
             return True  # carries the credentials in the body, sets no cookie: nothing ambient to forge
         return request.headers.get("authorization", "").lower().startswith("bearer ")
 

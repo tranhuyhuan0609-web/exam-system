@@ -30,3 +30,8 @@ def test_session_cookie_request_keeps_the_origin_check() -> None:
     finally:
         client.cookies.clear()
     assert r.status_code == 403 and "CSRF" in r.text
+
+
+def test_auth_register_passes_the_proxy_origin() -> None:
+    r = client.post("/api/v1/auth/register", json={}, headers=PROXY)
+    assert r.status_code != 403 or "CSRF" not in r.text

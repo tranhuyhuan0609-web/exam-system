@@ -96,15 +96,15 @@ def test_a_teacher_is_refused_by_the_question_bank_and_its_feeds(client, world):
         "answer_schema": {"value": "2"},
     }
     assert client.post("/api/v1/questions", headers=teacher, json=body).status_code == 403
-    assert client.get("/api/v1/questions", headers=teacher).status_code == 403
+    assert client.get("/api/v1/questions", headers=teacher).status_code == 200  # read-only since the teacher pilot
     assert client.post(f"/api/v1/questions/{uuid.uuid4()}/publish", headers=teacher).status_code == 403
     task = {"entity_type": "QUESTION_VERSION", "entity_id": str(uuid.uuid4()), "queue_name": "x"}
     assert client.post("/api/v1/review-tasks", headers=teacher, json=task).status_code == 403
     pdf = {"file": ("de.pdf", _exam_pdf(), "application/pdf")}
     assert client.post("/api/v1/imports", headers=teacher, files=pdf).status_code == 403
     assert client.post("/api/v1/documents", headers=teacher, files=pdf).status_code == 403
-    assert client.get("/api/v1/exam-imports", headers=teacher).status_code == 403
-    # what a teacher still reads: the topics (to build a matrix) and the counts of the pool, never a question
+    assert client.get("/api/v1/exam-imports", headers=teacher).status_code == 200  # reviews their school's imports
+    # what a teacher also reads: the topics (to build a matrix) and the counts of the pool
     assert client.get("/api/v1/taxonomy/nodes", headers=teacher).status_code == 200
     summary = client.get("/api/v1/assessments/pool-summary", params={"subject_code": "math"}, headers=teacher)
     assert summary.status_code == 200 and summary.json() and set(summary.json()[0]) == {

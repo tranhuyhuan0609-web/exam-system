@@ -290,3 +290,46 @@ def test_stable_code_accepts_safe_ids(legacy_id) -> None:
 def test_stable_code_rejects_unsafe_ids(legacy_id) -> None:
     with pytest.raises(BackfillMappingError):
         format_legacy_stable_code(legacy_id)  # type: ignore[arg-type]
+
+
+def test_operator_flags_widen_trust_only_when_given_and_never_publish_without_allow_publish() -> None:
+    crawled = {
+        "origin_type": "PUBLIC",
+        "audit_status": "PENDING",
+        "legacy_is_verified": True,
+        "has_answer_source": True,
+    }
+
+    default = resolve_legacy_five_axis_state(**crawled)
+    assert (default.rights_status.value, default.verification_status.value) == ("PENDING_REVIEW", "AUTO_VERIFIED")
+    assert default.publication_status.value == "DRAFT"
+
+    trusted = resolve_legacy_five_axis_state(**crawled, trusted_rights=True)
+    assert trusted.rights_status.value == "ALLOWED_DERIVATIVE" and trusted.verification_status.value == "AUTO_VERIFIED"
+    assert trusted.publication_status.value == "DRAFT", "rights alone never publish: the row is not VERIFIED"
+
+    both = resolve_legacy_five_axis_state(**crawled, trusted_rights=True, trust_legacy_verified=True)
+    assert (both.rights_status.value, both.verification_status.value) == ("ALLOWED_DERIVATIVE", "VERIFIED")
+    assert both.publication_status.value == "PUBLISHED"
+
+    held = resolve_legacy_five_axis_state(
+        **crawled, trusted_rights=True, trust_legacy_verified=True, allow_publish=False
+    )
+    assert held.verification_status.value == "VERIFIED" and held.publication_status.value == "DRAFT"
+
+    no_evidence = resolve_legacy_five_axis_state(
+        origin_type="PUBLIC", audit_status="PENDING", legacy_is_verified=True, has_answer_source=False,
+        trusted_rights=True, trust_legacy_verified=True,
+    )  # fmt: skip
+    assert no_evidence.verification_status.value == "UNCHECKED", "is_verified without an answer_source proves nothing"
+
+    authored = resolve_legacy_five_axis_state(
+        origin_type="AUTHORED", audit_status="VERIFIED_CONSENSUS", legacy_is_verified=True, has_answer_source=True,
+        trusted_rights=True,
+    )  # fmt: skip
+    assert authored.rights_status.value == "OWNED", "an authored row stays OWNED whatever the trusted origins are"
+
+
+def test_every_v1_library_kind_maps_to_a_v113_content_type() -> None:
+    for kind in ("BOOK", "TOPIC", "EXAM", "HSG", "OTHER", "PAPER"):  # the V1 CHECK constraint's values
+        assert map_legacy_library_kind(kind) == "DOCUMENT"

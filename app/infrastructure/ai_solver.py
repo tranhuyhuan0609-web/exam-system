@@ -36,6 +36,18 @@ import httpx
 from app.config import Settings, get_settings
 
 log = logging.getLogger(__name__)
+_NO_PROVIDER_WARNED = False
+
+
+def _warn_no_provider_once() -> None:
+    """Said once per process: without a key nothing reads the page images, so a PDF's formulas cannot be stored."""
+    global _NO_PROVIDER_WARNED
+    if not _NO_PROVIDER_WARNED:
+        _NO_PROVIDER_WARNED = True
+        log.warning(
+            "ai_solver: no AI provider is configured (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY in .env): "
+            "questions are not solved and the formulas of PDF papers cannot be read from the page images"
+        )
 
 ITEM_TYPES_WITH_KEY = frozenset({"SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC"})
 # A question with no printed key is solved several times independently and the majority wins. Agreement is not proof:
@@ -78,6 +90,65 @@ class SolveRequest:
     images: Sequence[bytes] = ()
     # the worked solution the source file printed under the question (text layer, formulas may be scrambled)
     source_solution: str | None = None
+    # A reading of the printed question made beforehand (`AiSolver.read_many`, many questions in one call, or the
+    # formulas of a Word file): {"stem_latex", "options_latex", "answer"}. When the source prints both a key and a
+    # worked solution, it stands for the solve and no call is made for this question; its "answer" is still the AI's
+    # vote against the printed key (AI_DISAGREES_WITH_SOURCE_KEY).
+    reading: Mapping[str, Any] | None = None
+    reading_provider: str | None = None
+
+
+READ_BATCH = 6  # printed questions read in one call: a 22-question paper costs 4 calls instead of 22
+
+
+@dataclass(frozen=True, slots=True)
+class ReadItem:
+    """One printed question to read in a batch (`AiSolver.read_many`)."""
+
+    index: int  # the caller's own number for it, given back with the reading
+    item_type: str
+    stem_text: str  # the text layer: tells the model which question the picture holds, never trusted for formulas
+    option_count: int
+    image_png: bytes | None
+
+
+def build_read_prompt(items: Sequence[ReadItem]) -> str:
+    """Ask for the transcription of each pictured question (formulas in LaTeX) and the model's own answer."""
+    lines = [
+        "Mỗi ảnh đính kèm là MỘT câu hỏi của một đề thi, theo thứ tự ẢNH 1, ẢNH 2, ... Lớp chữ của file PDF "
+        "bị lỗi phông ở các công thức (mất số mũ, phân số, căn, vectơ): hãy CHÉP LẠI từ ảnh, không tin lớp chữ.",
+        "Với từng ảnh, trả về:",
+        '- "stem_latex": đề bài chép từ ảnh, công thức đặt trong $...$ (vectơ \\vec{AB}, tập số \\mathbb{R}), bảng '
+        "viết dạng Markdown, bỏ nhãn 'Câu n', không chép các phương án;",
+        '- "options_latex": các phương án A, B, C, D (hoặc các ý a, b, c, d) theo thứ tự, không kèm nhãn, công thức '
+        "trong $...$; mảng rỗng nếu câu không có phương án;",
+        '- "answer": đáp án em tự giải được: chữ cái A–D, chuỗi 4 ký tự Đ/S cho các ý a–d, một con số, hoặc null.',
+        'Trả về DUY NHẤT một JSON: {"items": [{"index": <số index>, "stem_latex": "...", "options_latex": ["..."], '
+        '"answer": "..."}]}',
+        "",
+    ]
+    for picture, item in enumerate(items, start=1):
+        hint = " ".join(item.stem_text.split())[:240]
+        lines.append(
+            f"ẢNH {picture}: index = {item.index}, dạng {item.item_type}, {item.option_count} phương án/ý. "
+            f"Lớp chữ (chỉ để nhận ra câu): {hint}"
+        )
+    return "\n".join(lines)
+
+
+_FIG_TAG_RE = re.compile(r"\[\[FIG_[^\]]*\]\]")
+_LATEX_NUMBERED_COMMAND_RE = re.compile(r"\\[a-zA-Z]+")
+
+
+def digits_agree(text_layer: str, latex: str) -> bool:
+    """The model's LaTeX holds the same digits as the text layer, whatever their order: a broken text layer keeps the
+    digits of a formula (it loses their layout), so a digit that appears or vanishes is a misreading to review."""
+    layer_text = _FIG_TAG_RE.sub(" ", text_layer or "")
+    if not layer_text.strip():
+        return True  # no text layer at all (a scan): nothing to compare with
+    layer = sorted(re.findall(r"\d", layer_text))
+    read = sorted(re.findall(r"\d", _LATEX_NUMBERED_COMMAND_RE.sub(" ", latex or "")))
+    return layer == read
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +424,30 @@ def clean_transcription(text: str) -> str:
     return unwrap_prose_math(_FIGURE_TAG_RE.sub(" ", text)).strip()
 
 
+# What a MathType / Equation Editor formula leaves in a PDF's text layer: the vector arrow as "uuur" / "uuuur", the
+# Symbol-font letters ℝ / ℤ as "¡" / "¢", private-use glyphs, and function names spelt one letter at a time.
+_TEXT_LAYER_ARTEFACT_RE = re.compile(
+    r"(?<![^\W\d_])u{2,}r{1,2}(?![^\W\d_])"
+    r"|(?<![^\W\d_])u[A-Z]{0,2}(?:\s+u[A-Z]{0,2}){1,3}\s*r"  # the arrow woven into the name: "uA u urB", "uD u uC r"
+    r"|(?<![^\W\d_])(?:s i n|c o s|t a n|c o t|l o g)(?![^\W\d_])"
+    r"|[¡¢-]"
+)
+# A text that holds a formula: an operator, a relation, a root, an integral, or digits split by a space ("5 2 x 2").
+_MATHEMATICAL_RE = re.compile(r"[=<>≤≥≠∫√π∞±×÷^]|\d\s+\d|[+\-−]\s*\d|\d\s*[+\-−]")
+
+
+def text_layer_artefacts(text: str) -> bool:
+    """The text layer of this question shows the marks of a formula that fell apart (see `_TEXT_LAYER_ARTEFACT_RE`).
+    Such a file's formulas lost their exponents, fractions and roots everywhere, even where nothing looks odd
+    ("5 2 x 2 + 5 x + 4 = 2 5" for 5^{2x²+5x+4} = 25): only the model's reading of the page can be stored."""
+    return bool(_TEXT_LAYER_ARTEFACT_RE.search(text or ""))
+
+
+def looks_mathematical(text: str) -> bool:
+    """The text holds a formula, so a broken text layer would show it wrong."""
+    return bool(_MATHEMATICAL_RE.search(text or ""))
+
+
 def ensure_math_delimiters(option: str) -> str:
     """An option the model left as bare LaTeX (an integral, `u_1 = 2; d = 2`) is wrapped in dollar signs, so it
     renders as maths. In a statement that starts with a formula and goes on in words (`M(t) = M_0 t + C với C là ...`)
@@ -416,10 +511,48 @@ class AiSolver:
         s = self.settings
         return bool(s.gemini_api_key_list or s.groq_api_key_list or (s.openrouter_api_key and s.openrouter_model))
 
-    async def _gemini(self, client: httpx.AsyncClient, prompt: str, images: Sequence[bytes] = ()) -> tuple[str, str]:
+    @property
+    def has_vision(self) -> bool:
+        """A provider that reads images (Gemini): only it can read a page whose text layer is broken."""
+        return bool(self.settings.gemini_api_key_list)
+
+    async def read_many(self, items: Sequence[ReadItem]) -> dict[int, tuple[dict[str, Any], str]]:
+        """Read several printed questions in one call per `READ_BATCH` pictures: for each `ReadItem.index`, the model's
+        {"stem_latex", "options_latex", "answer"} and the model that read it. A batch that fails is left out (those
+        questions are solved one by one as before); nothing is raised. Gemini only, as it is the one that sees."""
+        if not self.has_vision:
+            return {}
+        out: dict[int, tuple[dict[str, Any], str]] = {}
+        usable = [i for i in items if i.image_png]
+        async with httpx.AsyncClient(transport=self.transport, timeout=self.timeout * 2) as client:
+            for start in range(0, len(usable), READ_BATCH):
+                batch = usable[start : start + READ_BATCH]
+                try:
+                    text, model = await self._gemini(
+                        client, build_read_prompt(batch), [i.image_png for i in batch], max_images=len(batch)
+                    )
+                except (AiProviderError, httpx.HTTPError) as exc:
+                    log.warning("ai_solver: reading %s questions at once failed: %s", len(batch), exc)
+                    continue
+                parsed = _parse_json_object(text) or {}
+                by_index = {i.index for i in batch}
+                for entry in parsed.get("items") or []:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    try:
+                        index = int(entry.get("index"))
+                    except (TypeError, ValueError):
+                        continue
+                    if index in by_index and isinstance(entry.get("stem_latex"), str):
+                        out[index] = ({k: entry.get(k) for k in ("stem_latex", "options_latex", "answer")}, model)
+        return out
+
+    async def _gemini(
+        self, client: httpx.AsyncClient, prompt: str, images: Sequence[bytes] = (), max_images: int = 4
+    ) -> tuple[str, str]:
         parts: list[dict[str, Any]] = [{"text": prompt}] + [
             {"inline_data": {"mime_type": "image/png", "data": base64.b64encode(img).decode("ascii")}}
-            for img in images[:4]
+            for img in images[:max_images]
         ]
         body = {
             "contents": [{"role": "user", "parts": parts}],
@@ -524,7 +657,10 @@ class AiSolver:
         ai_error: str | None = None
         votes = self.votes if existing is None and req.item_type in ITEM_TYPES_WITH_KEY else 1
         samples: list[tuple[dict[str, Any], str]] = []
-        if self.has_provider:
+        if req.reading is not None and existing is not None and (req.source_solution or "").strip():
+            # the key and the solution are printed, the page was read beforehand: that reading is the one "solve"
+            samples.append((dict(req.reading), req.reading_provider or "reading"))
+        elif self.has_provider:
             prompt = build_prompt(req)
 
             async def one_solve() -> tuple[dict[str, Any], str] | str:
@@ -541,6 +677,7 @@ class AiSolver:
                     samples.append(outcome)
         else:
             ai_error = "no AI provider is configured"
+            _warn_no_provider_once()
 
         # each independent solve gives one candidate key (a number its own expression does not reproduce is dropped)
         candidates: list[tuple[dict[str, Any] | None, dict[str, Any], str, str | None]] = []
@@ -592,11 +729,14 @@ class AiSolver:
             schema, answer_source = None, "NONE"
         # Measured on a real paper: the solves agreed and were wrong on 4 of 9 wrong true/false and numeric keys. So an
         # AI key for those two types always goes to a teacher; a multiple-choice key only when the solves split.
-        needs_review = answer_source == "AI" and (
-            req.item_type in VOTING_ITEM_TYPES
-            or confidence == "AI_SPLIT"
-            or numeric_check not in (None, "MATCH")
-        )
+        needs_review = (
+            answer_source == "AI"
+            and (
+                req.item_type in VOTING_ITEM_TYPES
+                or confidence == "AI_SPLIT"
+                or numeric_check not in (None, "MATCH")
+            )
+        ) or conflict  # the printed key still wins, but a teacher looks at it (an underline can be the wrong option)
 
         topic_id: uuid.UUID | None = None
         topic_source = "NONE"
@@ -612,8 +752,9 @@ class AiSolver:
             difficulty = str(parsed["difficulty_level"]).upper()
         steps = parsed.get("solution_steps") if parsed is not None else None
         stem_latex, options_latex = None, ()
-        if req.images:  # the first solve whose reading of the page is complete
-            for sample, _ in ([(parsed, None)] if parsed is not None else []) + samples:
+        if req.images or req.reading is not None:  # the reading made beforehand, else the first complete solve
+            readings = [(dict(req.reading), None)] if req.reading is not None else []
+            for sample, _ in readings + ([(parsed, None)] if parsed is not None else []) + samples:
                 stem_latex, options_latex = _read_transcription(sample, req)
                 if stem_latex:
                     break

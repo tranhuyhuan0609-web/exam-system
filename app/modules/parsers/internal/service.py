@@ -805,6 +805,14 @@ def extract_exam_structure_from_asset(*, mime_type: str, filename: str, raw_byte
     return artifact
 
 
+def _rendered_text_is_unusable(artifact: PdfExtractionArtifact) -> bool:
+    """No question found in a Word file's PDF, or glyphs without Unicode in what was found."""
+    questions = [q for sec in artifact.sections for q in sec.questions]
+    if not questions:
+        return True
+    return any("(cid:" in q.stem_md or any("(cid:" in str(o) for o in q.options_md) for q in questions)
+
+
 def _build_artifact_for_asset(
     *,
     mime_type: str,
@@ -897,7 +905,15 @@ def _build_artifact_for_asset(
                 )
 
         if rendered_pdf:
-            return extract_pdf_exam_structure(rendered_pdf), rendered_pdf
+            artifact = extract_pdf_exam_structure(rendered_pdf)
+            # LibreOffice may export Vietnamese with glyphs that carry no Unicode ("Câ(cid:3)u", "Dâp ân"): then no
+            # question is found, or broken text is. The Word file's own text is read instead (its formulas come from
+            # pandoc, `read_docx_formulas`); the rendered PDF is kept for the page pictures.
+            if mime_type == DOCX_MIME and _rendered_text_is_unusable(artifact):
+                fallback = _build_artifact_from_plain_text(extract_docx_plain_text(raw_bytes))
+                if any(sec.questions for sec in fallback.sections):
+                    return fallback, rendered_pdf
+            return artifact, rendered_pdf
 
         if mime_type == DOCX_MIME:
             fallback_text = extract_docx_plain_text(raw_bytes)

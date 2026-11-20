@@ -45,9 +45,13 @@ from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1/exam-imports", tags=["exam_import"])
 
+# A teacher uploads a PDF, checks the cut questions and their boxes, and approves the paper of their own class: every
+# row stays in the teacher's tenant (RLS). Adding the questions to the bank (`promote_to_question_bank`) is refused
+# to a teacher (403): the bank is read-only for them.
 _IMPORT_ROLES = frozenset(
-    {"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "REVIEWER", "CONTENT_AUTHOR"}
+    {"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "REVIEWER", "CONTENT_AUTHOR", "TEACHER"}
 )
+_BANK_ROLES = _IMPORT_ROLES - {"TEACHER"}  # who may `promote_to_question_bank` on approval
 
 
 class QuestionDraftPayload(BaseModel):
@@ -246,6 +250,20 @@ def _require_role(actor: ActorContext, request: Request, correlation_id: str) ->
         return _problem_response(
             code=PlatformErrorCode.FORBIDDEN,
             detail="Insufficient role permissions for exam import",
+            status_code=403,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+        )
+    return None
+
+
+def _require_bank_role(actor: ActorContext, request: Request, correlation_id: str) -> JSONResponse | None:
+    """Only an author, a reviewer or an administrator adds the approved questions to the question bank: a teacher
+    approves the paper of their class but never writes the bank (`promote_to_question_bank`)."""
+    if not ({r.upper() for r in actor.roles} & _BANK_ROLES):
+        return _problem_response(
+            code=PlatformErrorCode.FORBIDDEN,
+            detail="only an author, reviewer or administrator may add questions to the question bank",
             status_code=403,
             instance=str(request.url.path),
             correlation_id=correlation_id,
@@ -669,6 +687,8 @@ async def approve_exam_import_endpoint(
         return auth
     if role_err := _require_role(auth, request, correlation_id):
         return role_err
+    if payload.promote_to_question_bank and (bank_err := _require_bank_role(auth, request, correlation_id)):
+        return bank_err
 
     try:
         async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW) as session:
