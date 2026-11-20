@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -24,6 +25,7 @@ from app.modules.curriculum.internal.service import (
     fork_curriculum_version,
     get_curriculum_coverage,
     link_curriculum_to_taxonomy,
+    list_public_curriculum,
 )
 from app.platform.auth_context import (
     ActorContext,
@@ -39,6 +41,7 @@ from app.platform.tenancy import DbRole, tenant_transaction
 router = APIRouter(prefix="/api/v1", tags=["curriculum"])
 
 _EDITOR_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "TEACHER", "CONTENT_AUTHOR"})
+_GRADE_BAND = re.compile(r"GRADE_(\d{1,2})")
 
 
 class CurriculumNodeInput(BaseModel):
@@ -539,3 +542,71 @@ async def get_coverage_report(
         )
 
     return _serialize_coverage(report)
+
+
+# --- the public tree (SEO): the system tenant's published frameworks, no sign-in ---------------------------------
+
+
+class PublicCurriculumNodeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    code: str
+    title: str
+    parent_id: uuid.UUID | None
+    sort_order: int
+
+
+class PublicCurriculumVersionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    code: str
+    title: str
+    subject_code: str
+    # 10, 11, 12 for a `GRADE_12` band (the Next.js pages build `toan-12` from it); the band itself if it is not one
+    grade_level: int | str
+    nodes: list[PublicCurriculumNodeResponse]
+
+
+class PublicCurriculumTreeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    versions: list[PublicCurriculumVersionResponse]
+
+
+def _grade_level(band: str) -> int | str:
+    found = _GRADE_BAND.fullmatch(band)
+    return int(found.group(1)) if found else band
+
+
+@router.get("/curriculum/public/tree", response_model=PublicCurriculumTreeResponse)
+async def get_public_curriculum_tree(request: Request) -> JSONResponse:
+    """The published SGK frameworks (subject, grade, chapters and lessons) for a visitor: no login, no credential is
+    read, the same cacheable answer for everyone. Only SYSTEM_PUBLIC + PUBLISHED versions of the system tenant, as
+    code, title, subject, grade and nodes (`id, code, title, parent_id, sort_order`): no tenant, no internal level."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        found = await list_public_curriculum(session)
+    body = PublicCurriculumTreeResponse(
+        versions=[
+            PublicCurriculumVersionResponse(
+                id=v.id,
+                code=v.code,
+                title=v.title,
+                subject_code=v.subject_code,
+                grade_level=_grade_level(v.grade_band),
+                nodes=[
+                    PublicCurriculumNodeResponse(
+                        id=n.id, code=n.code, title=n.title, parent_id=n.parent_id, sort_order=n.sort_order
+                    )
+                    for n in v.nodes
+                ],
+            )
+            for v in found
+        ]
+    )
+    return JSONResponse(
+        content=body.model_dump(mode="json"),
+        headers={"Cache-Control": "public, max-age=3600", "X-Correlation-Id": correlation_id},
+    )

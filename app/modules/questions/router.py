@@ -17,6 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.modules.assets.public import AssetNotFoundError, fetch_asset_bytes, locate_asset
 from app.modules.parsers.public import (
     BULK_IMPORT_MAX_QUESTIONS,
     BULK_IMPORT_TEMPLATE_MEDIA_TYPES,
@@ -44,8 +45,10 @@ from app.modules.questions.internal.service import (
     VersionSummary,
     create_next_version,
     create_question,
+    get_public_question,
     get_question,
     get_question_detail,
+    list_public_questions,
     list_question_versions,
     list_questions,
     publish_question_version,
@@ -59,14 +62,16 @@ from app.platform.auth_context import (
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
-from app.platform.pagination import CursorError, resolve_correlation_id
+from app.platform.pagination import CursorError, decode_cursor, encode_cursor, resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1", tags=["questions"])
 
 # The question bank is run by authors, reviewers and administrators. A teacher builds papers from it (C04) and
-# turns a PDF into a paper (`POST /teacher/assessments/from-pdf`) but never reads or edits the bank itself.
+# turns a PDF into a paper (`POST /teacher/assessments/from-pdf`); since the teacher pilot a teacher may also READ the
+# bank (`GET /questions`, `GET /questions/{id}`: stems and options, never an answer) but never writes or publishes it.
 EDITOR_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "CONTENT_AUTHOR", "REVIEWER"})
+READER_ROLES = EDITOR_ROLES | {"TEACHER"}
 STABLE_CODE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
 
 
@@ -293,8 +298,12 @@ def _problem(
 
 
 def _authenticate(
-    request: Request, credentials: HTTPAuthorizationCredentials | None
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    roles: frozenset[str] = EDITOR_ROLES,
 ) -> tuple[ActorContext | None, str, JSONResponse | None]:
+    """The actor, when one of `roles` is theirs: `EDITOR_ROLES` (the default) for every write, `READER_ROLES` for
+    the read-only listing and detail."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
     try:
         actor = verify_actor(request, credentials)
@@ -302,14 +311,13 @@ def _authenticate(
         return None, correlation_id, _problem(PlatformErrorCode.UNAUTHORIZED, str(exc), request, correlation_id)
     except TenantSpoofingError as exc:
         return None, correlation_id, _problem(PlatformErrorCode.FORBIDDEN, str(exc), request, correlation_id)
-    if not ({r.upper() for r in actor.roles} & EDITOR_ROLES):
-        return (
-            None,
-            correlation_id,
-            _problem(
-                PlatformErrorCode.FORBIDDEN, "an author or administrator role is required", request, correlation_id
-            ),
+    if not ({r.upper() for r in actor.roles} & roles):
+        message = (
+            "a teacher, author or administrator role is required"
+            if roles is READER_ROLES
+            else "an author or administrator role is required"
         )
+        return None, correlation_id, _problem(PlatformErrorCode.FORBIDDEN, message, request, correlation_id)
     return actor, correlation_id, None
 
 
@@ -370,7 +378,7 @@ async def get_questions(
     credentials: OptionalBearer = None,
 ) -> Any:
     """The bank of the tenant and the SYSTEM_PUBLIC questions, newest first, with stem and options, never an answer."""
-    actor, correlation_id, err = _authenticate(request, credentials)
+    actor, correlation_id, err = _authenticate(request, credentials, READER_ROLES)
     if err is not None:
         return err
     assert actor is not None
@@ -396,6 +404,211 @@ async def get_questions(
         next_cursor=page.next_cursor,
         has_more=page.has_more,
         limit=page.limit,
+    )
+
+
+# --- the public read (SEO): published free system questions, no sign-in, no answer ----------------------------------
+# Declared BEFORE `/questions/{question_id}`: otherwise "published" would be read as a UUID (a 422).
+
+PUBLIC_QUESTIONS_ROUTE = "/api/v1/questions/published"
+_PUBLIC_SORT = "id"
+_PUBLIC_CACHE = {"Cache-Control": "public, max-age=300"}
+
+
+class PublicQuestionEntryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    stable_code: str
+    item_type: str
+    difficulty_level: str
+    created_at: datetime
+
+
+class PublicQuestionListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicQuestionEntryResponse]
+    next_cursor: str | None
+    has_more: bool
+    limit: int
+
+
+class PublicQuestion(BaseModel):
+    """What a visitor learns of a question: identity and kind, never its author, a hash or a review state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    stable_code: str
+    item_type: str
+    difficulty_level: str
+    exam_framework_tags: list[str]
+    publication_status: str
+    visibility_scope: str
+    created_at: datetime
+
+
+class PublicQuestionVersion(BaseModel):
+    """The stem and the options of the published version. No answer, no rationale, no author."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    version_no: int
+    stimulus_id: uuid.UUID | None
+    stem: dict[str, Any]
+    options: list[dict[str, Any]]
+    created_at: datetime
+
+
+class PublicStimulusResponse(BaseModel):
+    """The shared context of a cluster question (a reading passage, a data table, a figure): no tenant, no author."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    stimulus_type: str
+    body: dict[str, Any]
+
+
+class PublicQuestionDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: PublicQuestion
+    shown_version: PublicQuestionVersion
+    stimulus: PublicStimulusResponse | None = None
+
+
+@router.get("/questions/published", response_model=PublicQuestionListResponse)
+async def get_public_questions(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+) -> Any:
+    """The system tenant's PUBLISHED, SYSTEM_PUBLIC, free questions, oldest first, as identity only (for a sitemap).
+    No login and no credential is read: every caller gets the same cacheable answer. A cursor that was not issued by
+    this route, was altered or has expired is a 422."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    secret = get_settings().secret_key
+    system = str(SYSTEM_PUBLIC_TENANT_ID)
+    after: uuid.UUID | None = None
+    if cursor is not None:
+        try:
+            decoded = decode_cursor(
+                cursor,
+                secret=secret,
+                allowed_sort_fields=frozenset({_PUBLIC_SORT}),
+                expected_sort_field=_PUBLIC_SORT,
+                expected_direction="asc",
+                tenant_id=system,
+                route=PUBLIC_QUESTIONS_ROUTE,
+            )
+            after = uuid.UUID(decoded.tie_id)
+        except (CursorError, ValueError) as exc:
+            return _problem(
+                PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422
+            )
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        entries, has_more = await list_public_questions(session, after_id=after, limit=limit)
+    next_cursor = (
+        encode_cursor(
+            sort_field=_PUBLIC_SORT,
+            sort_value=str(entries[-1].id),
+            tie_id=str(entries[-1].id),
+            direction="asc",
+            secret=secret,
+            tenant_id=system,
+            route=PUBLIC_QUESTIONS_ROUTE,
+        )
+        if has_more and entries
+        else None
+    )
+    page = PublicQuestionListResponse(
+        items=[PublicQuestionEntryResponse(**vars_of_entry(e)) for e in entries],
+        next_cursor=next_cursor,
+        has_more=has_more,
+        limit=limit,
+    )
+    return JSONResponse(
+        content=page.model_dump(mode="json"), headers={**_PUBLIC_CACHE, "X-Correlation-Id": correlation_id}
+    )
+
+
+def vars_of_entry(entry: Any) -> dict[str, Any]:
+    return {name: getattr(entry, name) for name in entry.__dataclass_fields__}
+
+
+@router.get("/questions/published/{question_id}", response_model=PublicQuestionDetailResponse)
+async def get_public_question_by_id(question_id: uuid.UUID, request: Request) -> Any:
+    """One published free system question for a visitor: its stem and options, never an answer or a rationale.
+    A draft, a private question, another school's, a paid one and an unknown id are all the same 404. No login."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        found = await get_public_question(session, question_id)
+    if found is None:
+        return _problem(PlatformErrorCode.NOT_FOUND, "question not found", request, correlation_id)
+    q, v = found.question, found.version
+    body = PublicQuestionDetailResponse(
+        question=PublicQuestion(
+            id=q.id, stable_code=q.stable_code, item_type=q.item_type, difficulty_level=q.difficulty_level,
+            exam_framework_tags=list(q.exam_framework_tags), publication_status=q.publication_status,
+            visibility_scope=q.visibility_scope, created_at=q.created_at,
+        ),
+        shown_version=PublicQuestionVersion(
+            id=v.id, version_no=v.version_no, stimulus_id=v.stimulus_id, stem=dict(v.stem),
+            options=[dict(o) for o in v.options], created_at=v.created_at,
+        ),
+        stimulus=None
+        if found.stimulus is None
+        else PublicStimulusResponse(
+            id=found.stimulus.id, stimulus_type=found.stimulus.stimulus_type, body=found.stimulus.body
+        ),
+    )  # fmt: skip
+    return JSONResponse(
+        content=body.model_dump(mode="json"), headers={**_PUBLIC_CACHE, "X-Correlation-Id": correlation_id}
+    )
+
+
+PUBLIC_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})  # never SVG (scripts) or PDF
+
+
+@router.get("/questions/published/{question_id}/assets/{asset_id}")
+async def get_public_question_asset(question_id: uuid.UUID, asset_id: uuid.UUID, request: Request) -> Any:
+    """The image of a public question (a figure of its stem, its options or its stimulus) for a visitor: no login, no
+    cookie. It is served only when the question is a published, SYSTEM_PUBLIC, FREE one of the system tenant AND the
+    asset is one the public answer of that question refers to (`GET /questions/published/{id}`); anything else (a
+    draft, a private or paid question, another question's image, an unknown id, a file that is not an image) is the
+    same 404. The authenticated `/api/v1/assets/*` routes are untouched."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+
+    def gone() -> JSONResponse:
+        return _problem(PlatformErrorCode.NOT_FOUND, "asset not found", request, correlation_id)
+
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        found = await get_public_question(session, question_id)
+        if found is None or asset_id not in found.asset_ids():
+            return gone()
+        try:
+            location = await locate_asset(session, asset_id=asset_id)
+        except AssetNotFoundError:
+            return gone()
+    if location.mime_type not in PUBLIC_IMAGE_TYPES:
+        return gone()
+    try:
+        content = await fetch_asset_bytes(location)  # storage is network I/O: no transaction is open
+    except AssetNotFoundError:
+        return gone()
+    return Response(
+        content=content,
+        media_type=location.mime_type,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
+            "X-Correlation-Id": correlation_id,
+        },
     )
 
 
@@ -622,7 +835,7 @@ async def post_bulk_import_confirm(
 @router.get("/questions/{question_id}", response_model=QuestionDetailResponse)
 async def get_question_by_id(question_id: uuid.UUID, request: Request, credentials: OptionalBearer = None) -> Any:
     """One question of the tenant (or a SYSTEM_PUBLIC one) with its versions; another tenant's id is a 404."""
-    actor, correlation_id, err = _authenticate(request, credentials)
+    actor, correlation_id, err = _authenticate(request, credentials, READER_ROLES)
     if err is not None:
         return err
     assert actor is not None

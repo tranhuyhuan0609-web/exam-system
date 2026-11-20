@@ -19,6 +19,7 @@ from app.modules.curriculum.internal.models import (
     TaxonomyMapping,
 )
 from app.modules.taxonomy.public import get_node_by_id
+from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 
 VALID_CURRICULUM_VISIBILITY_SCOPES = frozenset({"SYSTEM_PUBLIC", "TENANT_PRIVATE"})
 VALID_CURRICULUM_STATUSES = frozenset({"DRAFT", "PUBLISHED", "ARCHIVED"})
@@ -287,6 +288,65 @@ async def get_curriculum_version_by_code(
         stmt = stmt.where(CurriculumVersion.tenant_id == tenant_id)
     row = await session.scalar(stmt)
     return _to_version_record(row) if row is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class PublicCurriculumNode:
+    """A node as a visitor sees it: no tenant, no level, nothing internal."""
+
+    id: uuid.UUID
+    code: str
+    title: str
+    parent_id: uuid.UUID | None
+    sort_order: int
+
+
+@dataclass(frozen=True, slots=True)
+class PublicCurriculumVersion:
+    id: uuid.UUID
+    code: str
+    title: str
+    subject_code: str
+    grade_band: str
+    nodes: tuple[PublicCurriculumNode, ...]
+
+
+async def list_public_curriculum(session: AsyncSession) -> list[PublicCurriculumVersion]:
+    """The published curriculum frameworks of the system tenant with their nodes, for a visitor who is not signed in:
+    only SYSTEM_PUBLIC + PUBLISHED versions, ordered by subject, grade and code; each version's nodes by
+    `sequence_order` then code. The explicit filters matter: the system tenant's own context also holds drafts."""
+    versions = (
+        await session.scalars(
+            select(CurriculumVersion)
+            .where(
+                CurriculumVersion.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+                CurriculumVersion.visibility_scope == "SYSTEM_PUBLIC",
+                CurriculumVersion.status == "PUBLISHED",
+            )
+            .order_by(CurriculumVersion.subject_code, CurriculumVersion.grade_band, CurriculumVersion.code)
+        )
+    ).all()
+    if not versions:
+        return []
+    nodes = (
+        await session.scalars(
+            select(CurriculumNode)
+            .where(
+                CurriculumNode.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+                CurriculumNode.curriculum_version_id.in_([v.id for v in versions]),
+            )
+            .order_by(CurriculumNode.sequence_order, CurriculumNode.code)
+        )
+    ).all()
+    by_version: dict[uuid.UUID, list[PublicCurriculumNode]] = {v.id: [] for v in versions}
+    for n in nodes:
+        by_version[n.curriculum_version_id].append(
+            PublicCurriculumNode(n.id, n.code, n.title, n.parent_id, n.sequence_order)
+        )
+    return [
+        PublicCurriculumVersion(v.id, v.code, v.name, v.subject_code, v.grade_band, tuple(by_version[v.id]))
+        for v in versions
+    ]
 
 
 async def list_curriculum_nodes(

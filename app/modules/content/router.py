@@ -9,19 +9,22 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, select
 
+from app.config import get_settings
 from app.modules.authoring.public import (
     collect_asset_references,
     load_asset_catalog,
     materialize_version_blocks,
     validate_content_version,
 )
+from app.modules.content.internal.models import ContentItem, ContentVersion
 from app.modules.content.internal.preview import (
     ContentPreviewNotFoundError,
     build_content_preview,
@@ -38,6 +41,7 @@ from app.modules.content.internal.service import (
     create_content_item,
     create_next_version,
     get_content_version,
+    get_published_content_by_slug,
     publish_version,
 )
 from app.modules.content.internal.versioning import ContentBlockDraft, ContentBlockType, ContentVersionState
@@ -47,9 +51,9 @@ from app.platform.auth_context import (
     TenantSpoofingError,
 )
 from app.platform.errors import PlatformErrorCode
-from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
+from app.platform.http_auth import ACCESS_TOKEN_COOKIE, OptionalBearer, problem_json, verify_actor
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
-from app.platform.pagination import resolve_correlation_id
+from app.platform.pagination import CursorError, decode_cursor, encode_cursor, resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1", tags=["content"])
@@ -145,6 +149,14 @@ class PublishResponse(BaseModel):
     publication_id: uuid.UUID
     event_id: uuid.UUID
     linked_asset_ids: list[uuid.UUID]
+
+
+class ContentBySlugResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item: ContentItemResponse
+    version: ContentVersionResponse
+    has_pdf: bool
 
 
 def _item_response(item: ContentItemRecord) -> ContentItemResponse:
@@ -316,6 +328,68 @@ async def post_publish_content_version(
     )
 
 
+def _is_anonymous(request: Request, credentials: HTTPAuthorizationCredentials | None) -> bool:
+    """No credential of any kind came with the request: no bearer, no `Authorization` header (a malformed one counts
+    as a credential, so it is refused rather than ignored) and no session cookie."""
+    return credentials is None and not request.headers.get("authorization") and not request.cookies.get(
+        ACCESS_TOKEN_COOKIE
+    )
+
+
+@router.get("/content/by-slug/{slug}", response_model=ContentBySlugResponse)
+async def get_content_by_slug(
+    slug: str, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """Resolve a published content item + its current version by slug for Study Hub hydration.
+
+    Signed in (a bearer token or the session cookie): the caller's own tenant's items first, then the system ones, as
+    ever; a wrong or expired token is a 401 / 403 (never "treated as a visitor").
+    Anonymous (no credential at all, SEO / Next.js server components): the system tenant's PUBLISHED, SYSTEM_PUBLIC,
+    FREE items only, in the system tenant's RLS context; anything else is a 404, a draft and another school's private
+    item included. That answer is cacheable by anyone (`public, max-age=300`, `Vary: Authorization, Cookie`)."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    if _is_anonymous(request, credentials):
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            found = await get_published_content_by_slug(
+                session, slug=slug, viewer_tenant_id=SYSTEM_PUBLIC_TENANT_ID, public_only=True
+            )
+        if found is None:
+            return _problem(
+                PlatformErrorCode.NOT_FOUND, f"published content with slug {slug!r} not found", request, correlation_id
+            )
+        body = ContentBySlugResponse(
+            item=_item_response(found.item), version=_version_response(found.version), has_pdf=found.has_pdf
+        )
+        return JSONResponse(
+            content=body.model_dump(mode="json"),
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "Vary": "Authorization, Cookie",
+                "X-Correlation-Id": correlation_id,
+            },
+        )
+    try:
+        actor = verify_actor(request, credentials, allow_cookie=True)
+    except AuthTokenError as exc:
+        return _problem(PlatformErrorCode.UNAUTHORIZED, str(exc), request, correlation_id)
+    except TenantSpoofingError as exc:
+        return _problem(PlatformErrorCode.FORBIDDEN, str(exc), request, correlation_id)
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        found = await get_published_content_by_slug(session, slug=slug, viewer_tenant_id=actor.tenant_id)
+    if found is None:
+        return _problem(
+            PlatformErrorCode.NOT_FOUND,
+            f"published content with slug {slug!r} not found",
+            request,
+            correlation_id,
+        )
+    return ContentBySlugResponse(
+        item=_item_response(found.item),
+        version=_version_response(found.version),
+        has_pdf=found.has_pdf,
+    )
+
+
 @router.get(
     "/content/{content_item_id}/preview.pdf",
     responses={200: {"content": {"application/pdf": {}}, "description": "at most the first 2 pages"}},
@@ -347,3 +421,113 @@ async def get_content_preview_pdf(
     if preview.total_pages is not None:
         headers["X-Total-Pages"] = str(preview.total_pages)
     return Response(content=preview.pdf, media_type="application/pdf", headers=headers)
+
+
+# --- public, read-only listing of the published material (SEO) ---------------------------------------------------
+
+PUBLISHED_LISTING_ROUTE = "/api/v1/content/published"
+_PUBLISHED_SORT = "id"
+
+
+class PublishedContentEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    slug: str
+    title: str
+    content_type: str
+    access_tier: str
+    created_at: datetime
+
+
+class PublishedContentPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublishedContentEntry]
+    next_cursor: str | None
+    has_more: bool
+    limit: int
+
+
+@router.get("/content/published", response_model=PublishedContentPage)
+async def get_published_content(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+    content_type: Annotated[str | None, Query(max_length=40, pattern=r"^[A-Z_]+$")] = None,
+) -> Any:
+    """Every SYSTEM_PUBLIC item that is PUBLISHED, oldest first, as slug + title only (no blocks, no asset, no
+    answer): what the Next.js sitemap and Server Components need. No login: it runs in the system tenant's RLS
+    context, and the query asks for the system tenant's published public rows on top of that."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    secret = get_settings().secret_key
+    system = str(SYSTEM_PUBLIC_TENANT_ID)
+    after: uuid.UUID | None = None
+    if cursor is not None:
+        try:
+            decoded = decode_cursor(
+                cursor,
+                secret=secret,
+                allowed_sort_fields=frozenset({_PUBLISHED_SORT}),
+                expected_sort_field=_PUBLISHED_SORT,
+                expected_direction="asc",
+                tenant_id=system,
+                route=PUBLISHED_LISTING_ROUTE,
+            )
+            after = uuid.UUID(decoded.tie_id)
+        except (CursorError, ValueError) as exc:
+            return _problem(PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id)
+    conditions = [
+        ContentItem.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+        ContentItem.visibility_scope == "SYSTEM_PUBLIC",
+        ContentItem.publication_status == "PUBLISHED",
+        ContentItem.current_version_id.is_not(None),
+    ]
+    if after is not None:
+        conditions.append(ContentItem.id > after)
+    if content_type is not None:
+        conditions.append(ContentItem.content_type == content_type)
+    query = (
+        select(ContentItem, ContentVersion.title)
+        .join(ContentVersion, ContentVersion.id == ContentItem.current_version_id)
+        .where(and_(*conditions))
+        .order_by(ContentItem.id)
+        .limit(limit + 1)
+    )
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        rows = (await session.execute(query)).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = (
+        encode_cursor(
+            sort_field=_PUBLISHED_SORT,
+            sort_value=str(rows[-1][0].id),
+            tie_id=str(rows[-1][0].id),
+            direction="asc",
+            secret=secret,
+            tenant_id=system,
+            route=PUBLISHED_LISTING_ROUTE,
+        )
+        if has_more and rows
+        else None
+    )
+    page = PublishedContentPage(
+        items=[
+            PublishedContentEntry(
+                id=item.id,
+                slug=item.slug,
+                title=title,
+                content_type=item.content_type,
+                access_tier=item.access_tier,
+                created_at=item.created_at,
+            )
+            for item, title in rows
+        ],
+        next_cursor=next_cursor,
+        has_more=has_more,
+        limit=limit,
+    )
+    return JSONResponse(
+        content=page.model_dump(mode="json"),
+        headers={"Cache-Control": "public, max-age=300", "X-Correlation-Id": correlation_id},
+    )

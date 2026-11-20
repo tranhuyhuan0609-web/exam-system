@@ -47,6 +47,7 @@ from app.modules.content.internal.versioning import (
     publish_content_version,
 )
 from app.modules.outbox.public import enqueue
+from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 
 CONTENT_PUBLISHED_EVENT = "content.published"
 
@@ -246,6 +247,63 @@ async def get_content_version(session: AsyncSession, version_id: uuid.UUID) -> C
         select(ContentVersion).where(ContentVersion.id == version_id).execution_options(populate_existing=True)
     )
     return None if row is None else _version(row)
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedContentLookup:
+    item: ContentItemRecord
+    version: ContentVersionRecord
+    has_pdf: bool
+
+
+async def get_published_content_by_slug(
+    session: AsyncSession,
+    *,
+    slug: str,
+    viewer_tenant_id: uuid.UUID,
+    public_only: bool = False,
+) -> PublishedContentLookup | None:
+    """Resolve a published content item by slug (preferring the caller's tenant before system public).
+
+    `public_only` is the anonymous read (SEO, Next.js server components): only the system tenant's PUBLISHED items
+    that are SYSTEM_PUBLIC *and* FREE. A paid (STUDENT_PRO / TEACHER_PRO) lesson is not given away to a visitor who
+    is not signed in: it answers as if it did not exist, and a signed-in reader still gets it as before."""
+    conditions = [
+        ContentItem.slug == slug,
+        ContentItem.publication_status == "PUBLISHED",
+        ContentItem.current_version_id.is_not(None),
+    ]
+    if public_only:
+        conditions += [
+            ContentItem.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+            ContentItem.visibility_scope == "SYSTEM_PUBLIC",
+            ContentItem.access_tier == "FREE",
+        ]
+    row = (
+        await session.execute(
+            select(ContentItem, ContentVersion)
+            .join(ContentVersion, ContentVersion.id == ContentItem.current_version_id)
+            .where(*conditions)
+            .order_by((ContentItem.tenant_id == viewer_tenant_id).desc(), ContentItem.created_at.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if row is None:
+        return None
+    item_row, version_row = row
+    has_pdf = bool(version_row.preview_asset_id or version_row.branded_asset_id)
+    if not has_pdf:
+        pdf_asset_id = await session.scalar(
+            text(
+                "SELECT ca.asset_id FROM content_assets ca JOIN assets a ON a.id = ca.asset_id "
+                "WHERE ca.content_version_id = :v AND a.mime_type = 'application/pdf' "
+                "ORDER BY ca.asset_id LIMIT 1"
+            ),
+            {"v": version_row.id},
+        )
+        has_pdf = pdf_asset_id is not None
+    return PublishedContentLookup(item=_item(item_row), version=_version(version_row), has_pdf=has_pdf)
 
 
 async def list_content_versions(session: AsyncSession, item_id: uuid.UUID) -> list[ContentVersionRecord]:

@@ -586,3 +586,35 @@ def test_system_published_content_is_read_only_for_tenants(world):
                 )
 
         run(write_as_system_row())
+
+
+def test_get_content_by_slug_returns_published_and_hides_drafts(client, world):
+    created = _create(client, world, slug="by-slug-doc")
+    item_id = created["item"]["id"]
+    version_id = created["version"]["id"]
+    _clear(item_id)
+    assert _publish(client, world, version_id).status_code == 200
+    headers = _headers(world["a"], world["user_a"], ("LEARNER",))
+
+    res = client.get("/api/v1/content/by-slug/by-slug-doc", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["item"]["id"] == item_id
+    assert body["version"]["id"] == version_id
+    assert body["has_pdf"] is False
+
+    # Other tenant sees 404 for TENANT_PRIVATE published items
+    other = client.get(
+        "/api/v1/content/by-slug/by-slug-doc",
+        headers=_headers(world["b"], world["user_b"], ("LEARNER",)),
+    )
+    assert other.status_code == 404
+
+    # Unpublished DRAFT slug is not exposed
+    draft_res = client.post(
+        "/api/v1/content",
+        json={"content_type": "DOCUMENT", "slug": "draft-only-doc", "title": "Draft", "blocks": BLOCKS},
+        headers=_headers(world["a"], world["user_a"]),
+    )
+    assert draft_res.status_code == 201
+    assert client.get("/api/v1/content/by-slug/draft-only-doc", headers=headers).status_code == 404

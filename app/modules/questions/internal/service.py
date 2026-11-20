@@ -51,6 +51,7 @@ from app.modules.questions.internal.models import (
     QuestionVersionAnswer,
 )
 from app.modules.review.public import PublicationStatus, RightsStatus, VerificationStatus, evaluate_publish_gate
+from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.pagination import CursorError, clamp_limit, decode_cursor, encode_cursor
 
 QUESTION_PUBLISHED_EVENT = "question.version.published"
@@ -439,6 +440,12 @@ async def _answer(session: AsyncSession, version_id: uuid.UUID) -> QuestionVersi
     if row is None:
         raise QuestionNotFoundError("answer of the question version not found")
     return row
+
+
+async def version_answer_schema(session: AsyncSession, version_id: uuid.UUID) -> dict[str, Any]:
+    """The answer schema of a version of the tenant (RLS), for the one screen allowed to show a key: the review of a
+    teacher's own uploaded paper before it is published. Never put it in a learner's or a bank listing's answer."""
+    return dict((await _answer(session, version_id)).answer_schema or {})
 
 
 async def create_next_version(
@@ -957,6 +964,138 @@ async def get_question_detail(session: AsyncSession, question_id: uuid.UUID) -> 
             for v in versions
         ),
     )
+
+
+# --- the public read (SEO): the system tenant's published free questions, for a visitor who is not signed in ------
+
+
+@dataclass(frozen=True, slots=True)
+class PublicQuestionEntry:
+    id: uuid.UUID
+    stable_code: str
+    item_type: str
+    difficulty_level: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PublicStimulus:
+    """The shared context (passage, data table, figure) of a cluster question: no tenant, no author."""
+
+    id: uuid.UUID
+    stimulus_type: str
+    body: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PublicQuestionDetail:
+    question: QuestionRecord
+    version: QuestionVersionRecord
+    stimulus: PublicStimulus | None = None
+
+    def asset_ids(self) -> frozenset[uuid.UUID]:
+        """The assets this public answer itself refers to: the images of the stem and of the options, and those of
+        the stimulus. A file is served to a visitor only if it is one of them. The `question_assets` link table is
+        left out on purpose: it may also hold the pictures of a worked solution, which are not for a visitor."""
+        found: set[uuid.UUID] = set()
+        for part in (self.version.stem, self.version.options, None if self.stimulus is None else self.stimulus.body):
+            _collect_asset_ids(part, found)
+        return frozenset(found)
+
+
+def _collect_asset_ids(value: Any, out: set[uuid.UUID]) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "asset_id" and isinstance(item, str):
+                try:
+                    out.add(uuid.UUID(item))
+                except ValueError:
+                    pass
+            else:
+                _collect_asset_ids(item, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_asset_ids(item, out)
+
+
+# Keys that carry an answer. A stimulus is a shared context, never a key; this is defence in depth against a body an
+# author filled in carelessly, so it cannot reach a visitor.
+_ANSWER_KEYS = frozenset(
+    {"answer", "answers", "answer_schema", "correct_option", "correct", "is_correct", "rationale", "solution",
+     "solution_steps", "solution_md", "explanation", "statements", "rubric"}
+)  # fmt: skip
+
+
+def _without_answers(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _without_answers(v) for k, v in value.items() if str(k).lower() not in _ANSWER_KEYS}
+    if isinstance(value, (list, tuple)):
+        return [_without_answers(v) for v in value]
+    return value
+
+
+def _public_question_conditions() -> list[Any]:
+    """What a visitor may see: SYSTEM_PUBLIC, PUBLISHED, with its current frozen version, in the system tenant and
+    FREE (a paid question is not given away to someone who is not signed in). The same filter for the list and the
+    detail, so a question is in one exactly when it is in the other. Run it in the system tenant's RLS context: the
+    system tenant also holds drafts and private rows, which only these conditions keep out."""
+    return [
+        Question.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+        Question.visibility_scope == "SYSTEM_PUBLIC",
+        Question.publication_status == "PUBLISHED",
+        Question.current_version_id.is_not(None),
+        Question.access_tier == "FREE",
+    ]
+
+
+async def list_public_questions(
+    session: AsyncSession, *, after_id: uuid.UUID | None, limit: int
+) -> tuple[list[PublicQuestionEntry], bool]:
+    """(entries, has_more): by ascending id (UUIDv7: creation order), `limit` of them after `after_id`. Reads only the
+    `questions` row: no version, no answer."""
+    conditions = _public_question_conditions()
+    if after_id is not None:
+        conditions.append(Question.id > after_id)
+    rows = (
+        await session.scalars(
+            select(Question).where(*conditions).order_by(Question.id).limit(limit + 1).execution_options(
+                populate_existing=True
+            )
+        )
+    ).all()
+    entries = [
+        PublicQuestionEntry(r.id, r.stable_code, r.item_type, r.difficulty_level, r.created_at) for r in rows[:limit]
+    ]
+    return entries, len(rows) > limit
+
+
+async def get_public_question(session: AsyncSession, question_id: uuid.UUID) -> PublicQuestionDetail | None:
+    """The published question and its current version (no answer is read), or None: unknown, draft, private,
+    another tenant's, paid, all the same answer."""
+    row = await session.scalar(
+        select(Question).where(Question.id == question_id, *_public_question_conditions()).execution_options(
+            populate_existing=True
+        )
+    )
+    if row is None or row.current_version_id is None:
+        return None
+    version = await session.scalar(
+        select(QuestionVersion)
+        .where(QuestionVersion.id == row.current_version_id, QuestionVersion.question_id == row.id)
+        .execution_options(populate_existing=True)
+    )
+    if version is None:
+        return None
+    stimulus: PublicStimulus | None = None
+    if version.stimulus_id is not None:
+        shared = await session.scalar(
+            select(QuestionStimulus)
+            .where(QuestionStimulus.id == version.stimulus_id, QuestionStimulus.tenant_id == row.tenant_id)
+            .execution_options(populate_existing=True)
+        )
+        if shared is not None:
+            stimulus = PublicStimulus(shared.id, shared.stimulus_type, _without_answers(dict(shared.body_json or {})))
+    return PublicQuestionDetail(_question(row), _version(version), stimulus)
 
 
 # --- ingestion of questions found by a machine (crawler, Drive sync, a teacher's PDF) -------------------------------

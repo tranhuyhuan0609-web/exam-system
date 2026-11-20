@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +23,9 @@ from app.infrastructure.ai_solver import (
     TaxonomyHint,
     answer_schema_for,
     clean_transcription,
+    digits_agree,
+    looks_mathematical,
+    text_layer_artefacts,
 )
 from app.modules.questions.internal.figures import media_for, store_figure_assets
 from app.modules.questions.internal.service import (
@@ -53,6 +56,9 @@ class RawQuestion:
     image_png: bytes | None = None  # the question as printed (page region): the solver reads it as well as the text
     figure_pngs: tuple[bytes, ...] = ()  # its figures, cut from the file: stored with the question and shown with it
     source_solution: str | None = None  # the worked solution the source printed (a site's "Lời giải"), if any
+    # a reading made beforehand (`AiSolver.read_many`, or the formulas of a Word file): see `SolveRequest.reading`
+    reading: Mapping[str, Any] | None = None
+    reading_provider: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +138,8 @@ async def solve_raw(solver: AiSolver, raw: RawQuestion, taxonomy_hints: Sequence
             max_points=raw.points,
             images=[img for img in (raw.image_png, *raw.figure_pngs) if img],
             source_solution=raw.source_solution,
+            reading=raw.reading,
+            reading_provider=raw.reading_provider,
         )
     )
     return PreparedQuestion(
@@ -156,6 +164,22 @@ async def solve_many(
     return list(await asyncio.gather(*(one(r) for r in raws)))
 
 
+def unreadable_text_layer(
+    stem: str, options: Sequence[str], result: SolveResult, *, untrusted: bool = False
+) -> str | None:
+    """`TEXT_UNREADABLE` / `OPTIONS_UNREADABLE` when the text layer cannot be stored and the model did not read the
+    page for it, else None. A question without any formula is fine as text, whatever the file."""
+
+    def needs_reading(text: str) -> bool:
+        return text_layer_artefacts(text) or (untrusted and looks_mathematical(text))
+
+    if needs_reading(stem) and not result.stem_latex:
+        return "TEXT_UNREADABLE"
+    if any(needs_reading(o) for o in options) and len(result.options_latex) != len(options):
+        return "OPTIONS_UNREADABLE"
+    return None
+
+
 async def store_prepared(
     session: AsyncSession,
     *,
@@ -166,13 +190,20 @@ async def store_prepared(
     rights_status: str = "PENDING_REVIEW",
     exam_framework_tags: Sequence[str] = ("SGK_KNTT",),
     provenance: dict[str, Any] | None = None,
+    untrusted_text_layer: bool = False,
 ) -> MachineIngestOutcome:
-    """Store a solved question as a DRAFT of the tenant's bank (or find the identical one): the short DB step."""
+    """Store a solved question as a DRAFT of the tenant's bank (or find the identical one): the short DB step.
+
+    Fail-closed on a broken text layer: a question whose text shows the marks of a formula that fell apart, or that
+    holds a formula in a file the caller found broken (`untrusted_text_layer`), is stored only with the model's
+    reading of the page; without it the outcome is `TEXT_UNREADABLE` / `OPTIONS_UNREADABLE` and nothing is stored."""
     result = prepared.solve
     if prepared.skipped_reason is not None or result is None or result.answer_schema is None:
         return MachineIngestOutcome(prepared.raw, result, None, prepared.skipped_reason or "NO_ANSWER")
     source_stem = prepared.raw.stem_text.strip()
     source_options = [t for _, t in prepared.options]
+    if unreadable := unreadable_text_layer(source_stem, source_options, result, untrusted=untrusted_text_layer):
+        return MachineIngestOutcome(prepared.raw, result, None, unreadable)
     # What is stored is the model's reading of the printed question when it is complete (formulas as LaTeX), else the
     # text layer; the identity (dedup hash) stays that of the text layer, so the same file read again is the same
     # question.
@@ -183,6 +214,15 @@ async def store_prepared(
         else [clean_transcription(t) for t in source_options]
     )
     options = tuple(OptionInput(key=k, text=t) for (k, _), t in zip(prepared.options, option_texts, strict=True))
+    # post-check of the model's reading: the digits of the text layer survive a broken layout, so a reading that
+    # gains or loses a digit is kept but sent to a human (needs_review), never trusted silently
+    misread: list[str] = []
+    if result.stem_latex and not digits_agree(source_stem, result.stem_latex):
+        misread.append("TRANSCRIPTION_DIGITS_DIFFER:STEM")
+    if len(result.options_latex) == len(source_options) and any(
+        not digits_agree(src, read) for src, read in zip(source_options, result.options_latex, strict=True)
+    ):
+        misread.append("TRANSCRIPTION_DIGITS_DIFFER:OPTIONS")
     figure_ids = (
         await store_figure_assets(session, tenant_id=tenant_id, pngs=prepared.raw.figure_pngs)
         if prepared.raw.figure_pngs
@@ -195,11 +235,11 @@ async def store_prepared(
         "ai_solved": result.answer_source == "AI",
         "solver_provider": result.provider,
         "numeric_check": result.numeric_check,
-        "warnings": list(result.warnings),
+        "warnings": list(result.warnings) + misread,
         "read_from_image": bool(result.stem_latex),
         "key_confidence": result.key_confidence,
         "key_votes": list(result.key_votes),
-        "needs_review": result.needs_review,
+        "needs_review": result.needs_review or bool(misread),
         "figure_count": len(figure_ids),
         **({"source_text": source_stem} if stem != source_stem else {}),
         **({"provenance": provenance} if provenance else {}),
