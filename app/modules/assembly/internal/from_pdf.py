@@ -142,6 +142,7 @@ class TeacherPaperResult:
     duration_minutes: int
     key_review: tuple[KeyReview, ...] = ()
     skipped: tuple[SkippedQuestion, ...] = ()
+    share_code: str | None = None
 
 
 async def _publish_for_paper(
@@ -298,7 +299,7 @@ async def create_paper_from_pdf(
     solved_by_index = dict(
         zip(
             to_solve,
-            await solve_many(solver, [raws[i] for i in to_solve], hints, concurrency=SOLVE_CONCURRENCY),
+            await solve_many(solver, [raws[i] for i in to_solve], hints),
             strict=True,
         )
     )
@@ -395,7 +396,9 @@ async def create_paper_from_pdf(
                 questions=tuple(await draft_views(session, paper_draft)),
             )
         return await _finish_paper(
-            session, tenant_id=tenant_id, teacher_id=teacher_id, entries=entries, skipped=skipped_items,
+            session, tenant_id=tenant_id, teacher_id=teacher_id,
+            teacher_membership_id=teacher_membership_id, tenant_wide=tenant_wide,
+            entries=entries, skipped=skipped_items,
             title=title, subject_code=subject_code, grade_band=grade_band, duration_minutes=duration_minutes,
             class_id=class_id, starts_at=starts_at, due_at=due_at, paper_code=paper_code,
             correlation_id=correlation_id, has_provider=solver.has_provider,
@@ -413,7 +416,8 @@ def _no_usable_question(skipped: list[SkippedQuestion], total: int, has_provider
 
 
 async def _finish_paper(
-    session: AsyncSession, *, tenant_id: uuid.UUID, teacher_id: uuid.UUID, entries: list[DraftEntry],
+    session: AsyncSession, *, tenant_id: uuid.UUID, teacher_id: uuid.UUID,
+    teacher_membership_id: uuid.UUID, tenant_wide: bool, entries: list[DraftEntry],
     skipped: list[SkippedQuestion], title: str, subject_code: str, grade_band: str, duration_minutes: int,
     class_id: uuid.UUID | None, starts_at: datetime | None, due_at: datetime | None, paper_code: str,
     correlation_id: str, has_provider: bool,
@@ -443,9 +447,11 @@ async def _finish_paper(
     if not items:
         raise _no_usable_question(skipped, len(entries) + len(skipped), has_provider)
 
+    visibility_scope = "TENANT_PRIVATE" if tenant_wide else "TEACHER_PRIVATE"
     paper = await create_assessment(
         session, tenant_id=tenant_id, title=title, subject_code=subject_code, grade_band=grade_band,
         exam_type_code="TEACHER_PDF", rights_status="OWNED",
+        visibility_scope=visibility_scope, owner_membership_id=teacher_membership_id,
     )  # fmt: skip
     try:
         await assemble_from_question_versions(
@@ -476,6 +482,7 @@ async def _finish_paper(
         key_review=tuple(reviews),
         skipped=tuple(skipped),
         duration_minutes=duration_minutes,
+        share_code=paper.share_code,
     )
 
 
@@ -746,7 +753,9 @@ async def confirm_paper_draft(
         ):
             raise AssessmentNotFoundError(f"class {draft.class_id} not found in tenant")
         return await _finish_paper(
-            session, tenant_id=tenant_id, teacher_id=teacher_id, entries=list(draft.entries),
+            session, tenant_id=tenant_id, teacher_id=teacher_id,
+            teacher_membership_id=draft.teacher_membership_id, tenant_wide=tenant_wide,
+            entries=list(draft.entries),
             skipped=list(draft.skipped), title=draft.title, subject_code=draft.subject_code,
             grade_band=draft.grade_band, duration_minutes=draft.duration_minutes, class_id=draft.class_id,
             starts_at=draft.starts_at, due_at=draft.due_at, paper_code=draft.paper_code,

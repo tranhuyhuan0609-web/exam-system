@@ -13,13 +13,14 @@ from .internal.bulk_import import (
     parse_bulk_import_file,
 )
 from .internal.bulk_import import validate as validate_import_question
-from .internal.document_converter import extract_docx_plain_text
-from .internal.docx_math import DocxReading, read_docx_formulas
+from .internal.document_converter import convert_office_bytes_to_pdf, extract_docx_plain_text
+from .internal.docx_math import DocxReading, extract_docx_study_markdown, read_docx_formulas
 from .internal.pdf_extractor import (
     ExtractedQuestionDraft,
     ExtractedSectionDraft,
     PdfExtractionArtifact,
     extract_pdf_exam_structure,
+    normalize_document_text,
 )
 from .internal.routing import (
     DEFAULT_OCR_CHAR_THRESHOLD,
@@ -45,7 +46,9 @@ from .internal.service import (
     ExtractionRunNotFoundError,
     ExtractionRunView,
     ParserValidationError,
+    docx_is_text_only,
     ensure_default_parser_definitions,
+    extract_exam_structure_and_pdf_from_asset,
     extract_exam_structure_from_asset,
     get_extraction_run,
     get_extraction_run_structure,
@@ -54,7 +57,16 @@ from .internal.service import (
     reprocess_extraction_run,
     start_document_extraction,
 )
-from .internal.study_guide import StudyGuideBlock, StudyGuideSplit, split_study_guide, split_theory_blocks
+from .internal.study_guide import (
+    DangStudySection,
+    StudyGuideBlock,
+    StudyGuideSplit,
+    clean_study_guide_text,
+    has_broken_study_math,
+    split_study_guide,
+    split_study_guide_by_dang,
+    split_theory_blocks,
+)
 from .internal.tcvn3 import repair_tcvn3_text
 from .internal.web.html_content import to_content
 from .internal.web.links import DiscoveredLink, discover_links
@@ -76,6 +88,7 @@ __all__ = [
     "DocumentUploadView",
     "DocumentVersionSummary",
     "DocumentXmlTooLargeError",
+    "DangStudySection",
     "DocxReading",
     "ExtractedQuestionDraft",
     "ExtractedSectionDraft",
@@ -102,17 +115,24 @@ __all__ = [
     "all_site_parsers",
     "build_libreoffice_job_spec",
     "bulk_import_template",
+    "clean_study_guide_text",
+    "convert_office_bytes_to_pdf",
     "discover_links",
+    "docx_is_text_only",
     "ensure_default_parser_definitions",
     "extract_docx_plain_text",
+    "extract_docx_study_markdown",
+    "extract_exam_structure_and_pdf_from_asset",
     "extract_exam_structure_from_asset",
     "extract_pdf_exam_structure",
     "get_extraction_run",
     "get_extraction_run_structure",
     "guard_docx_xml_size",
+    "has_broken_study_math",
     "has_plain_math",
     "list_document_versions",
     "mathml_to_latex",
+    "normalize_document_text",
     "normalize_plain_math",
     "parse_bulk_import_file",
     "parse_site_page",
@@ -125,6 +145,7 @@ __all__ = [
     "site_config",
     "site_configs",
     "split_study_guide",
+    "split_study_guide_by_dang",
     "split_theory_blocks",
     "start_document_extraction",
     "to_content",

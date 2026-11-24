@@ -29,7 +29,7 @@ from app.modules.assets.public import (
 )
 
 FIGURE_DPI = 200.0
-QUESTION_IMAGE_DPI = 150.0
+QUESTION_IMAGE_DPI = 200.0
 MIN_FIGURE_POINTS = 14.0  # a box smaller than this on a side is a stray mark, not a figure
 MAX_FIGURES_PER_QUESTION = 6
 FIGURE_PAD_POINTS = 3.0

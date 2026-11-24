@@ -105,6 +105,115 @@ function restoreMathInChildren(children: React.ReactNode, tokens: readonly strin
   });
 }
 
+const TableDensityContext = React.createContext<boolean>(false);
+
+interface HastLikeNode {
+  readonly type?: string;
+  readonly tagName?: string;
+  readonly children?: readonly HastLikeNode[];
+}
+
+function countHastTableColumns(node: HastLikeNode | undefined): number {
+  if (!node || !Array.isArray(node.children)) return 0;
+  let maxCols = 0;
+  const walk = (curr: HastLikeNode) => {
+    if (curr.type === "element" && curr.tagName === "tr") {
+      const cells = (curr.children ?? []).filter(
+        (ch) => ch.type === "element" && (ch.tagName === "th" || ch.tagName === "td"),
+      );
+      if (cells.length > maxCols) maxCols = cells.length;
+      return;
+    }
+    for (const ch of curr.children ?? []) walk(ch);
+  };
+  walk(node);
+  return maxCols;
+}
+
+function MarkdownTableWrap({
+  hastNode,
+  children,
+}: {
+  readonly hastNode?: HastLikeNode;
+  readonly children: React.ReactNode;
+}) {
+  const colCount = countHastTableColumns(hastNode);
+  const isWide = colCount >= 10;
+  const wrapRef = React.useRef<HTMLDivElement | null>(null);
+  const [hasOverflow, setHasOverflow] = React.useState(false);
+
+  React.useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      setHasOverflow(el.scrollWidth > el.clientWidth + 2);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [colCount, children]);
+
+  return (
+    <TableDensityContext.Provider value={isWide}>
+      <div className="my-3 w-full max-w-full">
+        <div
+          ref={wrapRef}
+          data-testid="question-markdown-table-wrap"
+          className="w-full max-w-full overflow-x-auto rounded-lg border border-slate-300 bg-white"
+        >
+          <table
+            data-wide-table={isWide ? "true" : undefined}
+            className={
+              isWide
+                ? "w-full border-collapse text-[11px] leading-tight text-slate-900"
+                : "w-full border-collapse text-sm text-slate-900"
+            }
+          >
+            {children}
+          </table>
+        </div>
+        {hasOverflow && (
+          <p
+            data-testid="question-table-scroll-hint"
+            className="mt-1 text-right text-[11px] font-medium text-amber-700"
+          >
+            Kéo ngang để xem đầy đủ {colCount} cột
+          </p>
+        )}
+      </div>
+    </TableDensityContext.Provider>
+  );
+}
+
+function MarkdownTableCell({
+  as,
+  style,
+  children,
+}: {
+  readonly as: "th" | "td";
+  readonly style?: React.CSSProperties;
+  readonly children: React.ReactNode;
+}) {
+  const isWide = React.useContext(TableDensityContext);
+  const base = isWide
+    ? "border border-slate-300 px-1 py-1 text-center break-words"
+    : "border border-slate-300 px-2.5 py-1.5 break-words";
+  if (as === "th") {
+    return (
+      <th style={style} className={`${base} font-bold text-slate-900`}>
+        {children}
+      </th>
+    );
+  }
+  return (
+    <td style={style} className={`${base} text-slate-800`}>
+      {children}
+    </td>
+  );
+}
+
 function buildMarkdownComponents(tokens: readonly string[]): Components {
   const renderChildren = (children: React.ReactNode) => restoreMathInChildren(children, tokens);
 
@@ -128,15 +237,10 @@ function buildMarkdownComponents(tokens: readonly string[]): Components {
         {renderChildren(children)}
       </blockquote>
     ),
-    table: ({ children }) => (
-      <div
-        data-testid="question-markdown-table-wrap"
-        className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-slate-300 bg-white"
-      >
-        <table className="w-full min-w-max border-collapse text-sm text-slate-900">
-          {children}
-        </table>
-      </div>
+    table: ({ node, children }) => (
+      <MarkdownTableWrap hastNode={node as HastLikeNode | undefined}>
+        {children}
+      </MarkdownTableWrap>
     ),
     thead: ({ children }) => (
       <thead className="bg-slate-100 text-xs font-bold text-slate-800">{children}</thead>
@@ -144,20 +248,14 @@ function buildMarkdownComponents(tokens: readonly string[]): Components {
     tbody: ({ children }) => <tbody className="divide-y divide-slate-200">{children}</tbody>,
     tr: ({ children }) => <tr className="even:bg-slate-50/60">{children}</tr>,
     th: ({ children, style }) => (
-      <th
-        style={style}
-        className="border border-slate-300 px-3 py-2 font-bold text-slate-900"
-      >
+      <MarkdownTableCell as="th" style={style}>
         {renderChildren(children)}
-      </th>
+      </MarkdownTableCell>
     ),
     td: ({ children, style }) => (
-      <td
-        style={style}
-        className="border border-slate-300 px-3 py-2 text-slate-800"
-      >
+      <MarkdownTableCell as="td" style={style}>
         {renderChildren(children)}
-      </td>
+      </MarkdownTableCell>
     ),
     a: ({ href, children }) => (
       <a

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
 import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
@@ -17,6 +17,7 @@ import {
   type ClientAssetPermissionEntry,
   type StudioBlockInput,
 } from "@/lib/block-studio-linter";
+import { toStudioBlock, type ContentBankDetail } from "@/lib/content-bank";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
 import { shouldSyncLiveEntity, workspaceCall } from "@/lib/workspace-api";
 import { StudioBlockEditor } from "./StudioBlockEditor";
@@ -55,6 +56,45 @@ export function StudioContentEditorShell({
   const [apiError, setApiError] = useState<string | null>(null);
   const [apiErrorStatus, setApiErrorStatus] = useState<number | null>(null);
   const [conflictDismissed, setConflictDismissed] = useState(false);
+  const [loadingLive, setLoadingLive] = useState(false);
+
+  // Opened from the content bank (a real item id): its newest version's blocks, not the demo document.
+  useEffect(() => {
+    if (initialDocument || !shouldSyncLiveEntity({ fetchFn, apiBase, entityIds: [contentId] })) return;
+    let cancelled = false;
+    setLoadingLive(true);
+    void workspaceCall<ContentBankDetail>({
+      url: `/api/v1/content/${encodeURIComponent(contentId)}`,
+      method: "GET",
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    }).then((res) => {
+      if (cancelled) return;
+      setLoadingLive(false);
+      if (!res.ok) {
+        setApiError(res.error);
+        setApiErrorStatus(res.status);
+        return;
+      }
+      const detail = res.data;
+      if (!detail) return;
+      const kind = detail.item.content_type;
+      setDoc({
+        contentId: detail.item.id,
+        title: detail.shown_version.title,
+        contentType: kind === "LESSON" || kind === "DOCUMENT" ? kind : "ARTICLE",
+        authorTenantId: detail.item.tenant_id,
+        requiresProAsset: detail.item.access_tier !== "FREE",
+        previewPdfUrl: null,
+        rawAssetUrl: null,
+        blocks: detail.shown_version.blocks.map(toStudioBlock),
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, contentId, fetchFn, initialDocument]);
 
   const catalog = useMemo(() => assetCatalog ?? createDefaultStudioAssetCatalog(), [assetCatalog]);
 
@@ -70,7 +110,7 @@ export function StudioContentEditorShell({
   const uiResolution = useMemo(
     () =>
       resolveWorkspaceUiState({
-        isLoading: false,
+        isLoading: loadingLive,
         itemCount: doc.blocks.length,
         requiresProAsset: doc.requiresProAsset,
         userTier,
@@ -79,7 +119,7 @@ export function StudioContentEditorShell({
         ...initialUiOverrides,
         ...(conflictDismissed ? { isSequenceConflict409: false } : {}),
       }),
-    [doc, userTier, initialUiOverrides, conflictDismissed],
+    [doc, userTier, initialUiOverrides, conflictDismissed, loadingLive],
   );
 
   const handleBlocksChange = (nextBlocks: StudioBlockInput[]) => {
@@ -100,7 +140,14 @@ export function StudioContentEditorShell({
     const result = await workspaceCall({
       url: `/api/v1/content/${encodeURIComponent(doc.contentId)}/drafts`,
       method: "POST",
-      json: { title: doc.title, blocks: doc.blocks },
+      // the authoring API's shape: B01 blocks (the editor's markdown is the block text)
+      json: {
+        blocks: doc.blocks.map((b) => ({
+          block_order: b.blockOrder,
+          block_type: b.blockType,
+          payload_json: { text: b.markdown ?? "", ...(b.assetIds?.length ? { asset_ids: b.assetIds } : {}) },
+        })),
+      },
       fetchFn,
       apiBase,
     });

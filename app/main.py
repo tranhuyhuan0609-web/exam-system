@@ -26,6 +26,7 @@ from app.modules.authoring.router import router as authoring_router
 from app.modules.billing.router import router as billing_router
 from app.modules.classes.router import router as classes_router
 from app.modules.config.router import router as config_router
+from app.modules.content.bank_router import bank_router as content_bank_router
 from app.modules.content.router import router as content_router
 from app.modules.crawler.router import router as crawler_router
 from app.modules.curriculum.router import router as curriculum_router
@@ -50,6 +51,8 @@ from app.modules.mastery.router import router as mastery_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.outbox.router import router as outbox_router
 from app.modules.parsers.router import router as parsers_router
+from app.modules.practice.blueprint_router import blueprint_router as practice_blueprint_router
+from app.modules.practice.blueprint_router import paper_router as practice_paper_router
 from app.modules.practice.router import router as practice_router
 from app.modules.privacy.public import configure_key_service
 from app.modules.privacy.router import router as privacy_router
@@ -156,6 +159,7 @@ for _module_router in (
     access_router,
     privacy_router,
     content_router,
+    content_bank_router,  # after content_router: /content/{id} would swallow /content/published
     authoring_router,
     ai_gateway_router,
     audit_router,
@@ -177,6 +181,8 @@ for _module_router in (
     dashboard_router,
     learning_path_router,
     practice_router,
+    practice_paper_router,
+    practice_blueprint_router,
     error_notebook_router,
     classes_router,
     assignments_router,

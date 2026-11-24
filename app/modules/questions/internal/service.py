@@ -22,11 +22,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, insert, or_, select, text, update
+from sqlalchemy import String, and_, cast, func, insert, or_, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.events import EventEnvelopeContract
+from app.contracts.question_pipeline import EVENT_DRAFT_INGESTED, QuestionDraftIngestedPayload
+from app.modules.audit.public import record_audit_event
 from app.modules.dedup.public import compute_question_hashes
 from app.modules.outbox.public import enqueue
 from app.modules.questions.internal.authoring import (
@@ -668,6 +671,52 @@ async def publish_question_version(
     return PublishResult(fresh_question, fresh_version, publication_id, envelope.event_id)
 
 
+async def update_question_rights(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    question_id: uuid.UUID,
+    rights_status: str,
+    reason: str,
+    correlation_id: str | None = None,
+) -> QuestionRecord:
+    """Clear or update `rights_status` on a tenant's question and record an audit event."""
+    allowed = ("OWNED", "LICENSED", "ALLOWED_DERIVATIVE", "PENDING_REVIEW", "RESTRICTED")
+    if rights_status not in allowed:
+        raise ValueError(f"unsupported rights_status {rights_status!r}")
+    question = await session.scalar(
+        select(Question)
+        .where(Question.id == question_id, Question.tenant_id == tenant_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if question is None:
+        raise QuestionNotFoundError("question not found")
+    if question.publication_status == "TAKEN_DOWN" or question.rights_status == "TAKEDOWN":
+        raise QuestionConflictError("QUESTION_TAKEDOWN_ACTIVE", "cannot update rights on a taken-down question")
+    old_rights = question.rights_status
+    if old_rights != rights_status:
+        await session.execute(
+            update(Question).where(Question.id == question.id).values(rights_status=rights_status)
+        )
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action="QUESTION_RIGHTS_UPDATED",
+            target_type="question",
+            target_id=question.id,
+            reason=reason.strip(),
+            before={"rights_status": old_rights},
+            after={"rights_status": rights_status},
+            correlation_id=correlation_id,
+        )
+    fresh = await get_question(session, question.id)
+    assert fresh is not None
+    return fresh
+
+
 # --- C02 quality hooks ----------------------------------------------------------------------------
 
 
@@ -818,6 +867,7 @@ async def list_questions(
     curriculum_node_id: uuid.UUID | None = None,
     taxonomy_node_id: uuid.UUID | None = None,
     publication_status: str | None = None,
+    tag: str | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> QuestionListPage:
@@ -867,12 +917,27 @@ async def list_questions(
                 QuestionVersion.stem_json["text"].astext.ilike(pattern, escape="\\"),
             )
         )
-    if item_type is not None:
+    if item_type == "ESSAY":
+        stmt = stmt.where(
+            or_(
+                Question.item_type == "ESSAY",
+                Question.exam_framework_tags.contains(cast(["ALSO_ESSAY"], ARRAY(String(50)))),
+            )
+        )
+    elif item_type is not None:
         stmt = stmt.where(Question.item_type == item_type)
+    if tag is not None:
+        cleaned_tag = tag.strip()
+        if cleaned_tag:
+            if len(cleaned_tag) > 50:
+                raise ValueError("tag is longer than 50 characters")
+            stmt = stmt.where(Question.exam_framework_tags.contains(cast([cleaned_tag], ARRAY(String(50)))))
     if difficulty_level is not None:
         stmt = stmt.where(Question.difficulty_level == difficulty_level)
     if publication_status is not None:
         stmt = stmt.where(Question.publication_status == publication_status)
+    else:
+        stmt = stmt.where(Question.publication_status != "ARCHIVED")
     if taxonomy_node_id is not None:
         stmt = stmt.where(Question.primary_taxonomy_node_id.in_(await _taxonomy_subtree(session, taxonomy_node_id)))
     if curriculum_node_id is not None:
@@ -1152,17 +1217,23 @@ async def ingest_question(
     difficulty_level: str = "TH",
     rationale: Mapping[str, Any] | None = None,
     primary_taxonomy_node_id: uuid.UUID | None = None,
+    curriculum_node_id: uuid.UUID | None = None,
     exam_framework_tags: Sequence[str] = ("SGK_KNTT",),
     rights_status: str = "PENDING_REVIEW",
     figure_asset_ids: Sequence[uuid.UUID] = (),
     stem_media: Sequence[Mapping[str, Any]] = (),
     source_stem_text: str | None = None,
     source_option_texts: Sequence[str] | None = None,
+    source_asset_id: uuid.UUID | None = None,
+    correlation_id: str | None = None,
 ) -> IngestedQuestion:
     """Create a DRAFT question unless the tenant already holds the same content (dedup on `content_hash`).
 
     A stable code taken by another question of different content gets a short content-hash suffix, so two sources
     numbering their questions the same way do not collide.
+
+    A newly created draft is announced on the outbox (`question.draft.ingested`, flow 1 of the Kafka pipeline) in the
+    same transaction; an identical question already in the bank is not announced again.
     """
     # The identity of a question is the text it was read from, even when what is stored is a better transcription.
     hash_stem = source_stem_text if source_stem_text is not None else stem_text
@@ -1193,6 +1264,7 @@ async def ingest_question(
                 difficulty_level=difficulty_level,
                 rationale=rationale,
                 primary_taxonomy_node_id=primary_taxonomy_node_id,
+                curriculum_node_id=curriculum_node_id,
                 exam_framework_tags=exam_framework_tags,
                 rights_status=rights_status,
                 asset_ids=figure_asset_ids,
@@ -1203,6 +1275,23 @@ async def ingest_question(
             if exc.code == "STABLE_CODE_TAKEN":
                 continue
             raise
+        await enqueue(
+            session,
+            EventEnvelopeContract(
+                event_type=EVENT_DRAFT_INGESTED,
+                tenant_id=tenant_id,
+                aggregate_type="question",
+                aggregate_id=question.id,
+                correlation_id=correlation_id,
+                payload=QuestionDraftIngestedPayload(
+                    tenant_id=tenant_id,
+                    question_id=question.id,
+                    version_id=version.id,
+                    stable_code=question.stable_code,
+                    source_asset_id=source_asset_id,
+                ).model_dump(mode="json"),
+            ),
+        )
         return IngestedQuestion(question=question, version=version, created=True)
     raise QuestionConflictError("STABLE_CODE_TAKEN", f"stable_code {stable_code!r} is taken twice over")
 

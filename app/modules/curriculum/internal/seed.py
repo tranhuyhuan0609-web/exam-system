@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.k12_curriculum_data import get_master_k12_catalog
+from app.modules.curriculum.internal.default_dangs import DEFAULT_KNTT_DANGS
 from app.modules.curriculum.internal.models import (
     CurriculumNode,
     CurriculumVersion,
@@ -23,8 +24,10 @@ from app.modules.curriculum.internal.service import (
 )
 from app.modules.taxonomy.public import (
     TaxonomyNodeRecord,
+    create_node_version,
     create_taxonomy_node,
     get_node_by_code,
+    list_taxonomy_hints,
     normalize_ltree_label,
 )
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
@@ -285,6 +288,47 @@ async def seed_kntt_math_physics(session: AsyncSession) -> SeedKnttResult:
         curriculum_nodes_created=cn_created,
         mappings_created=map_created,
     )
+
+
+async def seed_kntt_default_dangs(session: AsyncSession) -> int:
+    """Ensure standard `SKILL` (`Dạng`) children exist under KNTT Math & Physics lessons in SYSTEM_PUBLIC."""
+    existing = await list_taxonomy_hints(session, root_path="k12", limit=2000)
+    by_cp = {n.code_path: n for n in existing if n.code_path}
+    created = 0
+    for lesson_cp, dangs in DEFAULT_KNTT_DANGS.items():
+        parent_view = by_cp.get(lesson_cp)
+        if parent_view is None:
+            continue
+        parent = await get_node_by_code(session, code=parent_view.code, tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+        if parent is None:
+            continue
+        for slug, name in dangs:
+            skill_code = f"{parent.code}.{slug}"
+            existing_skill = await get_node_by_code(session, code=skill_code, tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+            if existing_skill is not None:
+                if not existing_skill.is_active:
+                    from sqlalchemy import text as _text
+
+                    await session.execute(
+                        _text("UPDATE taxonomy_nodes SET is_active = true WHERE id = :id"),
+                        {"id": existing_skill.id},
+                    )
+                    await create_node_version(
+                        session,
+                        taxonomy_node_id=existing_skill.id,
+                        name=name,
+                    )
+                    created += 1
+                continue
+            _node, added = await _ensure_taxonomy_node(
+                session,
+                code=skill_code,
+                node_type="SKILL",
+                name=name,
+                parent=parent,
+            )
+            created += added
+    return created
 
 
 async def _cli_main() -> None:

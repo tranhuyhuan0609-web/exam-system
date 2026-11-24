@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useEffect, useMemo, useState } from "react";
 import { getProblemReason, hasAuthToken } from "@/lib/auth-client";
-import { triggerBlobDownload, workspaceCall, workspaceDownloadBlob } from "@/lib/workspace-api";
+import { fetchAllTaxonomyNodes, triggerBlobDownload, workspaceCall, workspaceDownloadBlob } from "@/lib/workspace-api";
 
 export interface BulkImportOptionItem {
   readonly key: string;
@@ -87,15 +87,13 @@ export function BulkImportTemplatePanel({ fetchFn, apiBase = "" }: BulkImportTem
   useEffect(() => {
     if (!hasAuthToken() && !fetchFn) return;
     let active = true;
-    void workspaceCall<{ items?: readonly { id: string; name: string; code_path?: string }[] }>({
-      url: "/api/v1/taxonomy/nodes?limit=50",
-      method: "GET",
+    void fetchAllTaxonomyNodes<{ id: string; name: string; code_path?: string }>({
       fetchFn,
       apiBase,
-      redirectOn401: false,
+      limit: 100,
     }).then((res) => {
-      if (!active || !res.ok || !Array.isArray(res.data?.items)) return;
-      setTaxonomyNodes(res.data.items);
+      if (!active || !res.ok) return;
+      setTaxonomyNodes(res.items);
     });
     return () => {
       active = false;

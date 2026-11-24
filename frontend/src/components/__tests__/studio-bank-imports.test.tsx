@@ -5,6 +5,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import HomePage from "@/app/page";
 import { LiveWorkspacePanel } from "@/components/auth/LiveWorkspacePanel";
+import { EnterExamByCodeShell } from "@/components/exam-room/EnterExamByCodeShell";
 import { StudioHeader } from "@/components/studio/StudioHeader";
 import { QuestionBankShell } from "@/components/studio-bank/QuestionBankShell";
 import { ImportsHubShell } from "@/components/studio-imports/ImportsHubShell";
@@ -1200,5 +1201,442 @@ describe("V1 Migration Teacher Readiness Fixes (Matrix AI Gap Filler & Class CSV
       URL.revokeObjectURL = prevRevoke;
       anchorClickSpy.mockRestore();
     }
+  });
+});
+
+describe("Hierarchical Taxonomy Selector & Breadcrumbs", () => {
+  it("drills down Lớp -> Chương -> Bài -> Dạng cleanly, sorts naturally, and renders clickable card breadcrumbs", async () => {
+    signInTeacher();
+    const tMath = "10000000-0000-4000-8000-000000000001";
+    const tToan10 = "10000000-0000-4000-8000-000000000002";
+    const tC1 = "10000000-0000-4000-8000-000000000003";
+    const tC2 = "10000000-0000-4000-8000-000000000004";
+    const tB1 = "10000000-0000-4000-8000-000000000005";
+    const tB2 = "10000000-0000-4000-8000-000000000006";
+    const tB10 = "10000000-0000-4000-8000-000000000007";
+    const tD1 = "10000000-0000-4000-8000-000000000008";
+    const tLegacy = "10000000-0000-4000-8000-000000000099";
+
+    const questionCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: tLegacy, parent_id: null, code: "CONG_NGHE_6", name: "Công nghệ 6", node_type: "SUBJECT", code_path: "CONG_NGHE_6" },
+              { id: tMath, parent_id: null, code: "k12.math", name: "Toán học", node_type: "SUBJECT", code_path: "k12.math" },
+              { id: tToan10, parent_id: tMath, code: "toan-10", name: "Toán 10", node_type: "TOPIC", code_path: "k12.math.toan_10" },
+              { id: tC1, parent_id: tToan10, code: "toan-10.c1", name: "Chương 1: Mệnh đề", node_type: "TOPIC", code_path: "k12.math.toan_10.c1" },
+              { id: tC2, parent_id: tToan10, code: "toan-10.c2", name: "Chương 2: BPT", node_type: "TOPIC", code_path: "k12.math.toan_10.c2" },
+              { id: tB10, parent_id: tC1, code: "toan-10.c1.b10", name: "Bài 10: Bổ sung", node_type: "CONCEPT", code_path: "k12.math.toan_10.c1.b10" },
+              { id: tB2, parent_id: tC1, code: "toan-10.c1.b2", name: "Bài 2: Tập hợp", node_type: "CONCEPT", code_path: "k12.math.toan_10.c1.b2" },
+              { id: tB1, parent_id: tC1, code: "toan-10.c1.b1", name: "Bài 1: Mệnh đề", node_type: "CONCEPT", code_path: "k12.math.toan_10.c1.b1" },
+              { id: tD1, parent_id: tB1, code: "toan-10.c1.b1.d1", name: "Dạng 1: Nhận diện", node_type: "SKILL", code_path: "k12.math.toan_10.c1.b1.d1" },
+            ],
+            next_cursor: null,
+            has_more: false,
+            limit: 100,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.startsWith("/api/v1/questions")) {
+        questionCalls.push(url);
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "qqqq0001-0000-4000-8000-000000000001",
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "TENANT_PRIVATE",
+                stable_code: "GDRIVE-T10-Q001",
+                item_type: "SINGLE_CHOICE",
+                primary_taxonomy_node_id: tD1,
+                curriculum_node_id: null,
+                exam_framework_tags: ["THPTQG_2025"],
+                difficulty_level: "NB",
+                current_version_id: "vvvv0001-0000-4000-8000-000000000001",
+                acquisition_status: "NORMALIZED",
+                verification_status: "UNCHECKED",
+                rights_status: "PENDING_REVIEW",
+                publication_status: "DRAFT",
+                access_tier: "FREE",
+                created_at: "2026-11-20T10:00:00Z",
+                version_id: "vvvv0001-0000-4000-8000-000000000001",
+                version_no: 1,
+                is_immutable: false,
+                stimulus_id: null,
+                stem_text: "Câu nào là mệnh đề?",
+                options: [{ key: "A", text: "1 + 1 = 2" }],
+              },
+            ],
+            next_cursor: null,
+            has_more: false,
+            limit: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+
+    // Card topic badge displays full ancestor chain Toán 10 › Chương 1 › Bài 1 › Dạng 1
+    const badge = await screen.findByTestId("qb-card-topic-GDRIVE-T10-Q001");
+    expect(badge.textContent).toContain("Toán 10");
+    expect(badge.textContent).toContain("Chương 1: Mệnh đề");
+    expect(badge.textContent).toContain("Bài 1: Mệnh đề");
+    expect(badge.textContent).toContain("Dạng 1: Nhận diện");
+
+    // Step 1: Select Lớp 10 -> enables Môn (filtered to grade 10 only), then drill down Toán 10 -> Chương 1 -> Bài 1 -> Dạng 1
+    const gradeLevelSelect = screen.getByTestId("qb-taxonomy-grade-select") as HTMLSelectElement;
+    expect(Array.from(gradeLevelSelect.options).map((o) => o.textContent)).toEqual(["Tất cả lớp", "Lớp 10"]);
+    const subjectSelect = screen.getByTestId("qb-taxonomy-select") as HTMLSelectElement;
+    expect(subjectSelect.disabled).toBe(true);
+
+    fireEvent.change(gradeLevelSelect, { target: { value: "10" } });
+    expect(subjectSelect.disabled).toBe(false);
+    expect(Array.from(subjectSelect.options).map((o) => o.textContent)).toEqual(["Tất cả môn", "Toán 10"]);
+
+    fireEvent.change(subjectSelect, { target: { value: tToan10 } });
+    await waitFor(() => expect(questionCalls.some((u) => u.includes(`taxonomy_node_id=${tToan10}`))).toBe(true));
+
+    const chapterSelect = screen.getByTestId("qb-taxonomy-chapter-select") as HTMLSelectElement;
+    expect(chapterSelect.disabled).toBe(false);
+    fireEvent.change(chapterSelect, { target: { value: tC1 } });
+    await waitFor(() => expect(questionCalls.some((u) => u.includes(`taxonomy_node_id=${tC1}`))).toBe(true));
+
+    // Natural sort order for Bài 1, Bài 2, Bài 10
+    const lessonSelect = screen.getByTestId("qb-taxonomy-lesson-select") as HTMLSelectElement;
+    expect(Array.from(lessonSelect.options).map((o) => o.textContent)).toEqual([
+      "Tất cả bài",
+      "Bài 1: Mệnh đề",
+      "Bài 2: Tập hợp",
+      "Bài 10: Bổ sung",
+    ]);
+    fireEvent.change(lessonSelect, { target: { value: tB1 } });
+    await waitFor(() => expect(questionCalls.some((u) => u.includes(`taxonomy_node_id=${tB1}`))).toBe(true));
+
+    const skillSelect = screen.getByTestId("qb-taxonomy-skill-select") as HTMLSelectElement;
+    fireEvent.change(skillSelect, { target: { value: tD1 } });
+    await waitFor(() => expect(questionCalls.some((u) => u.includes(`taxonomy_node_id=${tD1}`))).toBe(true));
+
+    // Clearing Dạng falls back cleanly to Bài 1
+    fireEvent.change(skillSelect, { target: { value: "" } });
+    expect((screen.getByTestId("qb-taxonomy-lesson-select") as HTMLSelectElement).value).toBe(tB1);
+  });
+
+  it("allows PLATFORM_ADMIN to verify & clear rights before bulk publishing", async () => {
+    const adminJwt = encodeFakeJwt({
+      sub: "11111111-1111-4111-8111-111111111111",
+      tenant_id: "22222222-2222-4222-8222-222222222222",
+      membership_id: "33333333-3333-4333-8333-333333333333",
+      roles: ["PLATFORM_ADMIN"],
+      entitlement_tier: "TEACHER_PRO",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    setAuthSession(buildSessionFromRawToken(adminJwt)!);
+
+    const qId = "aaaa1111-0000-4000-8000-000000000001";
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calledUrls.push(url);
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null, has_more: false, limit: 100 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/questions?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: qId,
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "TENANT_PRIVATE",
+                stable_code: "GDRIVE-GATE-001",
+                item_type: "SINGLE_CHOICE",
+                primary_taxonomy_node_id: null,
+                curriculum_node_id: null,
+                exam_framework_tags: ["THPTQG_2025"],
+                difficulty_level: "TH",
+                current_version_id: null,
+                acquisition_status: "NORMALIZED",
+                verification_status: "UNCHECKED",
+                rights_status: "PENDING_REVIEW",
+                publication_status: "DRAFT",
+                access_tier: "FREE",
+                created_at: "2026-11-21T00:00:00Z",
+                version_id: "vvvv1111-0000-4000-8000-000000000001",
+                version_no: 1,
+                is_immutable: false,
+                stimulus_id: null,
+                stem_text: "Câu hỏi nháp chờ duyệt",
+                options: [{ key: "A", text: "1" }],
+              },
+            ],
+            next_cursor: null,
+            has_more: false,
+            limit: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/api/v1/questions/${qId}/rights`)) {
+        return new Response(
+          JSON.stringify({ verification_status: "UNCHECKED", rights_status: "ALLOWED_DERIVATIVE" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/api/v1/questions/${qId}/verify`)) {
+        return new Response(
+          JSON.stringify({ verification_status: "VERIFIED", rights_status: "ALLOWED_DERIVATIVE" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+    const checkbox = await screen.findByTestId("qb-select-checkbox-GDRIVE-GATE-001");
+    fireEvent.click(checkbox);
+
+    const approveBtn = screen.getByTestId("qb-bulk-approve-btn");
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.endsWith(`/api/v1/questions/${qId}/rights`))).toBe(true);
+      expect(calledUrls.some((u) => u.endsWith(`/api/v1/questions/${qId}/verify`))).toBe(true);
+    });
+    await waitFor(() => {
+      const axes = screen.getByTestId("qb-card-axes-GDRIVE-GATE-001").textContent ?? "";
+      expect(axes).toContain("VERIFIED");
+      expect(axes).toContain("ALLOWED_DERIVATIVE");
+    });
+  });
+
+  it("supports dual ALSO_ESSAY badge and interactive DRAG_DROP filter + chip placement", async () => {
+    const adminJwt = encodeFakeJwt({
+      sub: "11111111-1111-4111-8111-111111111111",
+      tenant_id: "22222222-2222-4222-8222-222222222222",
+      membership_id: "33333333-3333-4333-8333-333333333333",
+      roles: ["PLATFORM_ADMIN"],
+      entitlement_tier: "TEACHER_PRO",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    setAuthSession(buildSessionFromRawToken(adminJwt)!);
+
+    const calledUrls: string[] = [];
+    const ddId = "dddd1111-0000-4000-8000-000000000001";
+    const dualId = "dddd2222-0000-4000-8000-000000000002";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.startsWith("/api/v1/taxonomy/nodes")) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null, has_more: false, limit: 100 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/questions?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: dualId,
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "TENANT_PRIVATE",
+                stable_code: "GDRIVE-DUAL-001",
+                item_type: "SHORT_NUMERIC",
+                primary_taxonomy_node_id: null,
+                curriculum_node_id: null,
+                exam_framework_tags: ["SGK_KNTT", "ALSO_ESSAY"],
+                difficulty_level: "VD",
+                current_version_id: "vvvv1111-0000-4000-8000-000000000010",
+                acquisition_status: "NORMALIZED",
+                verification_status: "VERIFIED",
+                rights_status: "ALLOWED_DERIVATIVE",
+                publication_status: "PUBLISHED",
+                access_tier: "FREE",
+                created_at: "2026-11-21T00:00:00Z",
+                version_id: "vvvv1111-0000-4000-8000-000000000010",
+                version_no: 1,
+                is_immutable: true,
+                stimulus_id: null,
+                stem_text: "Có bao nhiêu giá trị nguyên của m?",
+                options: [],
+              },
+              {
+                id: ddId,
+                tenant_id: "22222222-2222-4222-8222-222222222222",
+                visibility_scope: "TENANT_PRIVATE",
+                stable_code: "GDRIVE-DD-001",
+                item_type: "ESSAY",
+                primary_taxonomy_node_id: null,
+                curriculum_node_id: null,
+                exam_framework_tags: ["SGK_KNTT", "DRAG_DROP"],
+                difficulty_level: "NB",
+                current_version_id: "vvvv1111-0000-4000-8000-000000000020",
+                acquisition_status: "NORMALIZED",
+                verification_status: "VERIFIED",
+                rights_status: "ALLOWED_DERIVATIVE",
+                publication_status: "PUBLISHED",
+                access_tier: "FREE",
+                created_at: "2026-11-21T00:00:00Z",
+                version_id: "vvvv1111-0000-4000-8000-000000000020",
+                version_no: 1,
+                is_immutable: true,
+                stimulus_id: null,
+                stem_text: "Hãy điền từ thích hợp:",
+                options: [],
+              },
+            ],
+            next_cursor: null,
+            has_more: false,
+            limit: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/api/v1/questions/${ddId}`)) {
+        return new Response(
+          JSON.stringify({
+            question: {
+              id: ddId,
+              tenant_id: "22222222-2222-4222-8222-222222222222",
+              visibility_scope: "TENANT_PRIVATE",
+              stable_code: "GDRIVE-DD-001",
+              item_type: "ESSAY",
+              primary_taxonomy_node_id: null,
+              curriculum_node_id: null,
+              exam_framework_tags: ["SGK_KNTT", "DRAG_DROP"],
+              difficulty_level: "NB",
+              current_version_id: "vvvv1111-0000-4000-8000-000000000020",
+              acquisition_status: "NORMALIZED",
+              verification_status: "VERIFIED",
+              rights_status: "ALLOWED_DERIVATIVE",
+              publication_status: "PUBLISHED",
+              access_tier: "FREE",
+              created_at: "2026-11-21T00:00:00Z",
+            },
+            shown_version: {
+              id: "vvvv1111-0000-4000-8000-000000000020",
+              version_no: 1,
+              stem: {
+                text: "Hãy điền từ thích hợp:",
+                drag_drop: {
+                  kind: "FILL_BLANK",
+                  bank: ["thực nghiệm", "lí thuyết"],
+                  slots: [{ key: "a", prompt: "Phương pháp {{blank}} có tính quyết định." }],
+                },
+              },
+              options: [],
+              is_immutable: true,
+              content_hash: "h1",
+              change_reason: "init",
+              created_at: "2026-11-21T00:00:00Z",
+            },
+            versions: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+    const dualCard = await screen.findByTestId("qb-card-GDRIVE-DUAL-001");
+    expect(dualCard.textContent).toContain("+ Tự luận");
+    const ddCard = await screen.findByTestId("qb-card-GDRIVE-DD-001");
+    expect(ddCard.textContent).toContain("Kéo thả (Điền từ / Nối bảng)");
+
+    fireEvent.click(ddCard);
+    const chip0 = await screen.findByTestId("dragdrop-chip-0");
+    const slotA = await screen.findByTestId("dragdrop-slot-a");
+    fireEvent.click(chip0);
+    fireEvent.click(slotA);
+    expect(slotA.textContent).toContain("thực nghiệm");
+
+    fireEvent.change(screen.getByTestId("qb-item-type-select"), { target: { value: "DRAG_DROP" } });
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes("tag=DRAG_DROP"))).toBe(true);
+    });
+  });
+
+  it("blocks TEACHER-only session from QuestionBankShell without fetching /api/v1/questions", async () => {
+    signInTeacher(["TEACHER"]);
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      calledUrls.push(String(input));
+      return new Response("{}", { status: 403 });
+    });
+
+    render(<QuestionBankShell fetchFn={fetchMock as unknown as typeof fetch} />);
+    const blocked = await screen.findByTestId("question-bank-forbidden");
+    expect(blocked.textContent).toContain("403");
+    expect(calledUrls.some((u) => u.includes("/api/v1/questions"))).toBe(false);
+  });
+
+  it("EnterExamByCodeShell resolves teacher share_code and starts exam session", async () => {
+    signInTeacher(["LEARNER"]);
+    const paperId = "99999999-9999-4999-8999-999999999999";
+    const attemptId = "88888888-8888-4888-8888-888888888888";
+    const onOpenAttempt = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/assessments/by-code/K9M4P7Q2") {
+        return new Response(
+          JSON.stringify({
+            id: paperId,
+            title: "Đề kiểm tra riêng của GV",
+            subject_code: "MATH",
+            grade_band: "GRADE_12",
+            exam_type_code: "QUIZ",
+            visibility_scope: "TEACHER_PRIVATE",
+            access_tier: "FREE",
+            share_code: "K9M4P7Q2",
+            publication_status: "PUBLISHED",
+            duration_seconds: 1800,
+            question_count: 10,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/v1/exam-sessions/start" && (init?.method ?? "GET") === "POST") {
+        return new Response(
+          JSON.stringify({
+            attempt_id: attemptId,
+            assessment_version_id: "77777777-7777-4777-8777-777777777777",
+            status: "IN_PROGRESS",
+            started_at: "2026-11-23T12:00:00Z",
+            deadline_at: "2026-11-23T12:30:00Z",
+            submitted_at: null,
+            duration_seconds: 1800,
+            resumed: false,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    render(
+      <EnterExamByCodeShell
+        code="K9M4P7Q2"
+        fetchFn={fetchMock as unknown as typeof fetch}
+        onOpenAttempt={onOpenAttempt}
+      />,
+    );
+    const card = await screen.findByTestId("enter-exam-paper-card");
+    expect(card.textContent).toContain("Đề kiểm tra riêng của GV");
+    fireEvent.click(screen.getByTestId("enter-exam-start-btn"));
+    await waitFor(() => {
+      expect(onOpenAttempt).toHaveBeenCalledWith(attemptId);
+    });
   });
 });

@@ -6,9 +6,10 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 import uuid
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -786,14 +787,23 @@ async def list_document_versions(
 def _build_artifact_from_plain_text(plain_text: str) -> PdfExtractionArtifact:
     if not plain_text.strip():
         return PdfExtractionArtifact(pages=(), sections=(), raw_line_count=0)
-    y = 40.0
-    lines_with_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+    # Keep virtual A4 coordinates inside [70, 760] so no real line falls into PDF header/footer margins
+    pages_lines: list[tuple[float, float, list[tuple[str, tuple[float, float, float, float]]]]] = []
+    cur_lines: list[tuple[str, tuple[float, float, float, float]]] = []
+    y = 70.0
     for raw_line in plain_text.splitlines():
         txt = raw_line.strip()
-        if txt:
-            lines_with_boxes.append((txt, (40.0, y, 555.0, y + 12.0)))
-            y += 15.0
-    return extract_exam_from_text_lines([(595.0, max(842.0, y + 40.0), lines_with_boxes)])
+        if not txt:
+            continue
+        if y > 760.0:
+            pages_lines.append((595.0, 842.0, cur_lines))
+            cur_lines = []
+            y = 70.0
+        cur_lines.append((txt, (40.0, y, 555.0, y + 12.0)))
+        y += 15.0
+    if cur_lines:
+        pages_lines.append((595.0, 842.0, cur_lines))
+    return extract_exam_from_text_lines(pages_lines)
 
 
 def extract_exam_structure_from_asset(*, mime_type: str, filename: str, raw_bytes: bytes) -> PdfExtractionArtifact:
@@ -801,16 +811,136 @@ def extract_exam_structure_from_asset(*, mime_type: str, filename: str, raw_byte
 
     The same reader the BBox review uses; the PDF rendered from a Word file is dropped (only questions are wanted).
     """
-    artifact, _rendered = _build_artifact_for_asset(mime_type=mime_type, filename=filename, raw_bytes=raw_bytes)
+    artifact, _rendered = _build_artifact_for_asset(
+        mime_type=mime_type, filename=filename, raw_bytes=raw_bytes, need_rendered_pdf=False
+    )
     return artifact
 
 
+def extract_exam_structure_and_pdf_from_asset(
+    *,
+    mime_type: str,
+    filename: str,
+    raw_bytes: bytes,
+) -> tuple[PdfExtractionArtifact, bytes | None]:
+    """Extract structured questions and retain the rendered PDF bytes produced for Office/image uploads."""
+    return _build_artifact_for_asset(mime_type=mime_type, filename=filename, raw_bytes=raw_bytes)
+
+
 def _rendered_text_is_unusable(artifact: PdfExtractionArtifact) -> bool:
-    """No question found in a Word file's PDF, or glyphs without Unicode in what was found."""
+    """No question found in a Word file's PDF, or widespread `(cid:...)` encoding collapse (>= 25% of questions)."""
     questions = [q for sec in artifact.sections for q in sec.questions]
     if not questions:
         return True
-    return any("(cid:" in q.stem_md or any("(cid:" in str(o) for o in q.options_md) for q in questions)
+    cid_qs = sum(
+        1
+        for q in questions
+        if "(cid:" in q.stem_md or any("(cid:" in str(o) for o in q.options_md)
+    )
+    return cid_qs * 4 >= len(questions)
+
+
+def _align_fallback_bboxes(
+    pdf_artifact: PdfExtractionArtifact,
+    fallback: PdfExtractionArtifact,
+) -> PdfExtractionArtifact:
+    """Transfer true physical `(page_number, bbox_json, figure_bboxes)` from rendered PDF onto plain-text fallback
+    questions so `pictures_for` never crops the wrong page/question when LibreOffice hits `(cid:...)` collapse."""
+    pdf_qs = [q for sec in pdf_artifact.sections for q in sec.questions]
+    fb_qs = [q for sec in fallback.sections for q in sec.questions]
+    if not fb_qs:
+        return fallback
+    if not pdf_qs:
+        cleared_secs = tuple(
+            ExtractedSectionDraft(
+                section_code=sec.section_code,
+                title=sec.title,
+                questions=tuple(replace(q, bbox_json={}, figure_bboxes=()) for q in sec.questions),
+            )
+            for sec in fallback.sections
+        )
+        return PdfExtractionArtifact(
+            pages=pdf_artifact.pages or fallback.pages,
+            sections=cleared_secs,
+            raw_line_count=fallback.raw_line_count,
+        )
+
+    def _lbl_key(raw: str | None) -> str:
+        return " ".join((raw or "").strip().lower().split())
+
+    def _stem_words(raw: str | None) -> set[str]:
+        return set(re.findall(r"[^\W\d_]{2,}|\d+", (raw or "").lower()))
+
+    aligned_by_id: dict[int, ExtractedQuestionDraft] = {}
+    if len(pdf_qs) == len(fb_qs):
+        for fb_q, pdf_q in zip(fb_qs, pdf_qs, strict=True):
+            aligned_by_id[id(fb_q)] = replace(
+                fb_q,
+                page_number=pdf_q.page_number,
+                bbox_json=dict(pdf_q.bbox_json),
+                figure_bboxes=pdf_q.figure_bboxes,
+            )
+    else:
+        used_pdf_ids: set[int] = set()
+        for fb_q in fb_qs:
+            fb_lbl = _lbl_key(fb_q.original_question_label)
+            fb_words = _stem_words(fb_q.stem_md[:180])
+            best_pq: ExtractedQuestionDraft | None = None
+            best_score = -1.0
+            for pq in pdf_qs:
+                if id(pq) in used_pdf_ids:
+                    continue
+                if fb_lbl and _lbl_key(pq.original_question_label) != fb_lbl:
+                    continue
+                pw = _stem_words(pq.stem_md[:180])
+                overlap = (len(fb_words & pw) / max(len(fb_words), 1)) if fb_words and pw else 0.0
+                if overlap > best_score:
+                    best_score = overlap
+                    best_pq = pq
+            if best_pq is not None and (best_score >= 0.35 or not fb_words):
+                used_pdf_ids.add(id(best_pq))
+                aligned_by_id[id(fb_q)] = replace(
+                    fb_q,
+                    page_number=best_pq.page_number,
+                    bbox_json=dict(best_pq.bbox_json),
+                    figure_bboxes=best_pq.figure_bboxes,
+                )
+            else:
+                aligned_by_id[id(fb_q)] = replace(fb_q, bbox_json={}, figure_bboxes=())
+
+    new_sections = tuple(
+        ExtractedSectionDraft(
+            section_code=sec.section_code,
+            title=sec.title,
+            questions=tuple(aligned_by_id.get(id(q), q) for q in sec.questions),
+        )
+        for sec in fallback.sections
+    )
+    return PdfExtractionArtifact(
+        pages=pdf_artifact.pages or fallback.pages,
+        sections=new_sections,
+        raw_line_count=fallback.raw_line_count,
+    )
+
+
+# Markup of a Word file whose content is not all in its XML text: MathType/OLE objects (their digits are pictures),
+# drawings, VML pictures and text boxes. Only the PDF LibreOffice renders shows them, and cuts their figures out.
+_DOCX_VISUAL_MARKUP = (b"<w:object", b"<o:OLEObject", b"<w:drawing", b"<v:imagedata", b"<w:pict", b"<w:txbxContent")
+
+
+def docx_is_text_only(raw_bytes: bytes) -> bool:
+    """True for a Word file of text, tables and Word (OMML) equations only: no embedded object, picture or drawing.
+    Its questions read from the OOXML alone, so the LibreOffice conversion (15-25 s a file) can be skipped. A file
+    that cannot be opened is never text only (the usual path decides)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            names = zf.namelist()
+            if any(n.startswith(("word/embeddings/", "word/media/")) for n in names):
+                return False
+            document = zf.read("word/document.xml")
+    except (zipfile.BadZipFile, KeyError, OSError, ValueError):
+        return False
+    return not any(tag in document for tag in _DOCX_VISUAL_MARKUP)
 
 
 def _build_artifact_for_asset(
@@ -818,11 +948,13 @@ def _build_artifact_for_asset(
     mime_type: str,
     filename: str,
     raw_bytes: bytes,
+    need_rendered_pdf: bool = True,
 ) -> tuple[PdfExtractionArtifact, bytes | None]:
     """Extract structured questions/pages for PDF, DOCX, DOC, or raster photo bytes.
 
     Returns `(artifact, rendered_pdf_bytes)` where `rendered_pdf_bytes` is non-None when a non-PDF asset
-    was converted to PDF so downstream BBox Reviewer can rasterize pages uniformly.
+    was converted to PDF so downstream BBox Reviewer can rasterize pages uniformly. A caller that only wants the
+    questions (`need_rendered_pdf=False`) gets a text-only Word file read from its OOXML, without LibreOffice.
     """
     if mime_type == PDF_MIME:
         artifact = extract_pdf_exam_structure(raw_bytes)
@@ -844,7 +976,8 @@ def _build_artifact_for_asset(
         return artifact, None
 
     if mime_type in (DOCX_MIME, DOC_MIME):
-        rendered_pdf = convert_office_bytes_to_pdf(raw_bytes, filename=filename)
+        text_only = mime_type == DOCX_MIME and not need_rendered_pdf and docx_is_text_only(raw_bytes)
+        rendered_pdf = None if text_only else convert_office_bytes_to_pdf(raw_bytes, filename=filename)
         if mime_type == DOCX_MIME:
             hdc_rows = extract_docx_hdc_questions(raw_bytes)
             if hdc_rows:
@@ -906,13 +1039,24 @@ def _build_artifact_for_asset(
 
         if rendered_pdf:
             artifact = extract_pdf_exam_structure(rendered_pdf)
-            # LibreOffice may export Vietnamese with glyphs that carry no Unicode ("Câ(cid:3)u", "Dâp ân"): then no
-            # question is found, or broken text is. The Word file's own text is read instead (its formulas come from
-            # pandoc, `read_docx_formulas`); the rendered PDF is kept for the page pictures.
-            if mime_type == DOCX_MIME and _rendered_text_is_unusable(artifact):
+            # LibreOffice PDFs can lose Unicode glyphs or drop questions inside Word tables/margins.
+            # Prefer clean OOXML fallback whenever it recovers more questions or more T/F / short-answer items, while
+            # aligning physical `(page_number, bbox_json, figure_bboxes)` from the rendered PDF by label+stem overlap.
+            if mime_type == DOCX_MIME:
                 fallback = _build_artifact_from_plain_text(extract_docx_plain_text(raw_bytes))
-                if any(sec.questions for sec in fallback.sections):
-                    return fallback, rendered_pdf
+                fb_qs = [q for sec in fallback.sections for q in sec.questions]
+                pdf_qs = [q for sec in artifact.sections for q in sec.questions]
+                if fb_qs and (
+                    _rendered_text_is_unusable(artifact)
+                    or len(fb_qs) > len(pdf_qs)
+                    or sum(1 for q in fb_qs if q.item_type == "CLUSTER_TRUE_FALSE")
+                    > sum(1 for q in pdf_qs if q.item_type == "CLUSTER_TRUE_FALSE")
+                    or sum(1 for q in fb_qs if q.item_type == "SHORT_NUMERIC")
+                    > sum(1 for q in pdf_qs if q.item_type == "SHORT_NUMERIC")
+                    or sum(1 for q in fb_qs if q.item_type == "SINGLE_CHOICE")
+                    > sum(1 for q in pdf_qs if q.item_type == "SINGLE_CHOICE")
+                ):
+                    return _align_fallback_bboxes(artifact, fallback), rendered_pdf
             return artifact, rendered_pdf
 
         if mime_type == DOCX_MIME:

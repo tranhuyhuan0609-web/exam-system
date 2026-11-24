@@ -219,6 +219,55 @@ export async function workspaceDownloadBlob({
   }
 }
 
+export interface TaxonomyPageResponse<TNode> {
+  readonly items?: readonly TNode[];
+  readonly next_cursor?: string | null;
+  readonly has_more?: boolean;
+}
+
+/**
+ * Load every visible taxonomy node across paginated cursor pages so UI selectors and
+ * bank badges never drop Toán 12 / Vật lí nodes beyond page 1 (backend limit=100).
+ */
+export async function fetchAllTaxonomyNodes<TNode>({
+  fetchFn,
+  apiBase = "",
+  limit = 100,
+  maxPages = 30,
+}: {
+  fetchFn?: typeof fetch;
+  apiBase?: string;
+  limit?: number;
+  maxPages?: number;
+}): Promise<{ ok: boolean; items: TNode[]; error?: string }> {
+  const allItems: TNode[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const query: string = cursor
+      ? `/api/v1/taxonomy/nodes?limit=${limit}&cursor=${encodeURIComponent(cursor)}`
+      : `/api/v1/taxonomy/nodes?limit=${limit}`;
+    const res: WorkspaceCallResult<TaxonomyPageResponse<TNode>> = await workspaceCall<
+      TaxonomyPageResponse<TNode>
+    >({
+      url: query,
+      method: "GET",
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    });
+    if (!res.ok) {
+      return { ok: false, items: allItems, error: res.error };
+    }
+    const batch = res.data?.items ?? [];
+    allItems.push(...batch);
+    if (!res.data?.has_more || !res.data.next_cursor || batch.length === 0) {
+      break;
+    }
+    cursor = res.data.next_cursor;
+  }
+  return { ok: true, items: allItems };
+}
+
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   if (typeof window === "undefined" || typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
     return;

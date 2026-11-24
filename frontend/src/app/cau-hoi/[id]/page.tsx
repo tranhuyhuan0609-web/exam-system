@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import React from "react";
+import { DragDropQuestionWidget, resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { getBackendBaseUrl } from "@/lib/backend-proxy";
 
@@ -43,7 +44,7 @@ interface PublicQuestionDetailPayload {
   readonly shown_version: {
     readonly id: string;
     readonly version_no: number;
-    readonly stem?: { readonly text?: string; readonly media?: unknown };
+    readonly stem?: { readonly text?: string; readonly media?: unknown; readonly drag_drop?: unknown };
     readonly options?: readonly QuestionOption[];
     readonly created_at?: string;
   } | null;
@@ -384,8 +385,15 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-900">
-                  {ITEM_TYPE_LABELS[question.item_type] ?? question.item_type}
+                  {question.exam_framework_tags.includes("DRAG_DROP")
+                    ? "Kéo thả (Điền từ / Nối bảng)"
+                    : ITEM_TYPE_LABELS[question.item_type] ?? question.item_type}
                 </span>
+                {question.item_type === "SHORT_NUMERIC" && question.exam_framework_tags.includes("ALSO_ESSAY") && (
+                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold text-violet-900">
+                    + Tự luận
+                  </span>
+                )}
                 <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-800">
                   Mức độ: {DIFFICULTY_LABELS[question.difficulty_level] ?? question.difficulty_level}
                 </span>
@@ -442,6 +450,10 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
 
           <section aria-label="Nội dung câu hỏi" className="text-base leading-relaxed text-slate-900">
             <QuestionContent text={stemText} kind="stem" />
+            {(() => {
+              const dd = resolveDragDropSpec(payload.shown_version?.stem);
+              return dd ? <DragDropQuestionWidget spec={dd} questionKey={question.id} /> : null;
+            })()}
             {stemFigures.length > 0 && (
               <div className="mt-4 flex flex-col gap-3">
                 {stemFigures.map((fig) => (

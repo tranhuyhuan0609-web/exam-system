@@ -14,7 +14,7 @@ from fastapi import APIRouter, Header, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.contracts.delivery import SanitizedExamPaperContract
 from app.modules.delivery.internal.service import (
@@ -45,9 +45,16 @@ IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", min_lengt
 class StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    assessment_id: uuid.UUID
+    assessment_id: uuid.UUID | None = None
+    share_code: str | None = Field(default=None, min_length=4, max_length=20)
     # The class assignment this sitting belongs to (its gradebook reads it); omit for open practice.
     assignment_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _require_target(self) -> StartRequest:
+        if self.assessment_id is None and not (self.share_code and self.share_code.strip()):
+            raise ValueError("assessment_id or share_code is required")
+        return self
 
 
 class AttemptResponse(BaseModel):
@@ -151,12 +158,15 @@ async def post_start(body: StartRequest, request: Request, credentials: Optional
         return err
     assert actor is not None
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.EXAM_SESSION_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.EXAM_SESSION_RW, membership_id=actor.membership_id
+        ) as session:
             result = await start_exam_session(
                 session,
                 tenant_id=actor.tenant_id,
                 membership_id=actor.membership_id,
                 assessment_id=body.assessment_id,
+                share_code=body.share_code,
                 assignment_id=body.assignment_id,
                 correlation_id=correlation_id,
             )
@@ -184,7 +194,9 @@ async def get_attempts(
     if err is not None:
         return err
     assert actor is not None
-    async with tenant_transaction(actor.tenant_id, role=DbRole.EXAM_SESSION_RW) as session:
+    async with tenant_transaction(
+        actor.tenant_id, role=DbRole.EXAM_SESSION_RW, membership_id=actor.membership_id
+    ) as session:
         items = await list_attempts(session, membership_id=actor.membership_id, status=status_filter, limit=limit)
     return JSONResponse(
         content=jsonable_encoder(
@@ -215,7 +227,9 @@ async def get_paper(attempt_id: uuid.UUID, request: Request, credentials: Option
         return err
     assert actor is not None
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.EXAM_SESSION_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.EXAM_SESSION_RW, membership_id=actor.membership_id
+        ) as session:
             paper = await get_attempt_paper(session, attempt_id, membership_id=actor.membership_id)
     except (DeliveryNotFoundError, DeliveryForbiddenError, DeliveryConflictError) as exc:
         return _service_error(exc, request, correlation_id)
@@ -235,7 +249,9 @@ async def post_submit(
         return err
     assert actor is not None
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.EXAM_SESSION_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.EXAM_SESSION_RW, membership_id=actor.membership_id
+        ) as session:
             result = await submit_attempt(
                 session,
                 attempt_id,

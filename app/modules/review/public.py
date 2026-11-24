@@ -30,12 +30,21 @@ if TYPE_CHECKING:
     from app.modules.review.internal.service import (
         ReviewConflictError,
         ReviewNotFoundError,
+        approve_question_version,
         create_review_task,
         decide_review_task,
     )
 
 # The DB services are loaded on first use: the service imports audit, which imports this module's pure core.
-_SERVICE_EXPORTS = frozenset({"ReviewConflictError", "ReviewNotFoundError", "create_review_task", "decide_review_task"})
+_SERVICE_EXPORTS = frozenset(
+    {
+        "ReviewConflictError",
+        "ReviewNotFoundError",
+        "approve_question_version",
+        "create_review_task",
+        "decide_review_task",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
@@ -62,6 +71,7 @@ __all__ = [
     "ReviewTaskStatus",
     "RightsStatus",
     "VerificationStatus",
+    "approve_question_version",
     "assert_publish_allowed",
     "cancel_review_task",
     "claim_review_task",

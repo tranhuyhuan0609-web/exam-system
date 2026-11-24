@@ -52,7 +52,28 @@ _SECTION_HEADER_RE = re.compile(
     r"^\s*(?:PHẦN|PHAN|PART|Phần|Phan|Part)\s+([IVXLC]+|\d+)(?![A-Za-zÀ-ỹ])\s*[\.:\-–]?\s*(.*)$"
 )
 _STUDY_EXERCISE_ZONE_RE = re.compile(
-    r"^\s*(?:BÀI\s+TẬP\s+TỰ\s+LUẬN|BÀI\s+TẬP\s+TRẮC\s+NGHIỆM|BÀI\s+TẬP\s+RÈN\s+LUYỆN)\s*$",
+    r"^\s*(?:[A-Z]\.\s*)?(?:BÀI\s+TẬP\s+(?:TỰ\s+LUẬN|TRẮC\s+NGHIỆM|RÈN\s+LUYỆN|VẬN\s+DỤNG|LUYỆN\s+TẬP)|"
+    r"[IVX]+\s*(?:\.|[-–])\s*(?:BÀI\s+TẬP\s+(?:VÍ\s+DỤ|RÈN\s+LUYỆN|VẬN\s+DỤNG|LUYỆN\s+TẬP|TỰ\s+LUẬN|TRẮC\s+NGHIỆM)|"
+    r"ĐỀ\s+(?:KIỂM\s+TRA|ÔN\s+TẬP|LUYỆN\s+TẬP)).*|"
+    r"[IVX]*\d+\.\s*Trắc\s+nghiệm\s+(?:nhiều\s+lựa\s+chọn|đúng[\s/]*sai|trả\s+lời\s+ngắn).*|"
+    r"(?:Bài\s+tập\s+)?Dạng\s+\d+(?:\.\d+)?\s*[:.\-–].*)$",
+    re.IGNORECASE,
+)
+_SUBTOPIC_DANG_RE = re.compile(
+    r"^\s*(?:Bài\s+tập\s+)?(Dạng\s+\d+(?:\.\d+)?)\s*[:.\-–]?\s*(.*)$",
+    re.IGNORECASE,
+)
+_THEORY_BOUNDARY_RE = re.compile(
+    r"^\s*(?:Chủ\s+đề\s+\d+(?:\.\d+)?\b|[A-Z]\.\s*(?:TÓM\s+TẮT\s+LÝ\s+THUYẾT|KIẾN\s+THỨC\s+CẦN\s+NHỚ|LÝ\s+THUYẾT)|"
+    r"[IVX]+\.\s*(?:KIẾN\s+THỨC\s+CẦN\s+NHỚ|CÔNG\s+THỨC\s+NHANH)|PHƯƠNG\s+PHÁP\s+GIẢI)\b",
+    re.IGNORECASE,
+)
+_TF_HEADER_LINE_RE = re.compile(
+    r"^\s*[IVX]*2\.\s*Trắc\s+nghiệm\s+đúng[\s/]*sai\b|^\s*PHẦN\s+II\b.*đúng",
+    re.IGNORECASE,
+)
+_SHORT_HEADER_LINE_RE = re.compile(
+    r"^\s*[IVX]*3\.\s*Trắc\s+nghiệm\s+trả\s+lời\s+ngắn\b|^\s*PHẦN\s+III\b.*trả\s+lời\s+ngắn",
     re.IGNORECASE,
 )
 _ANSWER_BLOCK_RE = re.compile(
@@ -73,14 +94,47 @@ _END_EXAM_RE = re.compile(
     re.IGNORECASE,
 )
 _HEADER_WATERMARK_RE = re.compile(
-    r"^\s*(?:PRO\s*:\s*admin@|Trang\s+\d+\s*/\s*\d+|GV\.\s*Phan\s+Nhật\s+Linh|SĐT\s*:\s*0\d+)",
+    r"^\s*(?:PRO\s*:\s*admin@|(?:Trang|Page)\s+\d+(?:\s*(?:/|of)\s*\d+)?\s*$|GV\.\s*Phan\s+Nhật\s+Linh|SĐT\s*:\s*0\d+|TikTok\s*@\S+)",
+    re.IGNORECASE,
+)
+_EXAM_BOILERPLATE_RE = re.compile(
+    r"^\s*(?:MÔN\s*:\s*[A-ZÀ-Ỹ0-9\s\-]{2,40}$|Thời\s+gian\s+làm\s+bài\s*:.*|"
+    r"Họ(?:\s*,|\s+và)?\s+tên\s+(?:thí\s+sinh|học\s+sinh)\s*:.*|"
+    r"Lớp\s*:\s*[\.\u2026_\s\-]*$|Số\s+báo\s+danh\s*:\s*[\.\u2026_\s\-]*$|"
+    r"Mã\s+đề(?:\s+thi)?\s*[:.]?\s*(?:\d{2,4}|[\.\u2026_\s]*)$|"
+    r"Đề\s+(?:thi\s+)?gồm\s+(?:có\s+)?\d+\s+trang.*)",
+    re.IGNORECASE,
+)
+_STIMULUS_RANGE_RE = re.compile(
+    r"^\s*(?:Dữ\s+liệu(?:\s+dùng)?(?:\s+cho)?|"
+    r"Dùng\s+(?:thông\s+tin|dữ\s+liệu)\s+(?:sau\s+)?(?:cho|để\s+trả\s+lời)|"
+    r"Sử\s+dụng\s+(?:các\s+)?(?:thông\s+tin|dữ\s+liệu)\s+(?:sau\s+)?cho|"
+    r"Thông\s+tin\s+(?:chung\s+)?cho)\s+"
+    r"(?:các\s+)?[Cc]âu\s*(\d{1,3})\s*(?:[-–—,\s]+|và|&|đến)\s*(?:[Cc]âu\s*)?(\d{1,3})\s*[:.\-–]?\s*(.*)$",
+    re.IGNORECASE,
+)
+_SHORT_BOX_LINE_RE = re.compile(
+    r"^\s*(?:Đáp\s*án|Dap\s*an)\s*:\s*(-?(?:[\d,\.\-−]\s*){1,16})$",
     re.IGNORECASE,
 )
 _OFFICIAL_HEADER_MARKER_RE = re.compile(r"(?:KỲ\s+THI|ĐỀ\s+CHÍNH\s+THỨC|TRẠI\s+HÈ|SỞ\s+GIÁO\s+DỤC)", re.I)
 _POINTS_RE = re.compile(r"\(\s*(\d+(?:[.,]\d+)?)\s*(?:điểm|diem|pt|pts)\s*\)", re.IGNORECASE)
-_MCQ_OPTION_SPLIT_RE = re.compile(r"(?:^|\s)([A-D])\s*[\.\)](?=\s|$)")
-_MCQ_OPTION_TIGHT_RE = re.compile(r"(?:^|\s)([A-D])[\.\)](?=\s|$)")
-_SOLUTION_HEAD_RE = re.compile(r"^\s*(?:Lời\s+giải(?:\s+chi\s+tiết)?|Hướng\s+dẫn\s+giải)\s*[:.]?\s*$", re.IGNORECASE)
+_MCQ_OPTION_SPLIT_RE = re.compile(r"(?:^|(?<=[\s\.\)\]\}]))([A-D])\s*[\.\)](?=\s|$)")
+_MCQ_OPTION_TIGHT_RE = re.compile(r"(?:^|(?<=[\s\.\)\]\}]))([A-D])[\.\)](?=\s|$)")
+_SOLUTION_HEAD_RE = re.compile(
+    r"^\s*(?:Lời\s+giải(?:\s+chi\s+tiết)?|Hướng\s+dẫn(?:\s+giải)?|HD)\s*[:.]?\s*$",
+    re.IGNORECASE,
+)
+_INLINE_SOLUTION_SPLIT_RE = re.compile(
+    r"\s+(?:Hướng\s+dẫn(?:\s+giải)?|Lời\s+giải(?:\s+chi\s+tiết)?)\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+_INLINE_SECTION_SPLIT_RE = re.compile(
+    r"\s+(?=(?:Chủ\s+đề\s+\d+(?:\.\d+)?\.\s+|[IVX]*[123]\.\s*Trắc\s+nghiệm\s+"
+    r"(?:nhiều\s+lựa\s+chọn|đúng[\s/]*sai|trả\s+lời\s+ngắn)\b|"
+    r"(?:BÀI\s+TẬP\s+(?:TỰ\s+LUẬN|TRẮC\s+NGHIỆM|VẬN\s+DỤNG)|DẠNG\s+\d+(?:\.\d+)?\s*[:.\-–])))",
+    re.IGNORECASE,
+)
 _FILLED_ANSWER_RE = re.compile(r"[\d\s,.\-−/]{1,16}")  # the digits written in the answer boxes: "0 , 9 7"
 _TF_VERDICT_RE = re.compile(r"^\s*([a-d])\)\s*(Đúng|Sai)\b", re.IGNORECASE)
 _CHOSEN_OPTION_RE = re.compile(r"(?:\bChọn|Đáp\s*án(?:\s+đúng)?(?:\s+là)?)\s*[:\-]?\s*([A-D])\b")
@@ -278,6 +332,146 @@ def _normalize_line_text(text: str) -> str:
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
+_THEORY_CREDIT_LINE_RE = re.compile(
+    r"^\s*(?:TikTok\s*@?\S*|Facebook\s*:.*|Group\s*:.*|Biên\s*soạn\s*:.*|GV\s*[:.].*|Giáo\s*viên\s*soạn.*|"
+    r"(?:Page|Trang)\s+\d+(?:\s*(?:/|of)\s*\d+)?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def normalize_document_text(text: str) -> str:
+    """Repair legacy Symbol PUA glyphs and TCVN3 text line-by-line while dropping watermark/credit noise."""
+    if not text:
+        return ""
+    cleaned_lines: list[str] = []
+    for raw_line in text.replace("\r\n", "\n").splitlines():
+        line = _normalize_line_text(raw_line)
+        if not line:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+        if _HEADER_WATERMARK_RE.match(line) or _THEORY_CREDIT_LINE_RE.match(line):
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
+
+
+_PUNCT_ONLY_OPTION_RE = re.compile(r"[\s.…,_/\\-]+")
+_TF_TABLE_ROW_RE = re.compile(r"^\s*([a-d])[).]\s*(.*)$", re.IGNORECASE)
+_TABLE_BOUNDARY_CELL_RE = re.compile(
+    r"^\s*(?:[IVX]*[123]\.\s*Trắc\s+nghiệm\s+|Chủ\s+đề\s+\d+\.|Câu\s+\d+\s*[.:]|Đáp\s*án\s*:)",
+    re.IGNORECASE,
+)
+
+
+_TF_VERDICT_CELL_RE = re.compile(r"^(?:Đ|D|S|ĐÚNG|SAI|X|✓)$", re.IGNORECASE)
+
+
+def _parse_tf_table_full(
+    md_text: str,
+    *,
+    allow_partial: bool = False,
+) -> tuple[dict[str, str], str | None, list[str]] | None:
+    """Extract `({a..d: statement}, verdict_str_or_none, trailing_non_tf_lines)` from a Markdown table."""
+    lines = [ln.strip() for ln in md_text.splitlines() if ln.strip().startswith("|")]
+    min_lines = 1 if allow_partial else 4
+    if len(lines) < min_lines:
+        return None
+    header_cells = [c.strip().lower() for c in lines[0].strip("|").split("|")]
+    has_tf_header = any(
+        k in c for c in header_cells for k in ("đúng", "sai", "khẳng định", "mệnh đề", "phát biểu", "nội dung")
+    )
+    dung_idx = next((idx for idx, c in enumerate(header_cells) if "đúng" in c), None)
+    sai_idx = next((idx for idx, c in enumerate(header_cells) if "sai" in c), None)
+
+    found: dict[str, str] = {}
+    verdicts: dict[str, str] = {}
+    trailing: list[str] = []
+    in_trailing = False
+
+    start_idx = 1 if has_tf_header else 0
+    for ln in lines[start_idx:]:
+        if set(ln.replace("|", "").replace("-", "").replace(":", "").replace(" ", "")) == set():
+            continue
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if not cells:
+            continue
+        joined_row = " ".join(c for c in cells if c).strip()
+        if in_trailing or (set(found) == {"a", "b", "c", "d"} and _TABLE_BOUNDARY_CELL_RE.match(joined_row)):
+            in_trailing = True
+            if joined_row:
+                trailing.append(joined_row)
+            continue
+
+        matched_key: str | None = None
+        body = ""
+        verdict_cols = {i for i in (dung_idx, sai_idx) if i is not None}
+        for idx, cell in enumerate(cells):
+            m = _TF_TABLE_ROW_RE.match(cell)
+            bare_m = (
+                re.fullmatch(r"([a-d])", cell, re.IGNORECASE)
+                if m is None and idx <= 1 and (has_tf_header or len(cells) >= 3)
+                else None
+            )
+            if m is not None or bare_m is not None:
+                matched_key = (m.group(1) if m is not None else bare_m.group(1)).lower()
+                body = m.group(2).strip() if m is not None else ""
+                if not body:
+                    for next_idx in range(idx + 1, len(cells)):
+                        if next_idx in verdict_cols:
+                            continue
+                        cand = cells[next_idx].strip()
+                        if not cand:
+                            continue
+                        if not _TF_VERDICT_CELL_RE.fullmatch(cand):
+                            body = cand
+                        break
+                break
+        if matched_key is None:
+            continue
+
+        if body and not _PUNCT_ONLY_OPTION_RE.fullmatch(body) and not _TF_VERDICT_CELL_RE.fullmatch(body):
+            dup_prefix = re.match(rf"^\s*{re.escape(matched_key)}[).]\s+(.+)$", body, re.IGNORECASE)
+            if dup_prefix:
+                body = dup_prefix.group(1).strip()
+            found[matched_key] = body
+        elif has_tf_header or allow_partial:
+            # Do not treat pure 2-col Đ/S answer-key tables (`| a | S |`) as statement text
+            if not any(_TF_VERDICT_CELL_RE.fullmatch(c.strip()) for c in cells[1:] if c.strip()):
+                found[matched_key] = UNREADABLE_OPTION
+
+        # Extract printed Đ / S verdict if present in Đúng/Sai columns or trailing short cells.
+        if dung_idx is not None and dung_idx < len(cells) and cells[dung_idx].strip().upper() in ("Đ", "D", "X", "✓"):
+            verdicts[matched_key] = "Đ"
+        elif sai_idx is not None and sai_idx < len(cells) and cells[sai_idx].strip().upper() in ("S", "X", "✓"):
+            verdicts[matched_key] = "S"
+        else:
+            for extra in cells[1:]:
+                up = extra.strip().upper()
+                if up in ("Đ", "S"):
+                    verdicts[matched_key] = up
+                    break
+
+    has_real_stmt = any(
+        v != UNREADABLE_OPTION and len(v) >= 2 and not _TF_VERDICT_CELL_RE.fullmatch(v)
+        for v in found.values()
+    )
+    if not has_real_stmt:
+        return None
+    if set(found) == {"a", "b", "c", "d"} and (has_tf_header or len(lines) >= 5):
+        verdict_str = "".join(verdicts[k] for k in "abcd") if set(verdicts) == {"a", "b", "c", "d"} else None
+        return found, verdict_str, trailing
+    if allow_partial and found and set(found) <= {"a", "b", "c", "d"} and (has_tf_header or len(header_cells) >= 2):
+        return found, None, trailing
+    return None
+
+
+def _parse_tf_table(md_text: str) -> dict[str, str] | None:
+    """Extract `{a..d: statement}` from a Markdown `| Khẳng định | Đúng | Sai |` table if all 4 exist."""
+    parsed = _parse_tf_table_full(md_text)
+    return parsed[0] if parsed is not None else None
+
+
 @dataclass(frozen=True, slots=True)
 class ExtractedPageMetric:
     page_no: int
@@ -310,6 +504,7 @@ class ExtractedQuestionDraft:
     figure_bboxes: tuple[dict[str, Any], ...] = ()
     solution_md: str | None = None
     explicit_points: bool = False
+    subtopic_title: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -383,6 +578,9 @@ class _WorkingQuestion:
     in_solution: bool = False
     solution_lines: list[str] = field(default_factory=list)
     underlined_keys: set[str] = field(default_factory=set)
+    subtopic_title: str | None = None
+    tf_from_table: bool = False
+    has_extra_subparts: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,10 +662,53 @@ def _table_to_markdown(rows: tuple[tuple[str | None, ...], ...]) -> list[str]:
     if width < 2:
         return []
     padded = [r + [""] * (width - len(r)) for r in clean_rows]
+    # Drop dead spacer columns that are completely empty across every row (including header).
+    keep_cols = [c_idx for c_idx in range(width) if any(row[c_idx].strip() for row in padded)]
+    if len(keep_cols) >= 2:
+        padded = [[row[c_idx] for c_idx in keep_cols] for row in padded]
+        width = len(keep_cols)
+    elif len(keep_cols) == 1:
+        # 1 populated column: still preserve table row text cleanly without empty pipe columns
+        padded = [[row[keep_cols[0]]] for row in padded]
+        width = 1
     md = ["| " + " | ".join(padded[0]) + " |", "| " + " | ".join("---" for _ in range(width)) + " |"]
     for padded_row in padded[1:]:
         md.append("| " + " | ".join(padded_row) + " |")
     return md
+
+
+def _is_tf_fragment_table(table: Any) -> bool:
+    """True for T/F tables or 1-row overflow fragments from a page-split `Khẳng định | Đúng | Sai` table."""
+    rows = getattr(table, "rows", ()) or ()
+    if not rows:
+        return False
+    for r in rows:
+        joined = " ".join((c or "").strip().lower() for c in r if c)
+        if any(k in joined for k in ("khẳng định", "mệnh đề", "phát biểu", "nội dung")) and (
+            "đúng" in joined or "sai" in joined
+        ):
+            return True
+        if len(r) >= 3:
+            for c in r[:2]:
+                if re.match(r"^\s*[a-d](?:[).]\s*|\s*$)", (c or "").strip(), re.IGNORECASE):
+                    return True
+        if len(r) >= 4 and len(rows) <= 2:
+            if any((c or "").strip() for c in r[:2]) and all(
+                (c or "").strip().upper() in ("", "Đ", "D", "S", "X", "✓") for c in r[-2:]
+            ):
+                return True
+    return False
+
+
+def _drawing_on_table(dr: Rect, tr: Rect) -> bool:
+    """True if a drawing (even a 0-width or 0-height grid line whose area is 0) sits on/inside `tr`."""
+    if dr.overlap_ratio(tr) >= 0.55:
+        return True
+    hx = max(0.0, min(dr.x1, tr.x1) - max(dr.x0, tr.x0))
+    vy = max(0.0, min(dr.y1, tr.y1) - max(dr.y0, tr.y0))
+    h_ok = hx >= 0.60 * dr.width if dr.width > 0.5 else (tr.x0 <= dr.x0 <= tr.x1)
+    v_ok = vy >= 0.60 * dr.height if dr.height > 0.5 else (tr.y0 <= dr.y0 <= tr.y1)
+    return h_ok and v_ok
 
 
 def _detect_page_graphics(
@@ -476,13 +717,56 @@ def _detect_page_graphics(
     *,
     has_official_header_p1: bool,
     table_rects: list[Rect],
+    page_lines: tuple[TextLine, ...] | list[TextLine] = (),
 ) -> tuple[list[_PageGraphic], list[Rect]]:
     w, h = pdf.page_size(page_idx)
-    rasters = [
+    norm_lines: list[tuple[Rect, str]] = [
+        (ln.rect, _normalize_line_text(ln.text))
+        for ln in page_lines
+    ]
+    raw_rasters = [
         im.rect
         for im in pdf.images(page_idx)
         if im.rect.width >= 30.0 and im.rect.height >= 26.0 and not _is_page_frame(im.rect, w, h)
     ]
+    rasters: list[Rect] = []
+    for rr in raw_rasters:
+        # Word/PDF exams sometimes embed a screenshot covering both a BBT/graph AND an adjacent
+        # table (top or bottom) or embedded stem prompt line: trim away table/prompt bands cleanly.
+        trimmed: Rect | None = rr
+        for tr in table_rects:
+            if trimmed is None:
+                break
+            hx0 = max(trimmed.x0, tr.x0)
+            hx1 = min(trimmed.x1, tr.x1)
+            covers_width = hx1 > hx0 and (hx1 - hx0) >= 0.70 * max(1.0, tr.width)
+            if not covers_width:
+                continue
+            # Bottom table swallowed by the raster screenshot -> trim bottom above table header.
+            if trimmed.y0 <= tr.y0 + 12.0 and trimmed.y1 >= tr.y1 - 24.0:
+                if tr.y0 - trimmed.y0 >= 40.0:
+                    trimmed = Rect(trimmed.x0, trimmed.y0, trimmed.x1, min(trimmed.y1, tr.y0 - 4.0))
+                else:
+                    trimmed = None
+            # Top table row (e.g. previous question's d) row) above diagram -> trim top below tr.y1.
+            elif tr.y0 < trimmed.y0 < tr.y1 and trimmed.y1 - tr.y1 >= 36.0:
+                trimmed = Rect(trimmed.x0, max(trimmed.y0, tr.y1 + 2.0), trimmed.x1, trimmed.y1)
+        if trimmed is not None and norm_lines:
+            # Trim embedded stem prompt line ("Câu 2: Cho hàm số bậc ba...") sitting inside top band of screenshot.
+            for lrect, ltxt in norm_lines:
+                lcx = (lrect.x0 + lrect.x1) / 2.0
+                lcy = (lrect.y0 + lrect.y1) / 2.0
+                if (
+                    trimmed.x0 - 40.0 <= lcx <= trimmed.x1 + 40.0
+                    and trimmed.y0 - 4.0 <= lcy <= trimmed.y0 + 85.0
+                    and trimmed.y1 - lrect.y1 >= 36.0
+                    and (len(ltxt) >= 18 or _QUESTION_START_RE.match(ltxt))
+                    and not _FIG_CAPTION_SHORT_RE.match(ltxt)
+                ):
+                    trimmed = Rect(trimmed.x0, max(trimmed.y0, lrect.y1 + 2.0), trimmed.x1, trimmed.y1)
+        if trimmed is not None and trimmed.height >= 26.0:
+            rasters.append(trimmed)
+
     # Filter out translucent diagonal watermarks (opacity < 0.72) and Word white background rects.
     visible_drawings = [
         d.rect
@@ -490,15 +774,43 @@ def _detect_page_graphics(
         if d.opacity >= 0.72
         and not (not d.stroke and d.fill_color and min(d.fill_color) >= 0.88)
         and not _is_page_frame(d.rect, w, h)
-        and not any(d.rect.overlap_ratio(tr) >= 0.55 for tr in table_rects)
+        and not any(_drawing_on_table(d.rect, tr) for tr in table_rects)
     ]
+
+    def _trim_vector_above_table(rect: Rect) -> Rect:
+        out = rect
+        for tr in table_rects:
+            if out.y0 < tr.y0 - 30.0 and tr.y0 < out.y1 <= tr.y0 + 26.0:
+                hx0 = max(out.x0, tr.x0)
+                hx1 = min(out.x1, tr.x1)
+                if hx1 > hx0:
+                    out = Rect(out.x0, out.y0, out.x1, tr.y0 - 2.0)
+        return out
+
+    def _is_prose_border_box(rect: Rect) -> bool:
+        # Vector boxes wrapping an MCQ option ("A. ...") or prose banner must never shadow/erase that text line.
+        if any(rect.overlap_ratio(rr) >= 0.2 for rr in rasters):
+            return False
+        prose_hits = 0
+        for lrect, txt in norm_lines:
+            cx = (lrect.x0 + lrect.x1) / 2.0
+            cy = (lrect.y0 + lrect.y1) / 2.0
+            if rect.x0 - 4.0 <= cx <= rect.x1 + 4.0 and rect.y0 - 4.0 <= cy <= rect.y1 + 4.0:
+                if len(txt) >= 14 and not _FIG_CAPTION_SHORT_RE.match(txt):
+                    prose_hits += 1
+                    if rect.height <= 45.0 or prose_hits >= 2:
+                        return True
+        return False
+
     vectors = [
         r
-        for r in cluster_rects(visible_drawings, x_tolerance=14.0, y_tolerance=14.0)
+        for raw_r in cluster_rects(visible_drawings, x_tolerance=14.0, y_tolerance=14.0)
+        for r in (_trim_vector_above_table(raw_r),)
         if r.width >= 30.0
         and r.height >= 26.0
         and not _is_page_frame(r, w, h)
-        and not any(r.overlap_ratio(tr) >= 0.55 for tr in table_rects)
+        and not any(_drawing_on_table(r, tr) for tr in table_rects)
+        and not _is_prose_border_box(r)
     ]
     # A page-wide band at the very top or bottom is the paper's running header/footer decoration, not a figure: left in,
     # it merges with a real figure next to it and hides the text lines under the merged box (an answer statement `d)`).
@@ -597,8 +909,25 @@ def _merge_visual_rows(lines: list[TextLine]) -> list[TextLine]:
         ordered = sorted(row, key=lambda item: (item.rect.x0, item.rect.y0))
         combined_text = ordered[0].text
         combined_rect = ordered[0].rect
+        base_cy = (ordered[0].rect.y0 + ordered[0].rect.y1) / 2.0
+        base_h = max(1.0, ordered[0].rect.height)
         for seg in ordered[1:]:
+            seg_cy = (seg.rect.y0 + seg.rect.y1) / 2.0
+            seg_h = max(1.0, seg.rect.height)
             gap = seg.rect.x0 - combined_rect.x1
+            is_raised_sup = (
+                gap <= 6.0
+                and seg_h <= 0.78 * base_h
+                and seg_cy <= base_cy - max(1.2, 0.14 * base_h)
+                and bool(re.fullmatch(r"[-−+]?\d{1,3}", seg.text))
+                and bool(re.search(r"(?:10|[a-zA-Z)])$", combined_text))
+                and not combined_text.endswith("^")
+            )
+            if is_raised_sup:
+                exp_clean = seg.text.replace("−", "-")
+                combined_text = f"{combined_text}^{{{exp_clean}}}"
+                combined_rect = combined_rect.union(seg.rect)
+                continue
             sep = " " if gap > 1.5 or not (len(seg.text) <= 2 and seg.text.isalnum()) else ""
             # Avoid joining words without space except pure single-token sub/superscript right next to variable
             if sep == "" and combined_text and combined_text[-1] in "=.+-*/(":
@@ -678,14 +1007,19 @@ def _extract_mcq_options_from_line(line_text: str, *, allow_non_a_start: bool) -
             return line_text.strip(), []
 
     prefix = line_text[: matches[0].start()].strip()
+    preserve_unreadable = len(matches) >= 2 or (allow_non_a_start and not prefix)
     extracted: list[tuple[str, str]] = []
     for idx, m in enumerate(matches):
         letter = m.group(1).upper()
         val_start = m.end()
         val_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(line_text)
         value = line_text[val_start:val_end].strip()
-        if value:
-            extracted.append((letter, value))
+        value = re.sub(r"\s+(?:Page|Trang)\s+\d+(?:\s*(?:/|of)\s*\d+)?\s*$", "", value, flags=re.IGNORECASE).strip()
+        if not value or _PUNCT_ONLY_OPTION_RE.fullmatch(value):
+            if preserve_unreadable:
+                extracted.append((letter, UNREADABLE_OPTION))
+            continue
+        extracted.append((letter, value))
     if not extracted:
         return line_text.strip(), []
     return prefix, extracted
@@ -755,6 +1089,7 @@ def _normalize_points(
                 figure_bboxes=q0.figure_bboxes,
                 solution_md=q0.solution_md,
                 explicit_points=q0.explicit_points,
+                subtopic_title=q0.subtopic_title,
             )
         ]
 
@@ -785,9 +1120,36 @@ def _normalize_points(
                 figure_bboxes=q.figure_bboxes,
                 solution_md=q.solution_md,
                 explicit_points=q.explicit_points,
+                subtopic_title=q.subtopic_title,
             )
         )
     return out
+
+
+_EXPLICIT_SOL_KEY_RE = re.compile(
+    r"(?:chọn(?:\s+đáp\s+án)?|đáp\s+án(?:\s+đúng)?)\s*[:.]?\s*([A-Ha-h]|[ĐSđs]{4})\b",
+    re.IGNORECASE,
+)
+
+
+def _sol_matches_question_stem(sol_text: str, stem_lines: list[str]) -> bool:
+    """Guard against cross-section `Câu 1` collisions when a solution block repeats an unrelated question stem."""
+    qmark_idx = sol_text.find("?")
+    if qmark_idx < 0:
+        return True
+    sol_head = sol_text[:qmark_idx].strip()
+    if len(sol_head) < 25:
+        return True
+    stem_joined = " ".join(stem_lines)
+    sol_nums = set(re.findall(r"\d+(?:[.,]\d+)?", sol_head))
+    stem_nums = set(re.findall(r"\d+(?:[.,]\d+)?", stem_joined))
+    if sol_nums and not (sol_nums <= stem_nums):
+        return False
+    sol_tokens = {t for t in re.findall(r"[0-9A-Za-zÀ-ỹ]{3,}", sol_head.lower())}
+    stem_tokens = {t for t in re.findall(r"[0-9A-Za-zÀ-ỹ]{3,}", stem_joined.lower())}
+    if not sol_tokens:
+        return True
+    return len(sol_tokens & stem_tokens) >= max(3, (len(sol_tokens) * 3) // 4)
 
 
 def _lookup_answer(
@@ -795,13 +1157,22 @@ def _lookup_answer(
     answer_table: dict[tuple[int | None, int], str],
     detailed_solutions: dict[int, str],
 ) -> tuple[str | None, str | None]:
-    sol_text = detailed_solutions.get(wq.source_qno)
+    raw_sol = detailed_solutions.get(wq.source_qno)
+    sol_text = raw_sol if (raw_sol and _sol_matches_question_stem(raw_sol, wq.stem_lines)) else None
     table_ans = answer_table.get((wq.section_idx, wq.source_qno)) or answer_table.get((None, wq.source_qno))
     is_mcq_or_tf = len(wq.options_by_key) >= 2 or len(wq.tf_by_key) == 4
     if wq.paired_answer:
         short_ans: str | None = wq.paired_answer
     elif is_mcq_or_tf:
-        short_ans = table_ans or sol_text
+        short_ans = table_ans
+        if not short_ans and sol_text:
+            clean_sol = sol_text.strip()
+            if len(clean_sol) <= 16 and "\n" not in clean_sol:
+                short_ans = clean_sol
+            else:
+                m = _EXPLICIT_SOL_KEY_RE.search(clean_sol)
+                if m:
+                    short_ans = m.group(1).upper()
     else:
         short_ans = sol_text or table_ans
     return short_ans, sol_text
@@ -831,7 +1202,17 @@ def _mcq_with_unreadable_options(wq: _WorkingQuestion, sec_hint: str) -> bool:
     keys = set(wq.options_by_key)
     if not 2 <= len(keys) < 4 or not keys <= set("ABCD") or wq.tf_by_key or wq.has_numbered_subparts:
         return False
-    if "chọn một" not in sec_hint and "phương án" not in sec_hint and "trắc nghiệm" not in sec_hint:
+    stem_joined = " ".join(wq.stem_lines)
+    if len(keys) == 3 and (wq.points is None or wq.points < 1.5) and not _ESSAY_IMPERATIVE_STEM_RE.match(stem_joined):
+        for key in "ABCD":
+            wq.options_by_key.setdefault(key, UNREADABLE_OPTION)
+        return True
+    if (
+        "chọn một" not in sec_hint
+        and "phương án" not in sec_hint
+        and "trắc nghiệm" not in sec_hint
+        and not _MCQ_CUE_RE.search(stem_joined)
+    ):
         return False
     for key in "ABCD":
         wq.options_by_key.setdefault(key, UNREADABLE_OPTION)
@@ -855,9 +1236,181 @@ def _answer_marked_in_the_file(wq: _WorkingQuestion, item_type: str, options: tu
             m = _TF_VERDICT_RE.match(line)
             if m is not None:
                 verdicts.setdefault(m.group(1).lower(), "Đ" if m.group(2).lower() == "đúng" else "S")
+                continue
+            for k_m, v_m in re.findall(r"(?:^|\|\s*)([a-d])\)\s*(Đúng|Sai)\b", line, re.IGNORECASE):
+                verdicts.setdefault(k_m.lower(), "Đ" if v_m.lower() == "đúng" else "S")
+            m_tail = re.match(r"^\s*([a-d])\)\s+.+?\b(Đúng|Sai)\.?\s*$", line, re.IGNORECASE)
+            if m_tail is not None:
+                verdicts.setdefault(m_tail.group(1).lower(), "Đ" if m_tail.group(2).lower() == "đúng" else "S")
         if set(verdicts) == {"a", "b", "c", "d"}:
             return "".join(verdicts[k] for k in "abcd")
     return None
+
+
+_NUMBERED_CHOICE_ITEM_RE = re.compile(r"^\s*([1-4])\.\s+(.+)$")
+_INLINE_NUMBERED_CHOICES_RE = re.compile(
+    r"(?<!\d)(1)\.\s+(.+?)\s+(2)\.\s+(.+?)\s+(3)\.\s+(.+?)\s+(4)\.\s+(.+?)\s*$"
+)
+_TRAILING_NUMBERED_CUE_RE = re.compile(
+    r"\s+(Hãy\s+(?:chọn|khoanh|tìm)\s+(?:đáp\s+án|hình\s+vẽ|câu|phương\s+án)[^.]*\.?)\s*$",
+    re.IGNORECASE,
+)
+_MATCHING_COLUMN_PROMPT_RE = re.compile(r"(?:\bCỘT\s+[AB]\b|\bHãy\s+nối\b)", re.IGNORECASE)
+_MCQ_CUE_RE = re.compile(
+    r"(?:nào\s+sau\s+đây|nào\s+dưới\s+đây|như\s+thế\s+nào|có\s+hướng|hình\s+dạng|là\s+(?:đúng|sai)|"
+    r"ý\s+(?:nào\s+)?(?:không\s+đúng|đúng|sai)|tìm\s+ý\s+không\s+đúng|hình\s+vẽ\s+nào|"
+    r"tương\s+ứng\s+với\s+các\s+số|phát\s+biểu\s+(?:nào(?:\s+sau\s+đây)?|sai|đúng)|"
+    r"là\s+sai\s+khi\s+nói\s+về|mệnh\s+đề\s+nào|kết\s+luận\s+nào|nhận\s+xét\s+nào|"
+    r"chọn\s+(?:một\s+)?(?:hình\s+vẽ|phát\s+biểu|đáp\s+án|câu|phương\s+án))",
+    re.IGNORECASE,
+)
+_EXTRA_TF_SUB_RE = re.compile(r"^\s*[e-h]\)\s+", re.IGNORECASE)
+_INLINE_EXTRA_TF_SUB_RE = re.compile(r"(?:^|\s)[e-h]\)\s+", re.IGNORECASE)
+_ESSAY_IMPERATIVE_STEM_RE = re.compile(
+    r"^\s*(?:\([^)]{1,45}\)\s*)?(?:Giải(?:\s+(?:các|mỗi))?\s+(?:hệ\s+|bất\s+)?phương\s+trình|"
+    r"So\s+sánh(?:\s+(?:các|mỗi))?|Chứng\s+(?:minh|tỏ)|Rút\s+gọn|Phân\s+tích|"
+    r"Vẽ\s+đồ\s+thị|Lập\s+bảng\s+biến\s+thiên|Viết\s+(?:phương\s+trình|biểu\s+thức)|"
+    r"Tính(?:\s+(?:các|giá\s+trị))?\b|Tìm(?:\s+(?:các|tập|x|y|m))?\b|"
+    r"Xác\s+định(?:\s+(?:các|tập))?\b|Biểu\s+diễn|Sắp\s+xếp|"
+    r"Hãy\s+(?:giải|so\s+sánh|tính|tìm|chứng\s+minh|rút\s+gọn|vẽ|lập|viết))\b",
+    re.IGNORECASE,
+)
+_ESSAY_TAIL_IMPERATIVE_RE = re.compile(
+    r"(?:^|[.?!]\s*|\n\s*)(?:Hãy\s+)?(?:Giải|So\s+sánh|Chứng\s+(?:minh|tỏ)|Rút\s+gọn|Phân\s+tích|"
+    r"Vẽ\s+đồ\s+thị|Lập\s+bảng\s+biến\s+thiên|Viết|Tính|Tìm|Xác\s+định|Biểu\s+diễn|Sắp\s+xếp)"
+    r"\b[^.?!\n]{0,40}:\s*$",
+    re.IGNORECASE,
+)
+_ESSAY_SUBPART_VERB_RE = re.compile(r"^\s*(?:Tìm|Tính|Giải|Chứng\s+minh|Vẽ|Lập|Viết|Xác\s+định)\b", re.IGNORECASE)
+_TF_EXPLICIT_CUE_RE = re.compile(
+    r"(?:đúng\s+hay\s+sai|đúng\s*/\s*sai|đúng\s*[,\s]+sai|tính\s+đúng[\s,]+sai|khẳng\s+định|mệnh\s+đề|"
+    r"phát\s+biểu\s+(?:nào|sau)|xét\s+tính\s+đúng|mỗi\s+ý|chọn\s+đúng)",
+    re.IGNORECASE,
+)
+_HOW_MANY_MCQ_RE = re.compile(
+    r"(?:có\s+bao\s+nhiêu(?:\s+(?:câu|phát\s+biểu|mệnh\s+đề|khẳng\s+định|giá\s+trị))?|hỏi\s+có\s+bao\s+nhiêu)",
+    re.IGNORECASE,
+)
+_TRAILING_STATEMENT_Q_RE = re.compile(
+    r"(?:[.?!\"”’\)]\s+|\n)"
+    r"((?:Hỏi\s+)?[Cc]ó\s+bao\s+nhiêu\s+[^.?!]*(?:\?|$)|"
+    r"Hỏi\s+[^.?!]*(?:\?|$))$",
+)
+
+
+def _extract_numbered_mcq(stem_lines: list[str], points: float | None) -> tuple[str, tuple[str, ...]] | None:
+    """Convert `1. ... 2. ... 3. ... 4. ...` numbered choices (line-by-line or inline) into 4 MCQ options."""
+    if points is not None and points >= 1.5:
+        return None
+    expanded_lines: list[str] = []
+    for raw in stem_lines:
+        ln = raw.strip()
+        if not ln:
+            continue
+        in_m = _INLINE_NUMBERED_CHOICES_RE.search(ln)
+        if in_m:
+            head = ln[: in_m.start()].strip()
+            if head:
+                expanded_lines.append(head)
+            expanded_lines.extend(
+                [
+                    f"1. {in_m.group(2).strip()}",
+                    f"2. {in_m.group(4).strip()}",
+                    f"3. {in_m.group(6).strip()}",
+                    f"4. {in_m.group(8).strip()}",
+                ]
+            )
+            continue
+        expanded_lines.append(ln)
+
+    numbered: dict[int, str] = {}
+    prompt_lines: list[str] = []
+    started = False
+    for ln in expanded_lines:
+        m = _NUMBERED_CHOICE_ITEM_RE.match(ln)
+        if m:
+            num = int(m.group(1))
+            if num == len(numbered) + 1:
+                numbered[num] = m.group(2).strip()
+                started = True
+                continue
+        if started:
+            if numbered and len(numbered) == 4:
+                trail_m = _TRAILING_NUMBERED_CUE_RE.search(" " + ln)
+                if trail_m:
+                    prompt_lines.append(ln)
+                    continue
+            if numbered and len(numbered) < 4:
+                last = max(numbered)
+                numbered[last] = f"{numbered[last]} {ln}".strip()
+                continue
+            return None
+        prompt_lines.append(ln)
+    if set(numbered) != {1, 2, 3, 4}:
+        return None
+    trail_m = _TRAILING_NUMBERED_CUE_RE.search(numbered[4])
+    if trail_m:
+        prompt_lines.append(trail_m.group(1).strip())
+        numbered[4] = numbered[4][: trail_m.start()].strip()
+    prompt = "\n".join(prompt_lines).strip()
+    if not prompt or _MATCHING_COLUMN_PROMPT_RE.search(prompt) or not _MCQ_CUE_RE.search(prompt):
+        return None
+    if any(not v or len(v) > 220 for v in numbered.values()):
+        return None
+    return prompt, tuple(numbered[i] for i in (1, 2, 3, 4))
+
+
+def _rescue_embedded_abcd_mcq(stem_text: str) -> tuple[str, tuple[str, ...]] | None:
+    """Recover `A. ... B. ... C. ... [D. ...]` MCQ choices trapped in a table row or ESSAY fallback stem."""
+    flat_lines: list[str] = []
+    for raw_ln in stem_text.splitlines():
+        ln = raw_ln.strip()
+        if ln.startswith("|") and ln.endswith("|"):
+            cells = [c.strip() for c in ln.strip("|").split("|") if c.strip()]
+            if not cells or all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                continue
+            flat_lines.append(" ".join(cells))
+        else:
+            flat_lines.append(ln)
+    normalized = "\n".join(flat_lines)
+    matches = list(re.finditer(r"(?:^|\n)\s*([A-D])\.\s*(.+?)(?=(?:\n\s*[A-D]\.\s*|\Z))", normalized, re.S))
+    if len(matches) < 3:
+        inline_matches = list(
+            re.finditer(
+                r"(?:^|(?<=\s))([A-D])\.(?:\s+|\s*(?=[0-9\-−$(]))(.+?)(?=(?:\s+[A-D]\.(?:\s+|\s*(?=[0-9\-−$(]))|\Z))",
+                normalized,
+                re.S,
+            )
+        )
+        if len({m.group(1) for m in inline_matches}) == 4:
+            matches = inline_matches
+    if len(matches) < 3:
+        return None
+    found: dict[str, str] = {}
+    for m in matches:
+        key = m.group(1)
+        if key not in found:
+            found[key] = re.sub(r"\s+", " ", m.group(2)).strip()
+    if len(found) < 3 or "A" not in found:
+        return None
+    prompt = normalized[: matches[0].start()].strip()
+    if len(prompt) < 8:
+        return None
+    return prompt, tuple(found.get(k, UNREADABLE_OPTION) for k in "ABCD")
+
+
+def _restore_tf_subparts(stem_text: str, tf_by_key: dict[str, str]) -> str:
+    """Append missing `a) ... d)` sub-statements back to `stem_text` when not consumed as TF options."""
+    if not tf_by_key:
+        return stem_text
+    restored_tf = [
+        f"{k}) {tf_by_key[k]}"
+        for k in sorted(tf_by_key.keys())
+        if not re.search(rf"(?:^|\n)\s*{k}\)", stem_text)
+    ]
+    if not restored_tf:
+        return stem_text
+    return "\n".join(part for part in (stem_text, *restored_tf) if part).strip()
 
 
 def _finalize_question(
@@ -883,33 +1436,147 @@ def _finalize_question(
     )
     is_tf_section = "đúng sai" in sec_hint or "dung sai" in sec_hint or "true_false" in sec_hint
 
-    if (
+    # Pull out a counting/question sentence accidentally glued onto the end of `d)` (e.g. "Hỏi có bao nhiêu câu...")
+    trailing_q = ""
+    if "d" in wq.tf_by_key:
+        tq_m = _TRAILING_STATEMENT_Q_RE.search(wq.tf_by_key["d"])
+        if tq_m:
+            trailing_q = tq_m.group(1).strip()
+            split_idx = tq_m.start()
+            # Keep closing punctuation/quote before the whitespace separating the trailing question
+            lead_tail = wq.tf_by_key["d"][:split_idx].rstrip()
+            if split_idx < len(wq.tf_by_key["d"]) and wq.tf_by_key["d"][split_idx] in '.?!"”’)':
+                lead_tail += wq.tf_by_key["d"][split_idx]
+            wq.tf_by_key["d"] = lead_tail.strip()
+
+    tf_vals = list(wq.tf_by_key.values())
+    has_explicit_tf_cue = (
+        wq.tf_from_table
+        or (paired is not None and len(paired) == 4 and set(paired.upper()) <= {"Đ", "S"})
+        or (bool(_TF_EXPLICIT_CUE_RE.search(stem_text)) and not trailing_q)
+    )
+    has_extra_sub = wq.has_extra_subparts or any(_INLINE_EXTRA_TF_SUB_RE.search(v) for v in tf_vals)
+    has_how_many_cue = (
         len(wq.tf_by_key) == 4
         and set(wq.tf_by_key.keys()) == {"a", "b", "c", "d"}
-        and (is_tf_section or not wq.has_numbered_subparts)
+        and not wq.tf_from_table
+        and not is_tf_section
+        and (bool(trailing_q) or bool(_HOW_MANY_MCQ_RE.search(stem_text)))
+    )
+    is_how_many_lowercase_mcq = (
+        has_how_many_cue
+        and all(len(v.strip()) <= 24 for v in tf_vals)
+        and sum(1 for v in tf_vals if re.search(r"\d", v)) >= 2
+    )
+    is_essay_imperative = bool(
+        _ESSAY_IMPERATIVE_STEM_RE.search(stem_text) or _ESSAY_TAIL_IMPERATIVE_RE.search(stem_text)
+    )
+    looks_like_essay_subparts = (
+        has_extra_sub
+        or wq.has_numbered_subparts
+        or has_how_many_cue
+        or (bool(_ESSAY_IMPERATIVE_STEM_RE.search(stem_text)) and not has_explicit_tf_cue)
+        or (is_essay_imperative and not has_explicit_tf_cue)
+        or (
+            not wq.tf_from_table
+            and not is_tf_section
+            and (
+                "tự luận" in sec_hint
+                or sum(1 for v in tf_vals if _ESSAY_SUBPART_VERB_RE.match(v)) >= 2
+                or (
+                    bool(re.search(r"(?:^|\n)\s*a\)", stem_text))
+                    and bool(re.search(r"(?:^|\n)\s*b\)", stem_text))
+                )
+            )
+        )
+    )
+
+    if is_how_many_lowercase_mcq:
+        item_type = "SINGLE_CHOICE"
+        options = tuple(wq.tf_by_key[k] for k in ("a", "b", "c", "d"))
+        if paired and len(paired.strip()) <= 4:
+            paired = paired.strip().upper()
+    elif (
+        len(wq.tf_by_key) == 4
+        and set(wq.tf_by_key.keys()) == {"a", "b", "c", "d"}
+        and not has_how_many_cue
+        and not _has_valid_sequential_mcq(wq)
+        and not has_extra_sub
+        and not wq.has_numbered_subparts
+        and (
+            is_tf_section
+            or wq.tf_from_table
+            or (
+                has_explicit_tf_cue
+                and not any(_ESSAY_SUBPART_VERB_RE.match(v) for v in tf_vals)
+            )
+            or (
+                not (is_essay_imperative and not has_explicit_tf_cue)
+                and not looks_like_essay_subparts
+            )
+        )
     ):
         item_type = "CLUSTER_TRUE_FALSE"
         options = tuple(wq.tf_by_key[k] for k in ("a", "b", "c", "d"))
+        for k in "abcd":
+            stem_text = re.sub(rf"\n\s*{k}\)\s+[^\n]+", "", stem_text)
+        stem_text = stem_text.strip()
     elif _has_valid_sequential_mcq(wq) or _mcq_with_unreadable_options(wq, sec_hint):
         item_type = "SINGLE_CHOICE"
+        if wq.tf_by_key and not wq.tf_from_table:
+            stem_text = _restore_tf_subparts(stem_text, wq.tf_by_key)
+        if trailing_q and trailing_q not in stem_text:
+            stem_text = f"{stem_text}\n{trailing_q}".strip()
         ordered_keys = sorted(wq.options_by_key.keys())
-        options = tuple(wq.options_by_key[k] for k in ordered_keys)
+        cleaned_opts: list[str] = []
+        for k in ordered_keys:
+            val = re.sub(
+                r"\s+(?:Page|Trang)\s+\d+(?:\s*(?:/|of)\s*\d+)?\s*$",
+                "",
+                wq.options_by_key[k],
+                flags=re.IGNORECASE,
+            ).strip()
+            cleaned_opts.append(UNREADABLE_OPTION if (not val or _PUNCT_ONLY_OPTION_RE.fullmatch(val)) else val)
+        options = tuple(cleaned_opts)
         if paired and len(paired.strip()) <= 4:
             paired = paired.strip().upper()
+    elif not wq.tf_by_key and not wq.options_by_key and (num_mcq := _extract_numbered_mcq(wq.stem_lines, wq.points)):
+        stem_text, options = num_mcq
+        item_type = "SINGLE_CHOICE"
     elif (
         not wq.has_numbered_subparts
         and not (wq.points is not None and wq.points >= 1.5)
         and (
             is_short_section
+            or has_how_many_cue
             or (paired is not None and len(paired) <= 16 and _NUMERIC_ONLY_RE.fullmatch(paired.strip()) is not None)
         )
     ):
         item_type = "SHORT_NUMERIC"
+        if wq.tf_by_key:
+            stem_text = _restore_tf_subparts(stem_text, wq.tf_by_key)
+        if trailing_q and trailing_q not in stem_text:
+            stem_text = f"{stem_text}\n{trailing_q}".strip()
     else:
         item_type = "ESSAY"
         if wq.options_by_key:
             restored = [f"{k}. {wq.options_by_key[k]}" for k in sorted(wq.options_by_key.keys())]
             stem_text = "\n".join(part for part in (stem_text, *restored) if part).strip()
+        if wq.tf_by_key:
+            stem_text = _restore_tf_subparts(stem_text, wq.tf_by_key)
+        if trailing_q and trailing_q not in stem_text:
+            stem_text = f"{stem_text}\n{trailing_q}".strip()
+        # Rescue table-wrapped or broken `A. ... B. ... C. ... D. ...` embedded in stem text
+        if (
+            not wq.tf_by_key
+            and not wq.has_numbered_subparts
+            and (wq.points is None or wq.points < 1.5)
+            and not _MATCHING_COLUMN_PROMPT_RE.search(stem_text)
+        ):
+            rescued = _rescue_embedded_abcd_mcq(stem_text)
+            if rescued is not None:
+                stem_text, options = rescued
+                item_type = "SINGLE_CHOICE"
 
     fig_bboxes = tuple(
         {
@@ -949,6 +1616,7 @@ def _finalize_question(
         figure_bboxes=fig_bboxes,
         solution_md=sol_md,
         explicit_points=explicit,
+        subtopic_title=wq.subtopic_title,
     )
 
 
@@ -980,7 +1648,37 @@ def _parse_question_header(txt: str) -> tuple[str, int, str, str] | None:
 
 
 def _should_ignore_line(txt: str) -> bool:
-    return bool(_HEADER_WATERMARK_RE.match(txt))
+    return bool(_HEADER_WATERMARK_RE.match(txt) or _EXAM_BOILERPLATE_RE.match(txt))
+
+
+def _parse_short_answer_box(txt: str) -> tuple[bool, str | None]:
+    """Parse `| Đáp án: | 8 | 3 | , | 5 |` or `Đáp án: 2 4 7 5` answer fill-in boxes."""
+    m = _SHORT_BOX_LINE_RE.match(txt)
+    if m:
+        packed = re.sub(r"\s+", "", m.group(1)).replace(",", ".").replace("−", "-")
+        if _NUMERIC_ONLY_RE.fullmatch(packed):
+            return True, packed
+        return True, None
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    if not lines or not lines[0].startswith("|"):
+        return False, None
+    first_cells = [c.strip() for c in lines[0].strip("|").split("|")]
+    if not first_cells or not re.match(r"^(?:Đáp\s*án|Dap\s*an)\s*[:.]?$", first_cells[0], re.IGNORECASE):
+        return False, None
+    raw_tokens: list[str] = list(first_cells[1:])
+    for ln in lines[1:]:
+        if set(ln.replace("|", "").replace("-", "").replace(":", "").replace(" ", "")) == set():
+            continue
+        if not ln.startswith("|"):
+            return False, None
+        raw_tokens.extend(c.strip() for c in ln.strip("|").split("|"))
+    joined = "".join(raw_tokens).replace(",", ".").replace("−", "-")
+    joined = re.sub(r"\s+", "", joined)
+    if not joined:
+        return True, None
+    if _NUMERIC_ONLY_RE.fullmatch(joined):
+        return True, joined
+    return False, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1052,13 +1750,14 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
                 _OFFICIAL_HEADER_MARKER_RE.search(_normalize_line_text(ln.text)) for ln in raw_peek[:14]
             )
 
-            page_tables = [t for t in pdf.tables(page_idx) if _is_real_text_table(t)]
+            page_tables = [t for t in pdf.tables(page_idx) if _is_real_text_table(t) or _is_tf_fragment_table(t)]
             table_rects = [t.rect.expanded(3.0) for t in page_tables]
             page_graphics, fig_rects = _detect_page_graphics(
                 pdf,
                 page_idx,
                 has_official_header_p1=has_official_header_p1,
                 table_rects=table_rects,
+                page_lines=raw_peek,
             )
 
             # the empty boxes printed beside/below "Đáp án:" are where a student writes, not figures of the question
@@ -1121,6 +1820,91 @@ def extract_pdf_exam_structure(pdf_bytes: bytes) -> PdfExtractionArtifact:
     return _assemble_exam_artifact(page_inputs)
 
 
+def _pre_split_and_group_rows(row_items: tuple[_RowItem, ...]) -> list[_RowItem]:
+    """Merge consecutive plain-text pipe lines (`| ... |`) into table items and split inline section/solution tails."""
+    grouped: list[_RowItem] = []
+    pipe_buf: list[_RowItem] = []
+
+    def _flush_pipe() -> None:
+        if not pipe_buf:
+            return
+        if (
+            len(pipe_buf) >= 3
+            or (
+                len(pipe_buf) >= 2
+                and re.match(r"^\|\s*(?:Đáp\s*án|Dap\s*an)\s*[:.]?\s*\|", pipe_buf[0].text.strip(), re.IGNORECASE)
+            )
+            or (
+                len(pipe_buf) >= 1
+                and any(re.match(r"^\|\s*[a-d][.)]", p.text.strip(), re.I) for p in pipe_buf)
+            )
+        ):
+            merged_rect = pipe_buf[0].rect
+            for p in pipe_buf[1:]:
+                merged_rect = merged_rect.union(p.rect)
+            grouped.append(
+                _RowItem(
+                    y0=merged_rect.y0,
+                    y1=merged_rect.y1,
+                    x0=merged_rect.x0,
+                    x1=merged_rect.x1,
+                    text="\n".join(p.text.strip() for p in pipe_buf),
+                    rect=merged_rect,
+                    is_table=True,
+                )
+            )
+        else:
+            grouped.extend(pipe_buf)
+        pipe_buf.clear()
+
+    for it in row_items:
+        t = it.text.strip()
+        if not it.is_table and t.startswith("|") and "|" in t[1:]:
+            pipe_buf.append(it)
+            continue
+        _flush_pipe()
+        if it.is_table or not t:
+            grouped.append(it)
+            continue
+
+        sec_m = _INLINE_SECTION_SPLIT_RE.search(t)
+        if sec_m and sec_m.start() > 0:
+            head = t[: sec_m.start()].strip()
+            tail = t[sec_m.start() :].strip()
+            if head:
+                grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, head, it.rect, underlined=it.underlined))
+            if tail:
+                grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, tail, it.rect))
+            continue
+
+        lead_sol_m = re.match(
+            r"^\s*(?:Hướng\s+dẫn(?:\s+giải)?|Lời\s+giải(?:\s+chi\s+tiết)?)\s*:\s*(.+)$",
+            t,
+            re.IGNORECASE,
+        )
+        if lead_sol_m:
+            grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, "Hướng dẫn:", it.rect))
+            sol_tail = lead_sol_m.group(1).strip()
+            if sol_tail:
+                grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, sol_tail, it.rect))
+            continue
+
+        sol_m = _INLINE_SOLUTION_SPLIT_RE.search(t)
+        if sol_m and sol_m.start() > 0:
+            head = t[: sol_m.start()].strip()
+            sol_body = sol_m.group(1).strip()
+            if head:
+                grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, head, it.rect, underlined=it.underlined))
+            grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, "Hướng dẫn:", it.rect))
+            if sol_body:
+                grouped.append(_RowItem(it.y0, it.y1, it.x0, it.x1, sol_body, it.rect))
+            continue
+
+        grouped.append(it)
+    _flush_pipe()
+    return grouped
+
+
 def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtractionArtifact:
     pages: list[ExtractedPageMetric] = []
     working_questions: list[_WorkingQuestion] = []
@@ -1132,12 +1916,31 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
     section_idx = 0
     current_section_code = "PART_I_MCQ"
     current_section_title = "Phần nội dung trích xuất"
+    current_subtopic: str | None = None
+    in_theory_zone = False
     current_q: _WorkingQuestion | None = None
     in_answer_section = False
     active_answer_qno: int | None = None
     active_answer_lines: list[str] = []
     exam_ended = False
     global_qno = 0
+    recent_section_qs: dict[int, _WorkingQuestion] = {}
+    grouped_sol_mode: dict[int, _WorkingQuestion] | None = None
+    grouped_sol_target: _WorkingQuestion | None = None
+    active_stimulus: tuple[int, int, list[str], list[Rect]] | None = None
+
+    def _reset_local_blocks(*, clear_recent: bool = True) -> None:
+        nonlocal current_q, grouped_sol_mode, grouped_sol_target, active_stimulus, in_theory_zone, in_answer_section
+        in_answer_section = False
+        in_theory_zone = False
+        grouped_sol_mode = None
+        grouped_sol_target = None
+        active_stimulus = None
+        if clear_recent:
+            recent_section_qs.clear()
+        if current_q is not None:
+            working_questions.append(current_q)
+            current_q = None
 
     def _flush_active_solution() -> None:
         nonlocal active_answer_qno, active_answer_lines
@@ -1172,7 +1975,7 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
         if exam_ended:
             continue
 
-        row_items = pin.row_items
+        row_items = _pre_split_and_group_rows(pin.row_items)
         page_graphics = pin.graphics
 
         q_start_y_on_page: dict[int, float] = {}
@@ -1195,10 +1998,19 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
             if _END_EXAM_RE.match(txt):
                 exam_ended = True
                 _flush_active_solution()
-                if current_q is not None:
-                    working_questions.append(current_q)
-                    current_q = None
+                _reset_local_blocks()
                 break
+
+            stim_m = _STIMULUS_RANGE_RE.match(txt)
+            if stim_m is not None:
+                _flush_active_solution()
+                _reset_local_blocks(clear_recent=False)
+                s_lo, s_hi = int(stim_m.group(1)), int(stim_m.group(2))
+                for stale_q in range(s_lo, s_hi + 1):
+                    recent_section_qs.pop(stale_q, None)
+                stim_body = stim_m.group(3).strip()
+                active_stimulus = (s_lo, s_hi, [stim_body] if stim_body else [], [item.rect])
+                continue
 
             if current_q is not None and _ANSWER_BOX_RE.match(txt) and txt != txt.upper():
                 current_q.has_answer_box = True  # "Đáp án:" with a box: a short-answer question, the paper goes on
@@ -1215,30 +2027,40 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 continue
 
             if _ANSWER_BLOCK_RE.match(txt):
-                in_answer_section = True
                 _flush_active_solution()
-                if current_q is not None:
-                    working_questions.append(current_q)
-                    current_q = None
+                _reset_local_blocks()
+                in_answer_section = True
+                continue
+
+            if _THEORY_BOUNDARY_RE.match(txt):
+                _flush_active_solution()
+                _reset_local_blocks()
+                in_theory_zone = True
+                dang_m = _SUBTOPIC_DANG_RE.match(txt)
+                if dang_m:
+                    current_subtopic = txt[:240]
                 continue
 
             if _STUDY_EXERCISE_ZONE_RE.match(txt):
-                in_answer_section = False
-                if current_q is not None:
-                    working_questions.append(current_q)
-                    current_q = None
+                _flush_active_solution()
+                _reset_local_blocks()
                 section_idx += 1
-                current_section_code = f"PART_EX_{section_idx}"
+                if _TF_HEADER_LINE_RE.match(txt):
+                    current_section_code = f"PART_II_TF_{section_idx}"
+                elif _SHORT_HEADER_LINE_RE.match(txt):
+                    current_section_code = f"PART_III_SHORT_{section_idx}"
+                else:
+                    current_section_code = f"PART_EX_{section_idx}"
                 current_section_title = txt[:240]
+                dang_inline = re.search(r"Dạng\s+\d+(?:\.\d+)?\s*[:.\-–]?\s*.*", txt, re.IGNORECASE)
+                if dang_inline:
+                    current_subtopic = dang_inline.group(0).strip()[:240]
                 continue
 
             sec_match = _SECTION_HEADER_RE.match(txt)
             if sec_match and _parse_question_header(txt) is None:
-                in_answer_section = False
                 _flush_active_solution()
-                if current_q is not None:
-                    working_questions.append(current_q)
-                    current_q = None
+                _reset_local_blocks()
                 section_idx += 1
                 sec_num = sec_match.group(1).upper()
                 sec_rest = sec_match.group(2).strip()
@@ -1265,14 +2087,54 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
 
             q_parsed = _parse_question_header(txt)
             if q_parsed is not None and not item.is_table:
+                _, q_num, label, rest = q_parsed
+                # Grouped solution block ("Hướng dẫn giải" followed directly by "Câu 1. ... Câu 2. ..."):
+                # attach those lines as worked solutions on the preceding section questions instead of phantom Qs.
+                if (
+                    current_q is not None
+                    and current_q.in_solution
+                    and not current_q.solution_lines
+                    and q_num in recent_section_qs
+                    and q_num <= current_q.source_qno
+                    and "?" not in rest
+                ):
+                    grouped_sol_mode = dict(recent_section_qs)
+                    grouped_sol_target = grouped_sol_mode[q_num]
+                    recent_section_qs.clear()
+                    working_questions.append(current_q)
+                    current_q = None
+                    if rest:
+                        grouped_sol_target.solution_lines.append(rest)
+                    continue
+                if grouped_sol_mode is not None:
+                    if q_num in grouped_sol_mode and "?" not in rest:
+                        grouped_sol_target = grouped_sol_mode[q_num]
+                        if rest:
+                            grouped_sol_target.solution_lines.append(rest)
+                        continue
+                    grouped_sol_mode = None
+                    grouped_sol_target = None
+
+                in_theory_zone = False
                 if current_q is not None:
                     working_questions.append(current_q)
-                _, q_num, label, rest = q_parsed
                 global_qno += 1
                 pts: float | None = None
                 pts_match = _POINTS_RE.search(rest)
                 if pts_match:
                     pts = float(pts_match.group(1).replace(",", "."))
+
+                init_stems: list[str] = []
+                init_rects: list[Rect] = []
+                if active_stimulus is not None:
+                    s_lo, s_hi, s_lines, s_rects = active_stimulus
+                    if s_lo <= q_num <= s_hi:
+                        init_stems.extend(s_lines)
+                        for sr in s_rects:
+                            init_rects.append(sr)
+                    else:
+                        active_stimulus = None
+                init_rects.append(item.rect)
 
                 current_q = _WorkingQuestion(
                     question_no=global_qno,
@@ -1285,14 +2147,16 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                     page_width=width_pt,
                     page_height=height_pt,
                     points=pts,
-                    stem_lines=[],
+                    stem_lines=init_stems,
                     options_by_key={},
                     option_order=[],
                     tf_by_key={},
                     paired_answer=None,
-                    primary_rects=[item.rect],
+                    primary_rects=init_rects,
                     figure_rects=[],
+                    subtopic_title=current_subtopic,
                 )
+                recent_section_qs[q_num] = current_q
                 q_start_y_on_page[current_q.question_no] = item.y0
                 q_end_y_on_page[current_q.question_no] = item.y1
                 page_questions_order.append(current_q)
@@ -1307,7 +2171,17 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                         current_q.options_by_key[key] = val
                 continue
 
-            if current_q is None:
+            if grouped_sol_mode is not None:
+                if grouped_sol_target is not None:
+                    grouped_sol_target.solution_lines.append(txt)
+                continue
+
+            if active_stimulus is not None and current_q is None and not in_theory_zone:
+                active_stimulus[2].append(txt)
+                active_stimulus[3].append(item.rect)
+                continue
+
+            if current_q is None or in_theory_zone:
                 continue
 
             # Register cross-page continuation only when this page actually contains content for current_q.
@@ -1332,21 +2206,68 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 current_q.paired_answer = ans_line.group(1).strip()
                 continue
 
+            is_sbox, sbox_ans = _parse_short_answer_box(txt)
+            if is_sbox:
+                current_q.has_answer_box = True
+                if sbox_ans and current_q.paired_answer is None:
+                    current_q.paired_answer = sbox_ans
+                continue
+
             if current_q.in_solution:
                 current_q.solution_lines.append(txt)
                 continue
 
             if item.is_table:
-                current_q.stem_lines.append(txt)
+                parsed_full = (
+                    _parse_tf_table_full(txt, allow_partial=True)
+                    if len(current_q.tf_by_key) < 4
+                    else None
+                )
+                if parsed_full is not None and (
+                    len(current_q.tf_by_key) > 0
+                    or len(parsed_full[0]) == 4
+                    or any(k in txt.lower() for k in ("khẳng định", "mệnh đề", "phát biểu", "nội dung"))
+                ):
+                    tf_dict, verdict_str, trailing = parsed_full
+                    current_q.tf_by_key.update(tf_dict)
+                    current_q.tf_from_table = True
+                    if verdict_str and current_q.paired_answer is None:
+                        current_q.paired_answer = verdict_str
+                    for tline in trailing:
+                        if _STUDY_EXERCISE_ZONE_RE.match(tline):
+                            working_questions.append(current_q)
+                            current_q = None
+                            section_idx += 1
+                            current_section_code = (
+                                f"PART_III_SHORT_{section_idx}"
+                                if _SHORT_HEADER_LINE_RE.match(tline)
+                                else f"PART_EX_{section_idx}"
+                            )
+                            current_section_title = tline[:240]
+                elif len(current_q.tf_by_key) >= 4 and len(txt.splitlines()) <= 3:
+                    continue
+                else:
+                    current_q.stem_lines.append(txt)
                 continue
 
             if _ESSAY_NUMBERED_SUB_RE.match(txt):
                 current_q.has_numbered_subparts = True
 
+            if _EXTRA_TF_SUB_RE.match(txt):
+                current_q.has_extra_subparts = True
+
             tf_match = _TF_SUB_RE.match(txt)
             if tf_match:
                 tf_key = tf_match.group(1).lower()
                 current_q.tf_by_key[tf_key] = tf_match.group(2).strip()
+                continue
+            tf_blank = (
+                re.match(r"^\s*([a-d])\)\s*$", txt)
+                if current_q.tf_by_key or "tf" in current_q.section_code.lower()
+                else None
+            )
+            if tf_blank:
+                current_q.tf_by_key[tf_blank.group(1).lower()] = UNREADABLE_OPTION
                 continue
 
             allow_non_a = len(current_q.options_by_key) > 0
@@ -1373,7 +2294,10 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
 
         # Match each diagram to the question on this page with strongest vertical overlap / nearest span.
         if page_graphics and page_questions_order:
+            first_q_y0 = q_start_y_on_page[page_questions_order[0].question_no]
             for g in page_graphics:
+                if page_no == 1 and g.rect.y1 <= first_q_y0 - 8.0:
+                    continue  # cover/chapter title banner printed above Question 1 on page 1
                 g_cy = (g.rect.y0 + g.rect.y1) / 2.0
 
                 def _fig_score(
@@ -1392,9 +2316,30 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 owner = max(page_questions_order, key=_fig_score)
                 if g_cy >= q_solution_start_on_page.get(owner.question_no, math.inf):
                     continue  # a figure of the worked solution, not of the question
+                ys = q_start_y_on_page[owner.question_no]
+                ye = q_end_y_on_page[owner.question_no]
+                if max(0.0, ys - g.rect.y1, g.rect.y0 - ye) > 52.0:
+                    continue  # distant page banner or neighboring worked-example graphic
                 owner.figure_rects.append((page_no, g.rect))
                 if g.tag not in " ".join(owner.stem_lines):
                     owner.stem_lines.append(g.tag)
+
+        # Widen single-column question crops to the right margin so MathType/WMF formulas after labels like
+        # `c) ... f)` are never sliced off when no right-hand column text shares the same vertical band.
+        for pq in page_questions_order:
+            if pq.page_number != page_no or not pq.primary_rects:
+                continue
+            ys = q_start_y_on_page[pq.question_no]
+            ye = q_end_y_on_page[pq.question_no]
+            max_x = max(r.x1 for r in pq.primary_rects)
+            min_x = min(r.x0 for r in pq.primary_rects)
+            if min_x < width_pt * 0.45 and max_x < width_pt - 36.0:
+                has_right_col = any(
+                    it.rect.x0 > max_x + 4.0 and min(ye, it.rect.y1) > max(ys, it.rect.y0)
+                    for it in row_items
+                )
+                if not has_right_col:
+                    pq.primary_rects.append(Rect(max_x, ys, width_pt - 20.0, ye))
 
     _flush_active_solution()
     if current_q is not None:

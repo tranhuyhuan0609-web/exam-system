@@ -75,7 +75,7 @@ def convert_office_bytes_to_pdf(
         ext = ".docx"
 
     job_id = uuid.uuid4().hex[:16]
-    with tempfile.TemporaryDirectory(prefix="a05_lo_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="a05_lo_", ignore_cleanup_errors=True) as tmpdir:
         tmp_path = Path(tmpdir)
         input_path = tmp_path / f"input{ext}"
         profile_dir = tmp_path / "profile"
@@ -169,14 +169,68 @@ def _clean_cell(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").replace("\xa0", " ")).strip()
 
 
+_DOCX_VERT_ALIGN_EXPONENT_RE = re.compile(r"^[+-−]?\d{1,3}$|^[nijkxyz]$")
+_DOCX_SUBSCRIPT_SHORT_RE = re.compile(r"^[A-Za-z0-9]{1,4}$")
+
+
+def _docx_run_vert_align(r_el: Any) -> str | None:
+    rpr = r_el.find("w:rPr", _DOCX_TABLE_NS)
+    if rpr is None:
+        return None
+    va = rpr.find("w:vertAlign", _DOCX_TABLE_NS)
+    if va is None:
+        return None
+    w_ns = _DOCX_TABLE_NS["w"]
+    return va.get(f"{{{w_ns}}}val")
+
+
 def _extract_docx_omml_fallback_text(xml_element: Any) -> str:
-    """Read paragraph/cell text including plain text inside OMML (<m:t>) tags when present."""
+    """Read paragraph/cell text including OMML `<m:t>` while keeping super/subscript runs as `^{...}`/`_{...}`."""
     parts: list[str] = []
     for node in xml_element.iter():
         tag = node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
-        if tag in ("t", "delText") and node.text:
+        if tag == "r" and node.tag.startswith(f"{{{_DOCX_TABLE_NS['w']}}}"):
+            va = _docx_run_vert_align(node)
+            run_buf: list[str] = []
+            for sub in node.iter():
+                stag = sub.tag.rsplit("}", 1)[-1] if isinstance(sub.tag, str) else ""
+                if stag in ("t", "delText") and sub.text:
+                    run_buf.append(sub.text)
+                elif stag == "br":
+                    run_buf.append("\n")
+            run_txt = "".join(run_buf)
+            if not run_txt:
+                continue
+            stripped = run_txt.strip()
+            prev = parts[-1] if parts else ""
+            if (
+                va == "superscript"
+                and stripped
+                and _DOCX_VERT_ALIGN_EXPONENT_RE.match(stripped)
+                and prev
+                and not prev.endswith((" ", "\n", "^"))
+            ):
+                parts.append(f"^{{{stripped.replace('−', '-')}}}")
+            elif (
+                va == "subscript"
+                and stripped
+                and _DOCX_SUBSCRIPT_SHORT_RE.match(stripped)
+                and prev
+                and prev[-1:].isalpha()
+            ):
+                parts.append(f"_{{{stripped}}}")
+            else:
+                parts.append(run_txt)
+        elif tag in ("t", "delText") and node.text:
+            # Skip <w:t> already handled by its parent <w:r>
+            parent = node.getparent()
+            if parent is not None and parent.tag == f"{{{_DOCX_TABLE_NS['w']}}}r":
+                continue
             parts.append(node.text)
         elif tag == "br":
+            parent = node.getparent()
+            if parent is not None and parent.tag == f"{{{_DOCX_TABLE_NS['w']}}}r":
+                continue
             parts.append("\n")
     return "".join(parts)
 
@@ -426,6 +480,123 @@ def ocr_image_to_text_lines(
     return w_pt, h_pt, lines_out
 
 
+def _format_docx_num(value: int, fmt: str) -> str:
+    if fmt == "upperRoman":
+        numerals = (
+            (1000, "M"),
+            (900, "CM"),
+            (500, "D"),
+            (400, "CD"),
+            (100, "C"),
+            (90, "XC"),
+            (50, "L"),
+            (40, "XL"),
+            (10, "X"),
+            (9, "IX"),
+            (5, "V"),
+            (4, "IV"),
+            (1, "I"),
+        )
+        out, rem = [], max(1, value)
+        for arabic, sym in numerals:
+            q, rem = divmod(rem, arabic)
+            out.append(sym * q)
+        return "".join(out)
+    if fmt == "lowerRoman":
+        return _format_docx_num(value, "upperRoman").lower()
+    if fmt in ("upperLetter", "lowerLetter"):
+        idx = max(1, value) - 1
+        ch = chr(ord("A" if fmt == "upperLetter" else "a") + (idx % 26))
+        return ch
+    return str(value)
+
+
+def _build_docx_num_resolver(zf: zipfile.ZipFile):
+    if "word/numbering.xml" not in zf.namelist():
+        return lambda _p: ""
+    try:
+        nroot = etree.fromstring(zf.read("word/numbering.xml"))
+    except Exception:
+        return lambda _p: ""
+    w_ns = _DOCX_TABLE_NS["w"]
+    abstracts: dict[str, dict[int, tuple[str, str, int]]] = {}
+    for abs_el in nroot.findall("w:abstractNum", _DOCX_TABLE_NS):
+        aid = abs_el.get(f"{{{w_ns}}}abstractNumId")
+        if not aid:
+            continue
+        lvls: dict[int, tuple[str, str, int]] = {}
+        for lvl in abs_el.findall("w:lvl", _DOCX_TABLE_NS):
+            ilvl_raw = lvl.get(f"{{{w_ns}}}ilvl")
+            if ilvl_raw is None or not ilvl_raw.isdigit():
+                continue
+            nf_el = lvl.find("w:numFmt", _DOCX_TABLE_NS)
+            lt_el = lvl.find("w:lvlText", _DOCX_TABLE_NS)
+            st_el = lvl.find("w:start", _DOCX_TABLE_NS)
+            nf = nf_el.get(f"{{{w_ns}}}val") if nf_el is not None else "decimal"
+            lt = lt_el.get(f"{{{w_ns}}}val") if lt_el is not None else "%1."
+            st_raw = st_el.get(f"{{{w_ns}}}val") if st_el is not None else "1"
+            st = int(st_raw) if st_raw and st_raw.lstrip("-").isdigit() else 1
+            lvls[int(ilvl_raw)] = (nf or "decimal", lt or "%1.", st)
+        abstracts[aid] = lvls
+
+    num_defs: dict[str, tuple[str, dict[int, int]]] = {}
+    for num_el in nroot.findall("w:num", _DOCX_TABLE_NS):
+        nid = num_el.get(f"{{{w_ns}}}numId")
+        abs_el = num_el.find("w:abstractNumId", _DOCX_TABLE_NS)
+        if not nid or abs_el is None:
+            continue
+        aid = abs_el.get(f"{{{w_ns}}}val") or ""
+        overrides: dict[int, int] = {}
+        for ov in num_el.findall("w:lvlOverride", _DOCX_TABLE_NS):
+            ilvl_raw = ov.get(f"{{{w_ns}}}ilvl")
+            st_ov = ov.find("w:startOverride", _DOCX_TABLE_NS)
+            if ilvl_raw and ilvl_raw.isdigit() and st_ov is not None:
+                val_raw = st_ov.get(f"{{{w_ns}}}val")
+                if val_raw and val_raw.lstrip("-").isdigit():
+                    overrides[int(ilvl_raw)] = int(val_raw)
+        num_defs[nid] = (aid, overrides)
+
+    counters: dict[str, dict[int, int]] = {}
+
+    def next_label(p_el: etree._Element) -> str:
+        p_pr = p_el.find("w:pPr", _DOCX_TABLE_NS)
+        if p_pr is None:
+            return ""
+        num_pr = p_pr.find("w:numPr", _DOCX_TABLE_NS)
+        if num_pr is None:
+            return ""
+        nid_el = num_pr.find("w:numId", _DOCX_TABLE_NS)
+        ilvl_el = num_pr.find("w:ilvl", _DOCX_TABLE_NS)
+        if nid_el is None:
+            return ""
+        nid = nid_el.get(f"{{{w_ns}}}val")
+        ilvl = int(ilvl_el.get(f"{{{w_ns}}}val") or "0") if ilvl_el is not None else 0
+        if not nid or nid == "0" or nid not in num_defs:
+            return ""
+        aid, overrides = num_defs[nid]
+        lvl_map = abstracts.get(aid, {})
+        if ilvl not in lvl_map:
+            return ""
+        nf, lt, default_start = lvl_map[ilvl]
+        if nf in ("bullet", "none"):
+            return ""
+        num_counts = counters.setdefault(nid, {})
+        start_val = overrides.get(ilvl, default_start)
+        num_counts[ilvl] = num_counts[ilvl] + 1 if ilvl in num_counts else start_val
+        for deeper in [k for k in num_counts if k > ilvl]:
+            del num_counts[deeper]
+        label = lt
+        for lvl_idx in range(ilvl + 1):
+            token = f"%{lvl_idx + 1}"
+            if token in label:
+                fmt_i = lvl_map.get(lvl_idx, ("decimal", "%1.", 1))[0]
+                val_i = num_counts.get(lvl_idx, overrides.get(lvl_idx, lvl_map.get(lvl_idx, ("decimal", "%1.", 1))[2]))
+                label = label.replace(token, _format_docx_num(val_i, fmt_i))
+        return label.strip()
+
+    return next_label
+
+
 def extract_docx_plain_text(raw_bytes: bytes) -> str:
     """Fallback paragraph + OOXML + data-table text extractor when LibreOffice is unavailable."""
     if not raw_bytes:
@@ -433,6 +604,7 @@ def extract_docx_plain_text(raw_bytes: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
             xml_bytes = zf.read("word/document.xml")
+            next_label = _build_docx_num_resolver(zf)
         root = etree.fromstring(xml_bytes)
     except Exception:
         return ""
@@ -442,19 +614,28 @@ def extract_docx_plain_text(raw_bytes: bytes) -> str:
     if body is None:
         return ""
 
+    def _emit_paragraph(p_el: etree._Element) -> str:
+        prefix = next_label(p_el)
+        txt = _clean_cell(_extract_docx_omml_fallback_text(p_el))
+        if not txt:
+            return ""
+        if prefix and not txt.lower().startswith(prefix.lower()):
+            return f"{prefix} {txt}"
+        return txt
+
     for child in body:
         local = child.tag.rsplit("}", 1)[-1]
         if local == "p":
-            txt = _clean_cell(_extract_docx_omml_fallback_text(child))
+            txt = _emit_paragraph(child)
             if txt:
                 out_lines.append(txt)
         elif local == "tbl":
             rows_text: list[list[str]] = []
             for tr in child.findall(".//w:tr", _DOCX_TABLE_NS):
-                cells = [
-                    _clean_cell(_extract_docx_omml_fallback_text(tc))
-                    for tc in tr.findall("./w:tc", _DOCX_TABLE_NS)
-                ]
+                cells: list[str] = []
+                for tc in tr.findall("./w:tc", _DOCX_TABLE_NS):
+                    cell_parts = [_emit_paragraph(p) for p in tc.findall(".//w:p", _DOCX_TABLE_NS)]
+                    cells.append(" ".join(part for part in cell_parts if part).strip())
                 if any(cells):
                     rows_text.append(cells)
             # Skip pure 2-col exam banner header tables, emit real data tables as Markdown

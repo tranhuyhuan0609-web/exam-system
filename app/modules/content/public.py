@@ -1,5 +1,12 @@
 """Public API for app.modules.content (B01 immutable content versioning, items and publication)."""
 
+from app.modules.content.internal.bank import (
+    ContentBankEntry,
+    ContentBankPage,
+    list_content_bank,
+    set_content_rights_status,
+    set_content_topic,
+)
 from app.modules.content.internal.service import (
     CONTENT_PUBLISHED_EVENT,
     ContentConflictError,
@@ -20,6 +27,15 @@ from app.modules.content.internal.service import (
     publish_version,
     set_draft_version_blocks,
 )
+from app.modules.content.internal.study_synthesis import (
+    DriveRewriteTarget,
+    SkillStudyTarget,
+    SynthesisQuestionHint,
+    build_drive_rewrite_prompt,
+    build_skill_authoring_prompt,
+    skill_study_slug,
+    synthesis_json_to_blocks,
+)
 from app.modules.content.internal.versioning import (
     AssetCatalogEntry,
     ContentBlockDraft,
@@ -38,6 +54,8 @@ from app.modules.content.internal.versioning import (
 __all__ = [
     "CONTENT_PUBLISHED_EVENT",
     "AssetCatalogEntry",
+    "ContentBankEntry",
+    "ContentBankPage",
     "ContentBlockDraft",
     "ContentBlockType",
     "ContentConflictError",
@@ -51,10 +69,15 @@ __all__ = [
     "ContentVersionRecord",
     "ContentVersionState",
     "ContentVersionStatus",
+    "DriveRewriteTarget",
     "PublishGateBlockedError",
     "PublishResult",
+    "SkillStudyTarget",
+    "SynthesisQuestionHint",
     "blocks_from_json",
     "blocks_to_json",
+    "build_drive_rewrite_prompt",
+    "build_skill_authoring_prompt",
     "create_content_item",
     "create_next_version",
     "edit_draft_blocks",
@@ -62,8 +85,13 @@ __all__ = [
     "gate_reasons",
     "get_content_item",
     "get_content_version",
+    "list_content_bank",
     "list_content_versions",
     "publish_content_version",
     "publish_version",
+    "set_content_rights_status",
+    "set_content_topic",
     "set_draft_version_blocks",
+    "skill_study_slug",
+    "synthesis_json_to_blocks",
 ]

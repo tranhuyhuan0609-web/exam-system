@@ -164,7 +164,7 @@ def build_libreoffice_job_spec(
     input_path: str,
     output_dir: str,
     profile_root: str = "/tmp/lo-profiles",
-    timeout_seconds: int = 60,
+    timeout_seconds: int = 180,
 ) -> LibreOfficeJobSpec:
     """Build isolated per-job LibreOffice UserInstallation argv + process-group kill contract."""
     if not isinstance(job_id, str) or not _SAFE_JOB_ID_RE.fullmatch(job_id):

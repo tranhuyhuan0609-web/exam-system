@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { DragDropQuestionWidget } from "@/components/workspace/DragDropQuestionWidget";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   evaluateClusterTrueFalseState,
@@ -343,9 +344,17 @@ export function ExamQuestionCard({
         </div>
       )}
 
-      {/* Part IV: Essay Input */}
+      {/* Part IV: Essay Input (plus interactive Drag-Drop mode when structured) */}
       {question.part === "ESSAY" && (
-        <div className="mt-6 space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-5">
+        <div className="mt-6 space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-5">
+          {question.dragDrop && (
+            <DragDropQuestionWidget
+              spec={question.dragDrop}
+              questionKey={question.questionVersionId}
+              disabled={disabled}
+              onChangeSerialized={(serialized) => onChangeEssayText?.(serialized)}
+            />
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor={`essay-input-${question.questionVersionId}`}

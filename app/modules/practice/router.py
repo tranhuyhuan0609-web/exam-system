@@ -78,6 +78,7 @@ class PracticeResponseItemModel(BaseModel):
     immediate_feedback: bool
     explanation_md: str | None
     answered_at: datetime
+    expected_answer: str | None = None
 
 
 class PracticeSessionResponse(BaseModel):
@@ -185,6 +186,7 @@ def _serialize_response(resp: PracticeResponseView) -> PracticeResponseItemModel
         immediate_feedback=resp.immediate_feedback,
         explanation_md=resp.explanation_md,
         answered_at=resp.answered_at,
+        expected_answer=resp.expected_answer,
     )
 
 

@@ -52,8 +52,10 @@ from app.modules.questions.internal.service import (
     list_question_versions,
     list_questions,
     publish_question_version,
+    update_question_rights,
     validate_question_version,
 )
+from app.modules.review.public import ReviewConflictError, ReviewNotFoundError, approve_question_version
 from app.platform.auth_context import (
     ActorContext,
     AuthTokenError,
@@ -67,11 +69,12 @@ from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1", tags=["questions"])
 
-# The question bank is run by authors, reviewers and administrators. A teacher builds papers from it (C04) and
-# turns a PDF into a paper (`POST /teacher/assessments/from-pdf`); since the teacher pilot a teacher may also READ the
-# bank (`GET /questions`, `GET /questions/{id}`: stems and options, never an answer) but never writes or publishes it.
+# The question bank is strictly restricted to administrators and internal bank editors/reviewers;
+# teachers (TEACHER) and learners (LEARNER) must never read or mutate the question bank directly.
 EDITOR_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "CONTENT_AUTHOR", "REVIEWER"})
-READER_ROLES = EDITOR_ROLES | {"TEACHER"}
+REVIEWER_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "REVIEWER"})
+RIGHTS_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN"})
+READER_ROLES = EDITOR_ROLES
 STABLE_CODE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
 
 
@@ -118,6 +121,20 @@ class PublishQuestionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    version_id: uuid.UUID | None = None
+
+
+class UpdateRightsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rights_status: Literal["OWNED", "LICENSED", "ALLOWED_DERIVATIVE", "PENDING_REVIEW", "RESTRICTED"]
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+class VerifyQuestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=5, max_length=1000)
     version_id: uuid.UUID | None = None
 
 
@@ -312,11 +329,7 @@ def _authenticate(
     except TenantSpoofingError as exc:
         return None, correlation_id, _problem(PlatformErrorCode.FORBIDDEN, str(exc), request, correlation_id)
     if not ({r.upper() for r in actor.roles} & roles):
-        message = (
-            "a teacher, author or administrator role is required"
-            if roles is READER_ROLES
-            else "an author or administrator role is required"
-        )
+        message = "an author or administrator role is required"
         return None, correlation_id, _problem(PlatformErrorCode.FORBIDDEN, message, request, correlation_id)
     return actor, correlation_id, None
 
@@ -373,6 +386,10 @@ async def get_questions(
     curriculum_node_id: Annotated[uuid.UUID | None, Query(description="this node and all under it")] = None,
     taxonomy_node_id: Annotated[uuid.UUID | None, Query(description="this node and all under it")] = None,
     publication_status: Annotated[PublicationStatusName | None, Query()] = None,
+    tag: Annotated[
+        str | None,
+        Query(max_length=50, description="framework/modality tag e.g. DRAG_DROP or ALSO_ESSAY"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: Annotated[str | None, Query(max_length=2048)] = None,
     credentials: OptionalBearer = None,
@@ -394,6 +411,7 @@ async def get_questions(
                 curriculum_node_id=curriculum_node_id,
                 taxonomy_node_id=taxonomy_node_id,
                 publication_status=publication_status,
+                tag=tag,
                 limit=limit,
                 cursor=cursor,
             )
@@ -974,6 +992,89 @@ async def post_publish_question(
         publication_id=result.publication_id,
         event_id=result.event_id,
     )
+
+
+@router.post("/questions/{question_id}/rights", response_model=QuestionResponse)
+async def post_update_question_rights(
+    question_id: uuid.UUID,
+    body: UpdateRightsRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+) -> Any:
+    """Clear or update copyright clearance (`rights_status`) on a question; administrator roles only, audited."""
+    actor, correlation_id, err = _authenticate(request, credentials, RIGHTS_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            updated = await update_question_rights(
+                session,
+                tenant_id=actor.tenant_id,
+                actor_id=actor.user_id,
+                question_id=question_id,
+                rights_status=body.rights_status,
+                reason=body.reason,
+                correlation_id=correlation_id,
+            )
+    except (QuestionNotFoundError, QuestionConflictError, ValueError) as exc:
+        return _service_error(exc, request, correlation_id)
+    return _question_response(updated)
+
+
+@router.post("/questions/{question_id}/verify", response_model=QuestionResponse)
+async def post_verify_question(
+    question_id: uuid.UUID,
+    body: VerifyQuestionRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+) -> Any:
+    """Validate and record an A09 APPROVE review decision on a draft question version (`VERIFIED`)."""
+    actor, correlation_id, err = _authenticate(request, credentials, REVIEWER_ROLES)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+            question = await get_question(session, question_id)
+            if question is None or question.tenant_id != actor.tenant_id:
+                raise QuestionNotFoundError("question not found")
+            versions = await list_question_versions(session, question_id)
+            if not versions:
+                raise QuestionNotFoundError("question has no version")
+            target_version = (
+                max(versions, key=lambda v: v.version_no)
+                if body.version_id is None
+                else next((v for v in versions if v.id == body.version_id), None)
+            )
+            if target_version is None:
+                raise QuestionNotFoundError("question version not found")
+            report = await validate_question_version(session, target_version.id)
+            if not report.valid:
+                raise QuestionValidationFailedError(report.code or "INVALID", report.message or "validation failed")
+            await approve_question_version(
+                session,
+                tenant_id=actor.tenant_id,
+                reviewer_id=actor.user_id,
+                version_id=target_version.id,
+                reason=body.reason.strip(),
+            )
+            fresh = await get_question(session, question_id)
+            assert fresh is not None
+    except (QuestionNotFoundError, QuestionConflictError, QuestionValidationFailedError) as exc:
+        return _service_error(exc, request, correlation_id)
+    except ReviewNotFoundError as exc:
+        return _problem(PlatformErrorCode.NOT_FOUND, str(exc), request, correlation_id)
+    except ReviewConflictError as exc:
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR,
+            str(exc),
+            request,
+            correlation_id,
+            status_override=status.HTTP_409_CONFLICT,
+            extensions={"reason": exc.code},
+        )
+    return _question_response(fresh)
 
 
 @router.post("/question-versions/{version_id}/validate", response_model=ValidationResponse)

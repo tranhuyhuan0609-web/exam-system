@@ -62,6 +62,31 @@ services:
       interval: 5s
       retries: 10
 
+  # Redpanda (Kafka API on 9092): the question pipeline's topics h2edu.questions.*.v1 (ingested, repaired,
+  # published, quarantined, review_dlq). Fed from the transactional outbox by the relay (app.platform.kafka_bus).
+  redpanda:
+    image: redpandadata/redpanda:v24.3.7
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --check=false
+      - --node-id=0
+      - --kafka-addr=INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      - --advertise-kafka-addr=INTERNAL://redpanda:29092,EXTERNAL://localhost:9092
+      - --set=redpanda.auto_create_topics_enabled=false
+    ports:
+      - "9092:9092"
+    volumes:
+      - redpandadata:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 10s
+      retries: 12
+
   # Vault in dev mode (in memory, unsealed): Transit keys per user for crypto-shredding. Not for production.
   vault:
     image: hashicorp/vault:1.17
@@ -110,6 +135,7 @@ services:
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: ${VAULT_TOKEN:-dev-root-token}
       CLAMAV_HOST: clamav
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:29092
     ports:
       - "8000:8000"
     depends_on:
@@ -140,7 +166,46 @@ services:
       pgbouncer:
         condition: service_started
 
+  # Flow 2 Kafka consumer: normalizes raw DRAFTs against Golden Exemplars and emits question.repaired.
+  repairer:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    profiles: ["pipeline"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.question_repairer"]
+    env_file: .env
+    environment: *app-env
+    depends_on:
+      migration:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_started
+      redpanda:
+        condition: service_healthy
+
+  # Flow 3 Kafka consumer: applies the zero-defect gatekeeper + SymPy verifier and publishes or routes to DLQ.
+  gatekeeper:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    profiles: ["pipeline"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.question_gatekeeper"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      GATEKEEPER_ACTOR_ID: ${GATEKEEPER_ACTOR_ID:-00000000-0000-0000-0000-000000000000}
+    depends_on:
+      migration:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_started
+      redpanda:
+        condition: service_healthy
+
 volumes:
+  redpandadata:
   pgdata17:
   s3data:
   clamavdata:

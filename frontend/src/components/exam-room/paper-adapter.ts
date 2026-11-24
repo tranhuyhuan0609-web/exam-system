@@ -1,3 +1,4 @@
+import { resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import {
   type AnswerMap,
   type ChoiceLetter,
@@ -119,12 +120,14 @@ export function mapPaperPayloadToExamAttempt(
     }
 
     if (itemType === "ESSAY" || section === "ESSAY" || /^PART_(?:IV|4)(?:$|_)/.test(section)) {
+      const dragDrop = resolveDragDropSpec(q.stem_json ?? q.stem);
       return {
         questionVersionId: qId,
         number: num,
         part: "ESSAY",
         stem,
         ...withFigures,
+        ...(dragDrop ? { dragDrop } : {}),
       };
     }
 
@@ -167,9 +170,9 @@ export function mapPaperPayloadToExamAttempt(
   const userTierRaw = String(obj.user_tier ?? obj.userTier ?? "STUDENT_PRO").toUpperCase();
   const userTier =
     userTierRaw === "FREE" ||
-    userTierRaw === "STUDENT_PRO" ||
-    userTierRaw === "TEACHER_PRO" ||
-    userTierRaw === "SCHOOL_ENTERPRISE"
+      userTierRaw === "STUDENT_PRO" ||
+      userTierRaw === "TEACHER_PRO" ||
+      userTierRaw === "SCHOOL_ENTERPRISE"
       ? userTierRaw
       : "STUDENT_PRO";
 

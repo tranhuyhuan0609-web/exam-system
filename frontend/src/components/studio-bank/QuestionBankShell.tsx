@@ -3,10 +3,12 @@
 import Link from "next/link";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
+import { DragDropQuestionWidget, resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   AUTH_CHANGED_EVENT,
+  canAccessStudioBank,
   getAuthSession,
   hasAuthToken,
   isDemoModeClient,
@@ -14,7 +16,12 @@ import {
   type ProblemDetail,
 } from "@/lib/auth-client";
 import type { UserTier } from "@/lib/ui-state-machine";
-import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
+import {
+  buildTaxonomyTree,
+  getCascadingTaxonomySelection,
+  getTaxonomyTrail,
+} from "@/lib/taxonomy-tree";
+import { fetchAllTaxonomyNodes, shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
 
 export interface QuestionBankOption {
   readonly key?: string;
@@ -60,7 +67,7 @@ export interface QuestionVersionDetail {
   readonly id: string;
   readonly question_id: string;
   readonly version_no: number;
-  readonly stem: { readonly text?: string; readonly media?: unknown };
+  readonly stem: { readonly text?: string; readonly media?: unknown; readonly drag_drop?: unknown };
   readonly options: readonly QuestionBankOption[];
   readonly is_immutable: boolean;
   readonly content_hash: string;
@@ -83,6 +90,7 @@ export interface TaxonomyNodeOption {
   readonly name: string;
   readonly node_type: string;
   readonly code_path: string;
+  readonly parent_id?: string | null;
 }
 
 interface QuestionListApiResponse {
@@ -90,10 +98,6 @@ interface QuestionListApiResponse {
   readonly next_cursor: string | null;
   readonly has_more: boolean;
   readonly limit: number;
-}
-
-interface TaxonomyListApiResponse {
-  readonly items: readonly TaxonomyNodeOption[];
 }
 
 const ITEM_TYPE_LABELS: Readonly<Record<string, string>> = {
@@ -324,6 +328,7 @@ export function QuestionBankShell({
   const [itemType, setItemType] = useState("");
   const [difficultyLevel, setDifficultyLevel] = useState("");
   const [publicationStatus, setPublicationStatus] = useState("");
+  const [selectedGradeKey, setSelectedGradeKey] = useState("");
   const [taxonomyNodeId, setTaxonomyNodeId] = useState("");
   const [verificationFilter, setVerificationFilter] = useState("");
   const [rightsFilter, setRightsFilter] = useState("");
@@ -338,9 +343,11 @@ export function QuestionBankShell({
   const [forkStemText, setForkStemText] = useState("");
   const [forking, setForking] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [publishBlockingCodes, setPublishBlockingCodes] = useState<readonly string[]>([]);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkPublishing, setBulkPublishing] = useState(false);
+  const [bulkApproving, setBulkApproving] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
   const [bulkSummary, setBulkSummary] = useState<BulkPublishSummary | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -348,13 +355,28 @@ export function QuestionBankShell({
   const [apiError, setApiError] = useState<string | null>(null);
   const [apiErrorStatus, setApiErrorStatus] = useState<number | null>(null);
 
-  const taxonomyById = useMemo(() => {
-    const map = new Map<string, TaxonomyNodeOption>();
-    for (const node of taxonomyNodes) {
-      map.set(node.id, node);
-    }
-    return map;
-  }, [taxonomyNodes]);
+  const roleSet = useMemo(
+    () => new Set((session?.roles ?? []).map((r) => r.toUpperCase())),
+    [session],
+  );
+  const canVerifyReview =
+    roleSet.has("ADMIN") ||
+    roleSet.has("PLATFORM_ADMIN") ||
+    roleSet.has("SUPER_ADMIN") ||
+    roleSet.has("TENANT_ADMIN") ||
+    roleSet.has("REVIEWER");
+  const canClearRights =
+    roleSet.has("ADMIN") ||
+    roleSet.has("PLATFORM_ADMIN") ||
+    roleSet.has("SUPER_ADMIN") ||
+    roleSet.has("TENANT_ADMIN");
+
+  const taxonomyTree = useMemo(() => buildTaxonomyTree(taxonomyNodes), [taxonomyNodes]);
+  const taxonomyById = taxonomyTree.byId;
+  const cascadingTaxonomy = useMemo(
+    () => getCascadingTaxonomySelection(taxonomyNodeId, taxonomyTree, selectedGradeKey),
+    [taxonomyNodeId, taxonomyTree, selectedGradeKey],
+  );
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -387,15 +409,13 @@ export function QuestionBankShell({
       }
       return;
     }
-    const res = await workspaceCall<TaxonomyListApiResponse>({
-      url: "/api/v1/taxonomy/nodes?limit=100",
-      method: "GET",
+    const res = await fetchAllTaxonomyNodes<TaxonomyNodeOption>({
       fetchFn,
       apiBase,
-      redirectOn401: false,
+      limit: 100,
     });
-    if (res.ok && Array.isArray(res.data?.items)) {
-      setTaxonomyNodes(res.data.items);
+    if (res.ok && res.items.length > 0) {
+      setTaxonomyNodes(res.items);
     }
   }, [apiBase, fetchFn, initialTaxonomy]);
 
@@ -404,7 +424,11 @@ export function QuestionBankShell({
       const params = new URLSearchParams();
       params.set("limit", "20");
       if (appliedSearch.trim()) params.set("q", appliedSearch.trim());
-      if (itemType) params.set("item_type", itemType);
+      if (itemType === "DRAG_DROP") {
+        params.set("tag", "DRAG_DROP");
+      } else if (itemType) {
+        params.set("item_type", itemType);
+      }
       if (difficultyLevel) params.set("difficulty_level", difficultyLevel);
       if (publicationStatus) params.set("publication_status", publicationStatus);
       if (taxonomyNodeId) params.set("taxonomy_node_id", taxonomyNodeId);
@@ -468,13 +492,15 @@ export function QuestionBankShell({
     [apiBase, buildQuestionsUrl, fetchFn, initialItems],
   );
 
-  useEffect(() => {
-    if (!authChecked) return;
-    void loadTaxonomy();
-  }, [authChecked, loadTaxonomy, hasToken]);
+  const isForbiddenRole = authChecked && hasToken && session !== null && !demoMode && !initialItems && !canAccessStudioBank(session);
 
   useEffect(() => {
-    if (!authChecked) return;
+    if (!authChecked || isForbiddenRole) return;
+    void loadTaxonomy();
+  }, [authChecked, isForbiddenRole, loadTaxonomy, hasToken]);
+
+  useEffect(() => {
+    if (!authChecked || isForbiddenRole) return;
     void loadQuestions(null, false);
   }, [authChecked, loadQuestions, hasToken]);
 
@@ -682,6 +708,133 @@ export function QuestionBankShell({
     setFeedback(`Đã xuất bản câu hỏi ${stableCode} (PUBLISHED).`);
   };
 
+  const applyQuestionAxesState = useCallback(
+    (questionId: string, updated: Partial<QuestionDetailPayload["question"]>) => {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === questionId
+            ? {
+                ...item,
+                ...(updated.verification_status ? { verification_status: updated.verification_status } : {}),
+                ...(updated.rights_status ? { rights_status: updated.rights_status } : {}),
+                ...(updated.publication_status ? { publication_status: updated.publication_status } : {}),
+              }
+            : item,
+        ),
+      );
+      setDetail((prev) =>
+        prev && prev.question.id === questionId
+          ? { ...prev, question: { ...prev.question, ...updated } }
+          : prev,
+      );
+    },
+    [],
+  );
+
+  const approveQuestionGates = useCallback(
+    async (
+      target: Pick<QuestionBankListItem, "id" | "stable_code" | "verification_status" | "rights_status">,
+    ): Promise<{ ok: true } | { ok: false; error: string; status: number | null }> => {
+      if (target.rights_status === "PENDING_REVIEW" && canClearRights) {
+        const rightsRes = await workspaceCall<QuestionDetailPayload["question"]>({
+          url: `/api/v1/questions/${encodeURIComponent(target.id)}/rights`,
+          method: "POST",
+          json: {
+            rights_status: "ALLOWED_DERIVATIVE",
+            reason: "Rà soát học liệu THPT đạt chuẩn bản quyền chuyển thể",
+          },
+          fetchFn,
+          apiBase,
+          redirectOn401: false,
+        });
+        if (!rightsRes.ok) {
+          return { ok: false, error: rightsRes.error, status: rightsRes.status };
+        }
+        if (rightsRes.data) {
+          applyQuestionAxesState(target.id, rightsRes.data);
+        }
+      }
+
+      if (target.verification_status !== "VERIFIED" && canVerifyReview) {
+        const verifyRes = await workspaceCall<QuestionDetailPayload["question"]>({
+          url: `/api/v1/questions/${encodeURIComponent(target.id)}/verify`,
+          method: "POST",
+          json: { reason: "Đã thẩm định nội dung, công thức và đáp án câu hỏi" },
+          fetchFn,
+          apiBase,
+          redirectOn401: false,
+        });
+        if (!verifyRes.ok) {
+          return { ok: false, error: verifyRes.error, status: verifyRes.status };
+        }
+        if (verifyRes.data) {
+          applyQuestionAxesState(target.id, verifyRes.data);
+        }
+      }
+      return { ok: true };
+    },
+    [apiBase, applyQuestionAxesState, canClearRights, canVerifyReview, fetchFn],
+  );
+
+  const handleApproveSelected = async () => {
+    if (!detail) return;
+    setApproving(true);
+    setFeedback(null);
+    setApiError(null);
+    setApiErrorStatus(null);
+    const outcome = await approveQuestionGates(detail.question);
+    setApproving(false);
+    if (!outcome.ok) {
+      setApiError(outcome.error);
+      setApiErrorStatus(outcome.status);
+      return;
+    }
+    setPublishBlockingCodes([]);
+    setFeedback(
+      `Đã duyệt & gỡ chặn gate cho ${detail.question.stable_code} (VERIFIED / ALLOWED_DERIVATIVE). Bấm 'Xuất bản (Publish)' để phát hành.`,
+    );
+  };
+
+  const handleBulkApprove = async () => {
+    const targets = items.filter((item) => selectedIds.has(item.id));
+    if (targets.length === 0) return;
+
+    setBulkApproving(true);
+    setBulkProgress({ current: 0, total: targets.length });
+    setFeedback(null);
+    setApiError(null);
+    setApiErrorStatus(null);
+
+    let okCount = 0;
+    const failures: string[] = [];
+    let firstStatus: number | null = null;
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const target = targets[i]!;
+      setBulkProgress({ current: i + 1, total: targets.length });
+      const res = await approveQuestionGates(target);
+      if (res.ok) {
+        okCount += 1;
+      } else {
+        if (firstStatus === null) firstStatus = res.status;
+        failures.push(`${target.stable_code}: ${res.error}`);
+      }
+    }
+
+    setBulkApproving(false);
+    setBulkProgress(null);
+
+    if (okCount > 0) {
+      setFeedback(
+        `Đã thẩm định & khơi thông bản quyền ${okCount}/${targets.length} câu. Giờ anh có thể bấm 'Xuất bản hàng loạt'.`,
+      );
+    }
+    if (failures.length > 0) {
+      setApiError(`Duyệt hàng loạt: ${okCount} thành công, ${failures.length} lỗi: ${failures.join("; ")}`);
+      setApiErrorStatus(firstStatus);
+    }
+  };
+
   const toggleSelectId = useCallback((questionId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -865,6 +1018,7 @@ export function QuestionBankShell({
     setItemType("");
     setDifficultyLevel("");
     setPublicationStatus("");
+    setSelectedGradeKey("");
     setTaxonomyNodeId("");
     setVerificationFilter("");
     setRightsFilter("");
@@ -933,11 +1087,11 @@ export function QuestionBankShell({
             data-testid="question-bank-auth-prompt"
             className="rounded-2xl border border-amber-200 bg-amber-50/80 p-5 text-sm text-amber-950"
           >
-            <p className="font-bold">Cần đăng nhập tài khoản biên soạn để xem Ngân hàng Câu hỏi live</p>
+            <p className="font-bold">Cần đăng nhập tài khoản Quản trị viên để xem Ngân hàng Câu hỏi live</p>
             <p className="mt-1 text-xs text-amber-900">
-              API <code>GET /api/v1/questions</code> yêu cầu vai trò{" "}
-              <code>TEACHER / EDITOR / TENANT_ADMIN</code> (học sinh sẽ nhận HTTP 403). Đăng nhập nhanh tài khoản{" "}
-              <code>teacher@h2edu.demo</code> tại trang đăng nhập để tải dữ liệu PostgreSQL thật.
+              API <code>GET /api/v1/questions</code> chỉ cấp quyền cho{" "}
+              <code>ADMIN / TENANT_ADMIN / CONTENT_AUTHOR</code> (giáo viên và học sinh sẽ nhận HTTP 403). Đăng nhập
+              tài khoản quản trị tại trang đăng nhập để tải dữ liệu PostgreSQL thật.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Link
@@ -955,6 +1109,36 @@ export function QuestionBankShell({
             </div>
           </section>
         )}
+
+        {isForbiddenRole ? (
+          <section
+            data-testid="question-bank-forbidden"
+            className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-950"
+          >
+            <h2 className="text-base font-extrabold text-rose-900">
+              Không có quyền truy cập Ngân hàng câu hỏi C01 (HTTP 403)
+            </h2>
+            <p className="mt-1 text-xs text-rose-800">
+              Chỉ tài khoản Quản trị viên (<code>ADMIN</code> / <code>TENANT_ADMIN</code> / <code>PLATFORM_ADMIN</code>)
+              mới có quyền xem và quản lý Ngân hàng câu hỏi. Giáo viên có thể tạo đề riêng tại Workspace 5.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Link
+                href="/teacher/exam-builder"
+                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                Tới Tạo đề &amp; Ma trận
+              </Link>
+              <Link
+                href="/"
+                className="rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-900 hover:bg-rose-100"
+              >
+                Về Trang chủ
+              </Link>
+            </div>
+          </section>
+        ) : (
+          <>
 
         <section
           aria-label="Bộ lọc Ngân hàng câu hỏi"
@@ -991,6 +1175,7 @@ export function QuestionBankShell({
                     {label}
                   </option>
                 ))}
+                <option value="DRAG_DROP">Kéo thả (Điền từ / Nối bảng)</option>
               </select>
             </div>
 
@@ -1032,23 +1217,139 @@ export function QuestionBankShell({
               </select>
             </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                Chủ đề (Taxonomy)
-              </label>
-              <select
-                value={taxonomyNodeId}
-                onChange={(e) => setTaxonomyNodeId(e.target.value)}
-                data-testid="qb-taxonomy-select"
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
-              >
-                <option value="">Mọi chủ đề</option>
-                {taxonomyNodes.map((node) => (
-                  <option key={node.id} value={node.id}>
-                    {node.code} — {node.name}
-                  </option>
-                ))}
-              </select>
+            <div className="md:col-span-6 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                  Chủ đề phân cấp (Lớp → Môn → Chương → Bài → Dạng)
+                </label>
+                {(taxonomyNodeId || selectedGradeKey) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedGradeKey("");
+                      setTaxonomyNodeId("");
+                    }}
+                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                  >
+                    Bỏ lọc chủ đề
+                  </button>
+                )}
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    1. Lớp
+                  </label>
+                  <select
+                    value={cascadingTaxonomy.gradeKey}
+                    onChange={(e) => {
+                      setSelectedGradeKey(e.target.value);
+                      setTaxonomyNodeId("");
+                    }}
+                    data-testid="qb-taxonomy-grade-select"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    <option value="">Tất cả lớp</option>
+                    {cascadingTaxonomy.gradeLevelOptions.map((g) => (
+                      <option key={g.key} value={g.key}>
+                        {g.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    2. Môn
+                  </label>
+                  <select
+                    value={cascadingTaxonomy.gradeId}
+                    disabled={!cascadingTaxonomy.gradeKey || cascadingTaxonomy.gradeOptions.length === 0}
+                    onChange={(e) => setTaxonomyNodeId(e.target.value)}
+                    data-testid="qb-taxonomy-select"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {cascadingTaxonomy.gradeKey ? "Tất cả môn" : "Chọn lớp trước"}
+                    </option>
+                    {cascadingTaxonomy.gradeOptions.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {node.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    3. Chương
+                  </label>
+                  <select
+                    value={cascadingTaxonomy.chapterId}
+                    disabled={!cascadingTaxonomy.gradeId || cascadingTaxonomy.chapterOptions.length === 0}
+                    onChange={(e) => setTaxonomyNodeId(e.target.value || cascadingTaxonomy.gradeId)}
+                    data-testid="qb-taxonomy-chapter-select"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {cascadingTaxonomy.gradeId ? "Tất cả chương" : "Chọn môn trước"}
+                    </option>
+                    {cascadingTaxonomy.chapterOptions.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {node.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    4. Bài
+                  </label>
+                  <select
+                    value={cascadingTaxonomy.lessonId}
+                    disabled={!cascadingTaxonomy.chapterId || cascadingTaxonomy.lessonOptions.length === 0}
+                    onChange={(e) => setTaxonomyNodeId(e.target.value || cascadingTaxonomy.chapterId)}
+                    data-testid="qb-taxonomy-lesson-select"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {cascadingTaxonomy.chapterId ? "Tất cả bài" : "Chọn chương trước"}
+                    </option>
+                    {cascadingTaxonomy.lessonOptions.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {node.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    5. Dạng
+                  </label>
+                  <select
+                    value={cascadingTaxonomy.skillId}
+                    disabled={!cascadingTaxonomy.lessonId || cascadingTaxonomy.skillOptions.length === 0}
+                    onChange={(e) => setTaxonomyNodeId(e.target.value || cascadingTaxonomy.lessonId)}
+                    data-testid="qb-taxonomy-skill-select"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {cascadingTaxonomy.lessonId
+                        ? cascadingTaxonomy.skillOptions.length > 0
+                          ? "Tất cả dạng"
+                          : "Theo bài (chưa tách dạng)"
+                        : "Chọn bài trước"}
+                    </option>
+                    {cascadingTaxonomy.skillOptions.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {node.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
 
             <div className="md:col-span-2">
@@ -1156,7 +1457,7 @@ export function QuestionBankShell({
                   <button
                     type="button"
                     onClick={() => void handleBulkPublish()}
-                    disabled={bulkPublishing || publishing || !hasToken}
+                    disabled={bulkPublishing || bulkApproving || publishing || !hasToken}
                     data-testid="qb-bulk-publish-btn"
                     className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:opacity-50"
                   >
@@ -1164,6 +1465,19 @@ export function QuestionBankShell({
                       ? `Đang xuất bản (${bulkProgress?.current ?? 0}/${bulkProgress?.total ?? selectedIds.size})...`
                       : `Xuất bản hàng loạt (${selectedIds.size} câu)`}
                   </button>
+                  {(canVerifyReview || canClearRights) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkApprove()}
+                      disabled={bulkApproving || bulkPublishing || publishing || !hasToken}
+                      data-testid="qb-bulk-approve-btn"
+                      className="rounded-xl bg-indigo-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-800 disabled:opacity-50"
+                    >
+                      {bulkApproving
+                        ? `Đang duyệt (${bulkProgress?.current ?? 0}/${bulkProgress?.total ?? selectedIds.size})...`
+                        : `Duyệt & Mở quyền (${selectedIds.size} câu)`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedIds(new Set())}
@@ -1239,6 +1553,9 @@ export function QuestionBankShell({
               filteredItems.map((item) => {
                 const selected = selectedQuestionId === item.id;
                 const checked = selectedIds.has(item.id);
+                const taxTrail = item.primary_taxonomy_node_id
+                  ? getTaxonomyTrail(item.primary_taxonomy_node_id, taxonomyTree)
+                  : [];
                 const taxNode = item.primary_taxonomy_node_id
                   ? taxonomyById.get(item.primary_taxonomy_node_id)
                   : undefined;
@@ -1274,14 +1591,50 @@ export function QuestionBankShell({
                           {item.stable_code}
                         </span>
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                          {ITEM_TYPE_LABELS[item.item_type] ?? item.item_type}
+                          {item.exam_framework_tags.includes("DRAG_DROP")
+                            ? "Kéo thả (Điền từ / Nối bảng)"
+                            : ITEM_TYPE_LABELS[item.item_type] ?? item.item_type}
                         </span>
+                        {item.item_type === "SHORT_NUMERIC" && item.exam_framework_tags.includes("ALSO_ESSAY") && (
+                          <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800">
+                            + Tự luận
+                          </span>
+                        )}
                         <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
                           {item.difficulty_level}
                         </span>
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
                           v{item.version_no}
                         </span>
+                        {taxNode && (
+                          <span
+                            data-testid={`qb-card-topic-${item.stable_code}`}
+                            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+                            title={taxNode.code_path}
+                          >
+                            {taxTrail.length > 0 ? (
+                              taxTrail.map((crumb, cIdx) => (
+                                <React.Fragment key={crumb.id}>
+                                  {cIdx > 0 && <span className="text-indigo-400">›</span>}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTaxonomyNodeId(crumb.id);
+                                    }}
+                                    className="text-left hover:underline"
+                                  >
+                                    {crumb.name}
+                                  </button>
+                                </React.Fragment>
+                              ))
+                            ) : (
+                              <span>
+                                CĐ: {taxNode.code} · {taxNode.name}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1295,12 +1648,6 @@ export function QuestionBankShell({
                         testId={`qb-card-axes-${item.stable_code}`}
                       />
                     </div>
-
-                    {taxNode && (
-                      <p className="mt-1.5 text-[11px] font-semibold text-indigo-700">
-                        Chủ đề: {taxNode.code} — {taxNode.name}
-                      </p>
-                    )}
 
                     <div className="mt-2 text-sm text-slate-900">
                       <QuestionContent text={item.stem_text || "(Chưa có nội dung dẫn)"} kind="stem" />
@@ -1364,28 +1711,45 @@ export function QuestionBankShell({
                           ID: <code>{detail.question.id}</code>
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handlePublishSelected()}
-                        disabled={
-                          publishing ||
-                          bulkPublishing ||
-                          !hasToken ||
-                          (detail.question.publication_status === "PUBLISHED" &&
-                            !detail.versions.some((v) => !v.is_immutable) &&
-                            detail.shown_version?.is_immutable !== false)
-                        }
-                        data-testid="qb-publish-btn"
-                        className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {publishing
-                          ? "Đang xuất bản..."
-                          : detail.question.publication_status === "PUBLISHED" &&
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(canVerifyReview || canClearRights) &&
+                          (detail.question.verification_status !== "VERIFIED" ||
+                            detail.question.rights_status === "PENDING_REVIEW") && (
+                            <button
+                              type="button"
+                              onClick={() => void handleApproveSelected()}
+                              disabled={approving || publishing || bulkPublishing || bulkApproving || !hasToken}
+                              data-testid="qb-approve-btn"
+                              className="rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {approving ? "Đang duyệt..." : "Duyệt & Mở quyền"}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishSelected()}
+                          disabled={
+                            publishing ||
+                            approving ||
+                            bulkPublishing ||
+                            bulkApproving ||
+                            !hasToken ||
+                            (detail.question.publication_status === "PUBLISHED" &&
                               !detail.versions.some((v) => !v.is_immutable) &&
-                              detail.shown_version?.is_immutable !== false
-                            ? "Đã xuất bản"
-                            : "Xuất bản (Publish)"}
-                      </button>
+                              detail.shown_version?.is_immutable !== false)
+                          }
+                          data-testid="qb-publish-btn"
+                          className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {publishing
+                            ? "Đang xuất bản..."
+                            : detail.question.publication_status === "PUBLISHED" &&
+                                !detail.versions.some((v) => !v.is_immutable) &&
+                                detail.shown_version?.is_immutable !== false
+                              ? "Đã xuất bản"
+                              : "Xuất bản (Publish)"}
+                        </button>
+                      </div>
                     </div>
                     <QuestionAxesBadges
                       publicationStatus={detail.question.publication_status}
@@ -1395,6 +1759,29 @@ export function QuestionBankShell({
                       acquisitionStatus={detail.question.acquisition_status}
                       testId="qb-detail-axes"
                     />
+                    {detail.question.primary_taxonomy_node_id &&
+                      taxonomyById.get(detail.question.primary_taxonomy_node_id) && (
+                        <div
+                          data-testid="qb-detail-topic"
+                          className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800"
+                        >
+                          <span className="text-indigo-950">Chủ đề:</span>
+                          {getTaxonomyTrail(detail.question.primary_taxonomy_node_id, taxonomyTree).map(
+                            (crumb, cIdx) => (
+                              <React.Fragment key={crumb.id}>
+                                {cIdx > 0 && <span className="text-indigo-400">›</span>}
+                                <button
+                                  type="button"
+                                  onClick={() => setTaxonomyNodeId(crumb.id)}
+                                  className="text-left hover:underline"
+                                >
+                                  {crumb.name}
+                                </button>
+                              </React.Fragment>
+                            ),
+                          )}
+                        </div>
+                      )}
                   </div>
 
                   {publishBlockingCodes.length > 0 && (
@@ -1430,6 +1817,15 @@ export function QuestionBankShell({
                           media={detail.shown_version.stem?.media}
                           kind="stem"
                         />
+                        {(() => {
+                          const dd = resolveDragDropSpec(detail.shown_version?.stem);
+                          return dd ? (
+                            <DragDropQuestionWidget
+                              spec={dd}
+                              questionKey={`${detail.question.id}-${detail.shown_version!.id}`}
+                            />
+                          ) : null;
+                        })()}
                       </div>
                       {detail.shown_version.options.length > 0 && (
                         <ul className="mt-2 grid gap-1 sm:grid-cols-2">
@@ -1518,6 +1914,8 @@ export function QuestionBankShell({
             </div>
           </aside>
         </div>
+          </>
+        )}
       </main>
     </div>
   );

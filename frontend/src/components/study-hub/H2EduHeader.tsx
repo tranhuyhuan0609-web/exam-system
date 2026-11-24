@@ -7,7 +7,7 @@ import type { UserTier } from "@/lib/ui-state-machine";
 import { H2EDU_BRAND } from "./types";
 
 export interface H2EduHeaderProps {
-  activeRoute: "hoc-lieu" | "lo-trinh" | "so-tay-cau-sai";
+  activeRoute: "hoc-lieu" | "lo-trinh" | "luyen-de" | "so-tay-cau-sai";
   userTier: UserTier;
   onTierChange?: (tier: UserTier) => void;
   showTierSwitcher?: boolean;
@@ -20,12 +20,13 @@ export function H2EduHeader({
   showTierSwitcher = true,
 }: H2EduHeaderProps) {
   const navItems: {
-    readonly key: "hoc-lieu" | "lo-trinh" | "so-tay-cau-sai";
+    readonly key: "hoc-lieu" | "lo-trinh" | "luyen-de" | "so-tay-cau-sai";
     readonly href: string;
     readonly label: string;
   }[] = [
     { key: "hoc-lieu", href: "/hoc-lieu/cong-thuc-bayes", label: "Học liệu 4 cấp" },
     { key: "lo-trinh", href: "/lo-trinh", label: "Lộ trình học" },
+    { key: "luyen-de", href: "/luyen-de", label: "Luyện đề" },
     { key: "so-tay-cau-sai", href: "/so-tay-cau-sai", label: "Sổ tay câu sai" },
   ];
 

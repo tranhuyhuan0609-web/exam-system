@@ -62,6 +62,7 @@ class PracticeResponseView:
     immediate_feedback: bool
     explanation_md: str | None
     answered_at: datetime
+    expected_answer: str | None = None  # shown only after answering, and only with immediate feedback
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +100,21 @@ class _SessionRuntimeContext:
 _SESSION_RUNTIME_CACHE: dict[tuple[str, str], _SessionRuntimeContext] = {}
 
 
+_CHOICE_LABELS = ("A", "B", "C", "D")
+
+
+def canonical_true_false(statements: dict[str, Any]) -> str:
+    """One text for a CLUSTER_TRUE_FALSE answer, whoever wrote it: `{"a":true,"b":false,...}`, keys sorted."""
+    return json.dumps(
+        {str(k).strip().lower(): bool(v) for k, v in statements.items()}, sort_keys=True, separators=(",", ":")
+    )
+
+
 def _extract_expected_answer(answer_schema: Any) -> str:
     if isinstance(answer_schema, dict):
+        statements = answer_schema.get("statements")
+        if isinstance(statements, dict) and statements:
+            return canonical_true_false(statements)
         for key in ("expected_answer", "correct_key", "correct_option", "value"):
             val = answer_schema.get(key)
             if val is not None:
@@ -213,13 +227,52 @@ def _response_view(
         practice_session_id=row.practice_session_id,
         question_version_id=row.question_version_id,
         response_id=str(payload.get("response_id") or row.id),
-        submitted_answer=str(payload.get("submitted_answer") or ""),
+        submitted_answer=str(payload.get("display_answer") or payload.get("submitted_answer") or ""),
         is_correct=row.is_correct if immediate_feedback else None,
         hints_used=row.hints_used,
         immediate_feedback=immediate_feedback,
         explanation_md=payload.get("explanation_md") if immediate_feedback else None,
         answered_at=row.answered_at,
+        expected_answer=payload.get("expected_answer") if immediate_feedback else None,
     )
+
+
+def _plan_item(db_sess: PracticeSession, question_version_id: uuid.UUID) -> dict[str, Any] | None:
+    plan = db_sess.item_plan_json if isinstance(db_sess.item_plan_json, dict) else {}
+    for item in plan.get("items") or ():
+        if isinstance(item, dict) and item.get("question_version_id") == str(question_version_id):
+            return item
+    return None
+
+
+def _grading_form(plan_item: dict[str, Any] | None, submitted: str) -> str:
+    """The learner's answer in the form the key is written in: a shuffled choice label back to its original key, a
+    true/false sheet to its canonical text. Anything that does not parse is graded as typed."""
+    if plan_item is None:
+        return submitted
+    item_type = plan_item.get("item_type")
+    if item_type == "SINGLE_CHOICE":
+        order = plan_item.get("option_order")
+        label = submitted.strip().upper()
+        if isinstance(order, list) and len(order) == len(_CHOICE_LABELS) and label in _CHOICE_LABELS:
+            return str(order[_CHOICE_LABELS.index(label)])
+        return submitted
+    if item_type == "CLUSTER_TRUE_FALSE":
+        try:
+            parsed = json.loads(submitted)
+        except ValueError:
+            return submitted
+        return canonical_true_false(parsed) if isinstance(parsed, dict) else submitted
+    return submitted
+
+
+def _display_form(plan_item: dict[str, Any] | None, expected: str) -> str:
+    """The key as the learner saw the question: an original choice key to the label it was shown under."""
+    if plan_item is not None and plan_item.get("item_type") == "SINGLE_CHOICE":
+        order = plan_item.get("option_order")
+        if isinstance(order, list) and expected.strip().upper() in order:
+            return _CHOICE_LABELS[order.index(expected.strip().upper())]
+    return expected
 
 
 def _session_view(
@@ -297,7 +350,7 @@ async def _load_session_and_context(
         else (
             cached.immediate_feedback
             if cached is not None
-            else (db_sess.mode == PracticeMode.LESSON_EMBED.value)
+            else bool(db_sess.immediate_feedback)
         )
     )
 
@@ -306,7 +359,9 @@ async def _load_session_and_context(
     elif cached is not None:
         resolved_items = cached.items
     else:
-        qids = list(dict.fromkeys(r.question_version_id for r in db_resps))
+        plan = db_sess.item_plan_json if isinstance(db_sess.item_plan_json, dict) else {}
+        planned = [uuid.UUID(i["question_version_id"]) for i in plan.get("items") or () if isinstance(i, dict)]
+        qids = list(dict.fromkeys([*planned, *(r.question_version_id for r in db_resps)]))
         resolved_items = await _load_item_specs_from_db(session, question_version_ids=qids) if qids else ()
 
     hints_map = dict(cached.hints_revealed) if cached is not None else {}
@@ -363,8 +418,12 @@ async def start_practice_session(
     question_version_ids: Sequence[uuid.UUID] = (),
     item_specs: Sequence[PracticeItemSpec] | None = None,
     immediate_feedback: bool = True,
+    item_plan: dict[str, Any] | None = None,
 ) -> PracticeSessionView:
-    """Create a `practice_sessions` record (isolated from formal exam `attempts`)."""
+    """Create a `practice_sessions` record (isolated from formal exam `attempts`).
+
+    `item_plan` (a learner-built paper: ordered ids and structure, never an answer) is stored with the session so the
+    paper survives a restart or another API worker; the feedback mode is stored either way."""
     try:
         parsed_mode = mode if isinstance(mode, PracticeMode) else PracticeMode(mode.strip().upper())
     except ValueError as exc:
@@ -383,6 +442,8 @@ async def start_practice_session(
         membership_id=membership_id,
         mode=parsed_mode.value,
         status=PracticeSessionStatus.IN_PROGRESS.value,
+        immediate_feedback=immediate_feedback,
+        item_plan_json=item_plan,
     )
     session.add(db_sess)
     await session.flush()
@@ -483,6 +544,9 @@ async def submit_practice_answer(
         ctx.hints_revealed = updated_hints
         state = replace(state, hints_revealed=tuple(sorted(updated_hints.items())))
 
+    plan_item = _plan_item(db_sess, question_version_id)
+    display_answer = submitted_answer
+    submitted_answer = _grading_form(plan_item, submitted_answer)
     try:
         new_state, record = submit_practice_response(
             state,
@@ -506,6 +570,12 @@ async def submit_practice_answer(
     }
     if record.explanation_md is not None:
         payload["explanation_md"] = record.explanation_md
+    if display_answer != submitted_answer:
+        payload["display_answer"] = display_answer
+    if ctx.immediate_feedback:
+        spec = next((i for i in state.items if i.question_version_id == str(question_version_id)), None)
+        if spec is not None:
+            payload["expected_answer"] = _display_form(plan_item, spec.expected_answer)
 
     server_is_correct = record.is_correct
     if server_is_correct is None:

@@ -38,7 +38,11 @@ from app.db import engine
 from app.infrastructure.ai_solver import AiSolver
 from app.modules.crawler.public import process_crawl_queue_once, start_site_crawl
 from app.modules.dedup.public import match_question_candidate
-from app.modules.drive_sync.public import fetch_and_ingest_folder
+from app.modules.drive_sync.public import (
+    THPT_PRIORITY_ROOTS,
+    fetch_and_ingest_folder,
+    ingest_thpt_subject,
+)
 from app.modules.privacy.public import (
     MembershipConflictError,
     TenantConflictError,
@@ -47,7 +51,8 @@ from app.modules.privacy.public import (
     enroll_member,
     key_service,
 )
-from app.modules.quality.public import verify_numeric_answer
+from app.modules.quality.public import run_flow2_batch_from_db, run_flow2_kafka_once, verify_numeric_answer
+from app.modules.questions.public import default_numeric_checker
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.passwords import hash_password, normalize_email, password_problem
 from app.platform.tenancy import DbRole, tenant_transaction
@@ -466,10 +471,125 @@ def _add_ops_parsers(sub: Any) -> None:
     q.add_argument("--min-published", type=int, default=1)
     q.add_argument("--json-out")
 
+    t = sub.add_parser(
+        "ingest-thpt", help="Ingest public THPT Drive subjects (Toán/Vật lí 10-12 first) into DRAFT bank + library"
+    )
+    t.add_argument(
+        "--subjects",
+        default=",".join(THPT_PRIORITY_ROOTS),
+        help="comma list of: " + ", ".join(THPT_PRIORITY_ROOTS),
+    )
+    t.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
+    t.add_argument("--apply", action="store_true", help="write to the database (default: dry-run)")
+    t.add_argument("--max-units", type=int, help="limit planned file units per subject")
+    t.add_argument("--max-questions", type=int, help="limit questions extracted per file")
+    t.add_argument("--doc-roles", help="optional comma filter: THEORY,QUESTIONS,HYBRID,ANSWER_KEY")
+    t.add_argument("--operator-user-id", type=uuid.UUID)
+    t.add_argument("--json-out")
+
+    f2 = sub.add_parser(
+        "run-flow2-repair",
+        help="Run Flow 2 (AI Audit, Multimodal Repair & Golden Few-Shot Worker) from Kafka or DB DRAFT backlog",
+    )
+    f2.add_argument("--mode", choices=("kafka", "db"), default="db")
+    f2.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
+    f2.add_argument("--limit", type=int, default=20)
+    f2.add_argument("--once", action="store_true", help="process one batch and exit (default for --mode db)")
+    f2.add_argument("--json-out")
+
 
 def _run_ops(args: argparse.Namespace) -> int:
     async def run() -> int:
         try:
+            if args.command == "run-flow2-repair":
+                solver = AiSolver(numeric_checker=default_numeric_checker())
+                if args.mode == "kafka":
+                    outcomes = await run_flow2_kafka_once(solver=solver, max_records=args.limit)
+                else:
+                    tenant_id = await _tenant_id_by_slug(args.tenant)
+                    if tenant_id is None:
+                        print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
+                        return 2
+                    outcomes = await run_flow2_batch_from_db(tenant_id=tenant_id, limit=args.limit, solver=solver)
+                report = {
+                    "mode": args.mode,
+                    "processed": len(outcomes),
+                    "repaired": sum(1 for o in outcomes if o.status == "REPAIRED"),
+                    "archived": sum(1 for o in outcomes if o.status == "ARCHIVED"),
+                    "skipped": sum(1 for o in outcomes if o.status == "SKIPPED"),
+                    "outcomes": [
+                        {
+                            "question_id": str(o.question_id),
+                            "status": o.status,
+                            "item_type": o.item_type,
+                            "primary_taxonomy_node_id": str(o.primary_taxonomy_node_id)
+                            if o.primary_taxonomy_node_id
+                            else None,
+                            "repaired_fields": list(o.repaired_fields),
+                            "archive_reason": o.archive_reason,
+                        }
+                        for o in outcomes
+                    ],
+                }
+                _emit(report, args.json_out)
+                return 0
+            if args.command == "ingest-thpt":
+                tenant_id = await _tenant_id_by_slug(args.tenant)
+                if tenant_id is None:
+                    print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
+                    return 2
+                subjects = [s.strip().upper() for s in args.subjects.split(",") if s.strip()]
+                if bad := [s for s in subjects if s not in THPT_PRIORITY_ROOTS] or not subjects:
+                    print(f"Error: invalid --subjects {bad or args.subjects!r}", file=sys.stderr)
+                    return 2
+                roles = [r.strip().upper() for r in args.doc_roles.split(",") if r.strip()] if args.doc_roles else None
+                operator = await _operator_user(tenant_id, args.operator_user_id) if args.apply else uuid.UUID(int=0)
+                if operator is None:
+                    print(f"Error: NO_OPERATOR_USER in tenant {args.tenant!r}", file=sys.stderr)
+                    return 2
+                solver = AiSolver(numeric_checker=default_numeric_checker())
+                summary: dict[str, Any] = {
+                    "mode": "apply" if args.apply else "dry-run",
+                    "tenant": args.tenant,
+                    "policy": "DRAFT_ONLY: all ingested questions and theory remain DRAFT",
+                    "subjects": {},
+                }
+                for subj in subjects:
+                    rep = await ingest_thpt_subject(
+                        subject_key=subj,
+                        tenant_id=tenant_id,
+                        created_by=operator,
+                        solver=solver,
+                        max_units=args.max_units,
+                        max_questions_per_file=args.max_questions,
+                        dry_run=not args.apply,
+                        doc_roles=roles,
+                    )
+                    summary["subjects"][subj] = {
+                        "listed_files": rep.listed_files,
+                        "planned_units": rep.planned_units,
+                        "skipped_duplicates_or_assets": rep.skipped_duplicates_or_assets,
+                        "created_questions": rep.created_questions_total,
+                        "content_items": rep.content_items_total,
+                        "outcomes": [
+                            {
+                                "drive_file_id": o.drive_file_id,
+                                "name": o.name,
+                                "taxonomy_code_path": o.taxonomy_code_path,
+                                "difficulty_hint": o.difficulty_hint,
+                                "status": o.status,
+                                "reason": o.reason,
+                                "companion_file_id": o.companion_file_id,
+                                "created_questions": o.created_questions,
+                                "duplicate_questions": o.duplicate_questions,
+                                "unresolved_questions": o.unresolved_questions,
+                                "content_item_id": str(o.content_item_id) if o.content_item_id else None,
+                            }
+                            for o in rep.outcomes
+                        ],
+                    }
+                _emit(summary, args.json_out)
+                return 0
             if args.command == "pilot-preflight":
                 report = await pilot_preflight(
                     tenant_slug=args.tenant, min_teachers=args.min_teachers, min_published=args.min_published
@@ -518,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_ops_parsers(sub)
 
     args = parser.parse_args(argv)
-    if args.command in ("run-nightly-harvest", "pilot-preflight"):
+    if args.command in ("run-nightly-harvest", "pilot-preflight", "ingest-thpt", "run-flow2-repair"):
         return _run_ops(args)
     password = args.password
     if password is None and sys.stdin.isatty():

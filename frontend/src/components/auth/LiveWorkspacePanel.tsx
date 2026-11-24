@@ -91,6 +91,7 @@ export function LiveWorkspacePanel({ fetchFn, apiBase = "", onOpenAttempt }: Liv
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [startingKey, setStartingKey] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState("");
 
   useEffect(() => {
     const sync = () => setSession(getAuthSession());
@@ -285,6 +286,40 @@ export function LiveWorkspacePanel({ fetchFn, apiBase = "", onOpenAttempt }: Liv
             ))}
           </ul>
         </div>
+      )}
+
+      {!staff && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const raw = joinCodeInput.trim();
+            if (!raw) return;
+            const cleaned = raw.replace(/^.*\/de-thi\//i, "").replace(/[?#].*$/, "").trim();
+            if (cleaned && typeof window !== "undefined") {
+              window.location.assign(`/de-thi/${encodeURIComponent(cleaned)}`);
+            }
+          }}
+          data-testid="live-join-by-code-form"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-white p-3 text-xs"
+        >
+          <span className="font-bold text-slate-800">Vào đề thi bằng Mã đề / Link:</span>
+          <input
+            type="text"
+            value={joinCodeInput}
+            onChange={(e) => setJoinCodeInput(e.target.value)}
+            placeholder="Nhập mã đề (VD: K9M4P7Q2) hoặc UUID..."
+            data-testid="live-join-code-input"
+            className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-900"
+          />
+          <button
+            type="submit"
+            disabled={!joinCodeInput.trim()}
+            data-testid="live-join-code-btn"
+            className="rounded-lg bg-blue-700 px-3.5 py-1.5 font-bold text-white hover:bg-blue-800 disabled:opacity-50"
+          >
+            Mở đề thi
+          </button>
+        </form>
       )}
 
       {!staff && papers.length > 0 && (

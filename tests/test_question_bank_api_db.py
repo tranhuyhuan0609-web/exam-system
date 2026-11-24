@@ -294,3 +294,112 @@ def test_published_system_questions_are_listed_for_every_tenant_but_unpublished_
     assert item["visibility_scope"] == "SYSTEM_PUBLIC" and item["tenant_id"] == str(SYSTEM_PUBLIC_TENANT_ID)
     assert client.get(f"/api/v1/questions/{published}", headers=world["author"]).status_code == 200
     assert client.get(f"/api/v1/questions/{unpublished}", headers=world["author"]).status_code == 404
+
+
+def test_admin_verify_and_clear_rights_unblocks_publish_gate_with_audit(client, world):
+    created = client.post(
+        "/api/v1/questions",
+        headers=world["author"],
+        json={
+            "stable_code": "GDRIVE-GATE-TEST-1",
+            "item_type": "SINGLE_CHOICE",
+            "difficulty_level": "TH",
+            "stem_text": "Giá trị của $\\sin 30^\\circ$ là",
+            "options": [
+                {"key": "A", "text": "$\\frac{1}{2}$"},
+                {"key": "B", "text": "$\\frac{\\sqrt{3}}{2}$"},
+                {"key": "C", "text": "$1$"},
+                {"key": "D", "text": "$0$"},
+            ],
+            "answer_schema": {"correct_option": "A"},
+            "rights_status": "PENDING_REVIEW",
+        },
+    )
+    assert created.status_code == 201, created.text
+    qid = created.json()["question"]["id"]
+
+    blocked = client.post(f"/api/v1/questions/{qid}/publish", headers=world["tenant_admin"])
+    assert blocked.status_code == 422
+    assert set(blocked.json()["blocking_codes"]) == {"PUBLISH_NOT_VERIFIED", "PUBLISH_RIGHTS_BLOCKED"}
+
+    # Non-admin author cannot clear rights or approve review.
+    assert (
+        client.post(
+            f"/api/v1/questions/{qid}/rights",
+            headers=world["author"],
+            json={"rights_status": "ALLOWED_DERIVATIVE", "reason": "Thử vượt quyền tác giả"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/questions/{qid}/verify",
+            headers=world["author"],
+            json={"reason": "Thử tự duyệt không có quyền reviewer"},
+        ).status_code
+        == 403
+    )
+
+    cleared = client.post(
+        f"/api/v1/questions/{qid}/rights",
+        headers=world["tenant_admin"],
+        json={"rights_status": "ALLOWED_DERIVATIVE", "reason": "Xác nhận nguồn tài liệu chuyển thể hợp lệ"},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["rights_status"] == "ALLOWED_DERIVATIVE"
+
+    verified = client.post(
+        f"/api/v1/questions/{qid}/verify",
+        headers=world["tenant_admin"],
+        json={"reason": "Đã kiểm tra đề, công thức và đáp án"},
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["verification_status"] == "VERIFIED"
+
+    published = client.post(f"/api/v1/questions/{qid}/publish", headers=world["tenant_admin"])
+    assert published.status_code == 200, published.text
+    assert published.json()["question"]["publication_status"] == "PUBLISHED"
+
+
+def test_dual_also_essay_and_drag_drop_tag_filters(client, world):
+    dual = client.post(
+        "/api/v1/questions",
+        headers=world["author"],
+        json={
+            "stable_code": "DUAL-SN-ESSAY-01",
+            "item_type": "SHORT_NUMERIC",
+            "difficulty_level": "VD",
+            "stem_text": "Có bao nhiêu giá trị nguyên của m để hàm số đồng biến?",
+            "answer_schema": {"value": "3"},
+            "exam_framework_tags": ["SGK_KNTT", "ALSO_ESSAY"],
+        },
+    )
+    assert dual.status_code == 201, dual.text
+    dd = client.post(
+        "/api/v1/questions",
+        headers=world["author"],
+        json={
+            "stable_code": "DRAG-DROP-01",
+            "item_type": "ESSAY",
+            "difficulty_level": "NB",
+            "stem_text": "Điền từ vào chỗ trống:",
+            "answer_schema": {"rubric": "a. bảo hộ", "max_points": 0.25},
+            "exam_framework_tags": ["SGK_KNTT", "DRAG_DROP"],
+        },
+    )
+    assert dd.status_code == 201, dd.text
+
+    short_codes = _codes(
+        client.get(
+            "/api/v1/questions", params={"item_type": "SHORT_NUMERIC", "limit": 100}, headers=world["author"]
+        ).json()
+    )
+    essay_codes = _codes(
+        client.get("/api/v1/questions", params={"item_type": "ESSAY", "limit": 100}, headers=world["author"]).json()
+    )
+    dd_codes = _codes(
+        client.get("/api/v1/questions", params={"tag": "DRAG_DROP", "limit": 100}, headers=world["author"]).json()
+    )
+    assert "DUAL-SN-ESSAY-01" in short_codes
+    assert "DUAL-SN-ESSAY-01" in essay_codes
+    assert dd_codes == ["DRAG-DROP-01"]

@@ -1,5 +1,6 @@
-const LITERAL_CRLF_PATTERN = /\\r\\n(?![a-z])/g;
-const LITERAL_NEWLINE_PATTERN = /\\n(?![a-z])/g;
+const WRAPPED_LITERAL_SUBITEM_PATTERN = /\$\s*\\n([a-kA-K1-9])\s*\$(?=[.)])/g;
+const LITERAL_CRLF_PATTERN = /\\r\\n(?=[a-kA-K1-9][.)]|(?![a-z]))/g;
+const LITERAL_NEWLINE_PATTERN = /\\n(?=[a-kA-K1-9][.)]|(?![a-z]))/g;
 const FIGURE_TAG_PATTERN = /([ \t]*)\[\[FIG_P\d+_\d+\]\]([ \t]*)/g;
 const EXCESS_BLANK_LINES_PATTERN = /\n{3,}/g;
 const MATH_DELIMITER_PATTERN = /(?<!\\)\$|\\\(|\\\[/;
@@ -15,6 +16,8 @@ export function normalizeQuestionText(raw: string): string {
   if (!raw) return "";
 
   return raw
+    .replace(/\\"/g, '"')
+    .replace(WRAPPED_LITERAL_SUBITEM_PATTERN, "\n$1")
     .replace(LITERAL_CRLF_PATTERN, "\n")
     .replace(LITERAL_NEWLINE_PATTERN, "\n")
     .replace(FIGURE_TAG_PATTERN, (_match, before: string, after: string) =>

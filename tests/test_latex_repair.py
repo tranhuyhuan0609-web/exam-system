@@ -39,3 +39,29 @@ def test_real_line_breaks_and_clean_text_are_untouched():
     assert repair_latex(text) == text
     assert not needs_repair(text)
     assert repair_latex(None) is None and repair_latex("") == ""
+
+
+def test_wraps_bare_escaped_set_braces_outside_math():
+    assert repair_latex(r"\{1; 3\}") == r"$\{1; 3\}$"
+    already_wrapped = r"Cho tập hợp $X = \{1; 5\}, Y = \{1; 3; 5\}$."
+    assert repair_latex(already_wrapped) == already_wrapped
+    assert not needs_repair(already_wrapped)
+
+
+def test_heals_physics_dot_pow10_bare_pow10_and_triple_dollar_delimiters():
+    from app.domain.latex import heal_broken_math_delimiters, heal_physics_and_vectors
+
+    assert (
+        heal_broken_math_delimiters(r"với $$$A_{MN} \$$\neq 0 và $U_{MN}$")
+        == r"với $A_{MN} \neq 0$ và $U_{MN}$"
+    )
+    assert heal_physics_and_vectors("Điện tích q = 1,6.10-19 C và Q = 10-6 C.") == (
+        r"Điện tích q = $1{,}6\times 10^{-19}$ C và Q = $10^{-6}$ C."
+    )
+    assert heal_physics_and_vectors("Cường độ 25.105 (V/m), công 107 J, tổng hợp 2.104 V/m.") == (
+        r"Cường độ $25\times 10^{5}$ (V/m), công $10^{7}$ J, tổng hợp $2\times 10^{4}$ V/m."
+    )
+    assert heal_physics_and_vectors("Tốc độ là x.10-7 rad/s.") == r"Tốc độ là $x\times 10^{-7}$ rad/s."
+    # Plain decimal numbers without unit-exponent context stay untouched
+    assert heal_physics_and_vectors("Giá trị là 2.104.") == "Giá trị là 2.104."
+

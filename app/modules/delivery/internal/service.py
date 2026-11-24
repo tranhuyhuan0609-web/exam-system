@@ -157,18 +157,21 @@ async def start_exam_session(
     *,
     tenant_id: uuid.UUID,
     membership_id: uuid.UUID,
-    assessment_id: uuid.UUID,
+    assessment_id: uuid.UUID | None = None,
+    share_code: str | None = None,
     assignment_id: uuid.UUID | None = None,
     now: datetime | None = None,
     correlation_id: str | None = None,
 ) -> StartResult:
-    """Start (or resume) the caller's attempt at a published paper.
+    """Start (or resume) the caller's attempt at a published paper (by `assessment_id` or `share_code`).
 
     With `assignment_id` the attempt is stored against that assignment, which is what the class gradebook reads. A
     new attempt then needs the assignment's window, roster and `max_attempts` gates to pass; resuming an attempt
     already in progress does not (it is the same sitting, not a new one).
     """
     moment = now or datetime.now(UTC)
+    if assessment_id is None and not (share_code and share_code.strip()):
+        raise DeliveryNotFoundError("assessment not found")
     membership = (
         await session.execute(
             text("SELECT status, entitlement_tier FROM memberships WHERE id = :m"), {"m": membership_id}
@@ -177,16 +180,32 @@ async def start_exam_session(
     if membership is None or membership.status != "ACTIVE":
         raise DeliveryForbiddenError("MEMBERSHIP_NOT_ACTIVE", "only an active member can sit a paper")
 
-    paper = (
-        await session.execute(
-            text(
-                "SELECT id, access_tier, publication_status, rights_status, current_version_id "
-                "FROM assessments WHERE id = :a"
-            ),
-            {"a": assessment_id},
-        )
-    ).one_or_none()
+    if assessment_id is not None:
+        paper = (
+            await session.execute(
+                text(
+                    "SELECT id, access_tier, publication_status, rights_status, current_version_id, "
+                    "visibility_scope, owner_membership_id "
+                    "FROM assessments WHERE id = :a"
+                ),
+                {"a": assessment_id},
+            )
+        ).one_or_none()
+    else:
+        assert share_code is not None
+        paper = (
+            await session.execute(
+                text(
+                    "SELECT id, access_tier, publication_status, rights_status, current_version_id, "
+                    "visibility_scope, owner_membership_id "
+                    "FROM assessments WHERE tenant_id = :t AND upper(share_code) = :code LIMIT 1"
+                ),
+                {"t": tenant_id, "code": share_code.strip().upper()},
+            )
+        ).one_or_none()
     if paper is None:
+        raise DeliveryNotFoundError("assessment not found")
+    if paper.visibility_scope == "LEARNER_PRIVATE" and paper.owner_membership_id != membership_id:
         raise DeliveryNotFoundError("assessment not found")
     if (
         paper.publication_status != "PUBLISHED"

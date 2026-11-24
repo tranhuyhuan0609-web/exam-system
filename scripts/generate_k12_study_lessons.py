@@ -63,12 +63,14 @@ from app.modules.content.public import (  # noqa: E402
     ContentVersionState,
     blocks_from_json,
     create_content_item,
+    create_next_version,
     get_content_version,
     publish_version,
 )
 from app.modules.review.public import create_review_task, decide_review_task  # noqa: E402
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID  # noqa: E402
 from app.platform.tenancy import DbRole, tenant_transaction  # noqa: E402
+from scripts.k12_chapter_formulas import CHAPTER_FORMULAS  # noqa: E402
 
 SLUG_PREFIX = "bai-hoc-"
 CORRELATION = "generate-k12-lessons"
@@ -121,9 +123,7 @@ TIPS = {
 }
 _MATH = re.compile(r"\$([^$]{3,120})\$")
 _WORD = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
-_STOP = frozenset(
-    "trong những được không theo của các cho biết rằng thì giá trị bằng nào sau đây hàm số tính".split()
-)
+_STOP = frozenset("trong những được không theo của các cho biết rằng thì giá trị bằng nào sau đây hàm số tính".split())
 
 
 class _DryRun(Exception):
@@ -213,8 +213,13 @@ async def read_samples(session: AsyncSession, tenant: uuid.UUID, topic: Topic) -
     rows = (await session.execute(text(SAMPLES_SQL), params)).all()
     return [
         SampleQuestion(
-            stem=_stem_text(stem), item_type=item_type, level=level, options=_option_texts(options),
-            rights=rights, verification=verification, tier=tier,
+            stem=_stem_text(stem),
+            item_type=item_type,
+            level=level,
+            options=_option_texts(options),
+            rights=rights,
+            verification=verification,
+            tier=tier,
         )
         for stem, item_type, level, options, rights, verification, tier in rows
         if _stem_text(stem)
@@ -224,7 +229,25 @@ async def read_samples(session: AsyncSession, tenant: uuid.UUID, topic: Topic) -
 # --- the offline lesson ----------------------------------------------------------------------------------------------
 
 
-def slug_for(topic_code: str) -> str:
+_GENERIC_CODE = re.compile(r"c\d+")  # "c1": the chapter code repeats in every book, the book is in the path
+_BOOK_LABELS = {"toan": "Toán", "vat_li": "Vật lí", "hoa_hoc": "Hóa học", "sinh_hoc": "Sinh học"}
+
+
+def book_label(path: str) -> str | None:
+    """`k12.math.toan_10.c1` -> "Toán 10" (the book a chapter code belongs to), or None when the path has no book."""
+    parts = path.lower().split(".")
+    if len(parts) < 2:
+        return None
+    match = re.fullmatch(r"([a-z_]+?)_(\d{1,2})", parts[-2])
+    if match is None or match.group(1) not in _BOOK_LABELS:
+        return None
+    return f"{_BOOK_LABELS[match.group(1)]} {match.group(2)}"
+
+
+def slug_for(topic_code: str, path: str | None = None) -> str:
+    # a chapter code ("c1") is the same in every book: qualify it with the book of its path
+    if path and _GENERIC_CODE.fullmatch(topic_code.lower()) and len(path.split(".")) >= 2:
+        topic_code = f"{path.split('.')[-2]}-{topic_code}"
     # "đ" has no decomposition: it must become "d" before the accents are dropped, or it is lost
     plain = topic_code.replace("đ", "d").replace("Đ", "D")
     ascii_code = unicodedata.normalize("NFKD", plain).encode("ascii", "ignore").decode("ascii").lower()
@@ -273,7 +296,7 @@ def offline_lesson(topic: Topic, samples: list[SampleQuestion]) -> list[dict[str
     ]
     if terms:
         theory.append("Các khái niệm hay gặp trong đề: " + ", ".join(terms) + ".")
-    formulas = common_formulas(samples)
+    formulas = list(CHAPTER_FORMULAS.get(topic.path, ())) or common_formulas(samples)  # a chapter's own, if any
     formula_md = (
         "\n".join(f"$${f}$$" for f in formulas)
         if formulas
@@ -470,6 +493,8 @@ def check_args(args: argparse.Namespace) -> str | None:
     """The reason the options cannot be run, or None. `--publish-owned` is a decision of the operator and says so."""
     if (args.limit_topics is not None and args.limit_topics < 1) or args.min_questions < 1:
         return "--limit-topics and --min-questions must be >= 1"
+    if args.refresh_k12 and not args.publish_owned:
+        return "--refresh-k12 publishes new versions: it needs --publish-owned (and --offline, --audit-reason)"
     if not args.publish_owned:
         return None
     reason = (args.audit_reason or "").strip()
@@ -485,7 +510,96 @@ def check_args(args: argparse.Namespace) -> str | None:
     return None
 
 
+# --- a new version of the chapter lessons already published (formulas of the chapter, current counts) -----------------
+
+
+def _signature(blocks: list[tuple[str, Any]]) -> list[tuple[str, str]]:
+    return [(kind, json.dumps(payload, sort_keys=True, ensure_ascii=False)) for kind, payload in blocks]
+
+
+async def refresh_k12_lessons(args: argparse.Namespace) -> dict[str, Any]:
+    """For each published offline lesson of a `k12.*` topic whose freshly built blocks differ from the published ones
+    (the chapter's own formulas, the question counts), fork the next version and publish it the same way
+    (`publish_owned_lesson`: a review decision carrying the audit reason, B02 validation, the freeze). A lesson that
+    is unchanged, or whose sources are no longer all OWNED, VERIFIED and FREE, is left as it is.
+    `--dry-run` rolls back."""
+    tenant = SYSTEM_PUBLIC_TENANT_ID
+    report: dict[str, Any] = {
+        "dry_run": args.dry_run,
+        "mode": "refresh-k12",
+        "started_at": datetime.now(UTC).isoformat(),
+    }
+    if problem := check_args(args):
+        report["error"] = problem
+        return report
+    refreshed: list[dict[str, Any]] = []
+    unchanged: list[str] = []
+    blocked: list[dict[str, Any]] = []
+    try:
+        async with tenant_transaction(tenant, role=DbRole.APP_RW) as session:
+            author = args.publisher_user_id
+            if author is None:
+                report["error"] = "--refresh-k12 needs --publisher-user-id"
+                return report
+            topics = [t for t in await read_topics(session, tenant, min_questions=args.min_questions, limit=None)
+                      if t.path.startswith("k12.")]  # fmt: skip
+            for topic in topics:
+                slug = slug_for(topic.code, topic.path)
+                row = (
+                    await session.execute(
+                        text(
+                            "SELECT id, current_version_id FROM content_items WHERE tenant_id = :t AND slug = :s "
+                            "AND publication_status = 'PUBLISHED'"
+                        ),
+                        {"t": tenant, "s": slug},
+                    )
+                ).first()
+                if row is None:
+                    blocked.append({"slug": slug, "reason": "NO_PUBLISHED_LESSON"})
+                    continue
+                samples = await read_samples(session, tenant, topic)
+                if problem := sources_problem(samples):
+                    blocked.append({"slug": slug, "reason": problem})
+                    continue
+                book = book_label(topic.path)
+                title = (f"Bài học {book}: {topic.name}" if book else f"Bài học: {topic.name}")[:500]
+                blocks, issues = repaired(title, tenant, offline_lesson(topic, samples))
+                if issues or len(blocks) < 3:
+                    blocked.append({"slug": slug, "reason": "VALIDATION", "issues": issues})
+                    continue
+                current = await get_content_version(session, row.current_version_id)
+                published = [(str(b.block_type.value), b.payload_json) for b in blocks_from_json(current.blocks)]
+                if _signature(published) == _signature([(b["block_type"], b["payload_json"]) for b in blocks]):
+                    unchanged.append(slug)
+                    continue
+                try:
+                    async with session.begin_nested():
+                        version = await create_next_version(
+                            session, row.id, created_by=author, title=title, blocks=to_drafts(blocks)
+                        )
+                        await publish_owned_lesson(
+                            session, tenant=tenant, item_id=row.id, version_id=version.id, publisher=author,
+                            audit_reason=args.audit_reason.strip(),
+                        )  # fmt: skip
+                    refreshed.append(
+                        {"slug": slug, "version_no": version.version_no, "questions": topic.question_count}
+                    )
+                except Exception as exc:  # noqa: BLE001 - one lesson that cannot be refreshed keeps its version
+                    blocked.append({"slug": slug, "reason": _reason(exc)})
+            if args.dry_run:
+                raise _DryRun
+    except _DryRun:
+        pass
+    report.update(
+        refreshed=refreshed, unchanged=unchanged, blocked=blocked, audit_reason=args.audit_reason.strip(),
+        finished_at=datetime.now(UTC).isoformat(),
+    )  # fmt: skip
+    return report
+
+
 async def generate(args: argparse.Namespace) -> dict[str, Any]:
+    if args.refresh_k12:
+        return await refresh_k12_lessons(args)
     tenant = await resolve_tenant(args.tenant)
     report: dict[str, Any] = {
         "dry_run": args.dry_run,
@@ -522,7 +636,7 @@ async def generate(args: argparse.Namespace) -> dict[str, Any]:
                 ).scalars()
             )
             for topic in topics:
-                slug = slug_for(topic.code)
+                slug = slug_for(topic.code, topic.path)
                 if slug in taken:
                     existing.append(slug)
                     continue
@@ -534,7 +648,8 @@ async def generate(args: argparse.Namespace) -> dict[str, Any]:
                         skipped.append({"slug": slug, "reason": "NO_LLM_ANSWER (use --offline-fallback)"})
                         continue
                     blocks, mode = offline_lesson(topic, samples), "offline"
-                title = f"Bài học: {topic.name}"[:500]
+                book = book_label(topic.path)  # "Chương 1" exists in every book: the title says which
+                title = (f"Bài học {book}: {topic.name}" if book else f"Bài học: {topic.name}")[:500]
                 blocks, issues = repaired(title, tenant, blocks)
                 if issues or len(blocks) < 3:
                     skipped.append({"slug": slug, "reason": "VALIDATION", "issues": issues, "blocks": len(blocks)})
@@ -615,6 +730,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--publisher-user-id", type=uuid.UUID, default=None,
         help="the existing user who publishes and is named in the publication log (default: an author of the tenant)",
+    )  # fmt: skip
+    p.add_argument(
+        "--refresh-k12", action="store_true",
+        help="with --publish-owned --offline: a new version of each published k12.* lesson whose blocks changed "
+        "(chapter formulas, question counts)",
     )  # fmt: skip
     p.add_argument("--json-out", help="also write the report to this JSON file")
     return p

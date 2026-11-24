@@ -17,8 +17,9 @@ dedup on SHA-256, so a second run skips what was already ingested), then split b
 
 Three phases, so no database connection is held while Drive or the AI is slow: (1) a short transaction reads the
 connection and the topics; (2) listing, download, extraction and solving run with NO transaction open (the AI at
-most `SOLVE_CONCURRENCY` questions at a time; a short read in between skips what was ingested before, so it is
-never solved again); (3) one short transaction per file registers it and stores its questions or document.
+most `solve_concurrency(settings)` questions at a time, two per key; a short read in between skips what was ingested
+before, so it is never solved again); (3) one short transaction per file registers it and stores its questions or
+document.
 """
 
 from __future__ import annotations
@@ -38,15 +39,17 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.infrastructure.ai_solver import AiSolver
+from app.infrastructure.ai_solver import AiSolver, solve_concurrency
 from app.infrastructure.pdf_engine import PDFEngineAdapter, PDFEngineError, PDFPasswordRequired
-from app.modules.content.public import ContentBlockDraft, ContentBlockType, create_content_item
+from app.modules.content.public import ContentBlockDraft, create_content_item
 from app.modules.drive_sync.internal.models import SourceConnection
+from app.modules.drive_sync.internal.public_drive import PublicDriveClient, PublicDriveError
 from app.modules.drive_sync.internal.service import (
     DriveSyncNotFoundError,
     DriveSyncPolicyError,
     DriveSyncValidationError,
 )
+from app.modules.drive_sync.internal.study_dang import block_drafts
 from app.modules.ingestion.public import IngestionValidationError, submit_import
 from app.modules.parsers.public import extract_docx_plain_text, extract_exam_structure_from_asset, split_study_guide
 from app.modules.questions.public import (
@@ -66,7 +69,6 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 INGESTIBLE_MIMES = {PDF_MIME: ".pdf", DOCX_MIME: ".docx"}
 MAX_DRIVE_FILE_BYTES = 25 * 1024 * 1024
 MAX_FILES_PER_RUN = 50
-SOLVE_CONCURRENCY = 4
 MODES = ("AUTO", "QUESTIONS", "DOCUMENTS")
 QUESTION_RIGHTS = frozenset({"OWNED", "LICENSED", "ALLOWED_DERIVATIVE"})
 _FOLDER_ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
@@ -184,13 +186,35 @@ class DriveApiClient:
 
 def drive_client_for(
     secret_vault_ref: str, *, settings: Settings | None = None, transport: Any = None
-) -> DriveApiClient:
-    """The client of a connection: `env:<VAR>` holds an OAuth token, else the API key of the settings."""
+) -> Any:
+    """The client of a connection: `public://...` reads shared public folders, `env:<VAR>` holds OAuth, else API key."""
+    if secret_vault_ref.startswith("public://"):
+        return _PublicDriveAdapter(PublicDriveClient(transport=transport))
     cfg = settings or get_settings()
     token = None
     if secret_vault_ref.startswith("env:"):
         token = os.environ.get(secret_vault_ref.removeprefix("env:").strip()) or None
     return DriveApiClient(api_key=cfg.google_drive_api_key or None, bearer_token=token, transport=transport)
+
+
+class _PublicDriveAdapter:
+    """Adapts `PublicDriveClient` to the `(list_folder, download)` interface expected by `fetch_and_ingest_folder`."""
+
+    def __init__(self, inner: PublicDriveClient) -> None:
+        self.inner = inner
+
+    async def list_folder(self, folder_id: str, *, limit: int) -> list[DriveFile]:
+        try:
+            entries = await self.inner.list_folder(folder_id, limit=limit)
+        except PublicDriveError as exc:
+            raise DriveSyncPolicyError("DRIVE_ACCESS_DENIED", str(exc)) from exc
+        return [DriveFile(id=e.id, name=e.name, mime_type=e.mime_type, size=None) for e in entries]
+
+    async def download(self, file_id: str, *, max_bytes: int = MAX_DRIVE_FILE_BYTES) -> bytes:
+        try:
+            return await self.inner.download(file_id, max_bytes=max_bytes)
+        except PublicDriveError as exc:
+            raise DriveSyncValidationError(exc.code, str(exc)) from exc
 
 
 def _slug(name: str) -> str:
@@ -215,25 +239,11 @@ def _document_text(raw: bytes, mime_type: str) -> str:
 
 
 def study_guide_blocks(text: str, *, title: str, source: dict[str, str]) -> tuple[ContentBlockDraft, ...]:
-    """The theory of a topic file as B01 blocks (THEORY_SUMMARY, FORMULA_BOX, METHOD_STEPS, TIP_WARNING), cut at its
-    headings by A05 `split_study_guide`; a file without headings is one THEORY_SUMMARY, as before."""
-    blocks = list(split_study_guide(text).blocks) if text else []
-    if not blocks:
-        return (
-            ContentBlockDraft(
-                block_order=0,
-                block_type=ContentBlockType.THEORY_SUMMARY,
-                payload_json={"text": text or title, "source": source},
-            ),
-        )
-    return tuple(
-        ContentBlockDraft(
-            block_order=n,
-            block_type=ContentBlockType(b.block_type),
-            payload_json={**({"heading": b.heading} if b.heading else {}), "text": b.text, "source": source},
-        )
-        for n, b in enumerate(blocks)
-    )
+    """The theory of a topic file as B01 blocks (THEORY_SUMMARY, FORMULA_BOX, METHOD_STEPS, TIP_WARNING,
+    WORKED_EXAMPLE), cut at its headings by A05 `split_study_guide`; a file without headings is one THEORY_SUMMARY,
+    as before. A worked example keeps its printed solution apart (`solution_md`)."""
+    blocks = split_study_guide(text).blocks if text else ()
+    return block_drafts(blocks, fallback_text=text or title, source=source)
 
 
 def _raw_questions(raw: bytes, mime_type: str, filename: str) -> list[RawQuestion]:
@@ -364,7 +374,7 @@ async def fetch_and_ingest_folder(
         d.questions = await asyncio.to_thread(_raw_questions, d.raw, d.item.mime_type, f"{_slug(d.item.name)}{ext}")
         d.is_exam = bool(d.questions) and (mode == "QUESTIONS" or (mode == "AUTO" and _looks_like_exam(d.questions)))
         if d.is_exam:
-            d.prepared = await solve_many(solver, d.questions, hints, concurrency=SOLVE_CONCURRENCY)
+            d.prepared = await solve_many(solver, d.questions, hints, concurrency=solve_concurrency(solver.settings))
         else:
             d.document_text = await asyncio.to_thread(_document_text, d.raw, d.item.mime_type)
 
@@ -410,6 +420,7 @@ async def fetch_and_ingest_folder(
                         provenance={
                             "drive_file_id": item.id,
                             "document_version_id": str(dv_id),
+                            "source_asset_id": str(registered.document_version.raw_asset_id),
                             "label": prepared.raw.source_label,
                         },
                     )

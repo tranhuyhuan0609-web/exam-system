@@ -33,7 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 from app.platform.models import NOW, UUID_V7
 
-VISIBILITY_SCOPES = ("SYSTEM_PUBLIC", "TENANT_PRIVATE")
+VISIBILITY_SCOPES = ("SYSTEM_PUBLIC", "TENANT_PRIVATE", "TEACHER_PRIVATE", "LEARNER_PRIVATE")
 ACCESS_TIERS = ("FREE", "STUDENT_PRO", "TEACHER_PRO")
 VERIFICATION_STATUSES = ("UNCHECKED", "AUTO_VERIFIED", "VERIFIED", "DISPUTED", "REJECTED")
 RIGHTS_STATUSES = ("PENDING_REVIEW", "OWNED", "LICENSED", "ALLOWED_DERIVATIVE", "RESTRICTED", "TAKEDOWN")
@@ -52,6 +52,10 @@ class Assessment(Base):
     __tablename__ = "assessments"
     __table_args__ = (
         CheckConstraint(_in("visibility_scope", VISIBILITY_SCOPES), name="ck_assessments_visibility_scope"),
+        CheckConstraint(
+            "visibility_scope NOT IN ('TEACHER_PRIVATE', 'LEARNER_PRIVATE') OR owner_membership_id IS NOT NULL",
+            name="ck_assessments_private_owner",
+        ),
         CheckConstraint(_in("access_tier", ACCESS_TIERS), name="ck_assessments_access_tier"),
         CheckConstraint(_in("verification_status", VERIFICATION_STATUSES), name="ck_assessments_verification_status"),
         CheckConstraint(_in("rights_status", RIGHTS_STATUSES), name="ck_assessments_rights_status"),
@@ -63,6 +67,12 @@ class Assessment(Base):
             name="chk_assessment_publish_gate",
         ),
         UniqueConstraint("id", "tenant_id", name="uq_assessments_id_tenant_id"),
+        ForeignKeyConstraint(
+            ["owner_membership_id", "tenant_id"],
+            ["memberships.id", "memberships.tenant_id"],
+            name="fk_assessments_owner_membership_tenant",
+            ondelete="RESTRICT",
+        ),
         ForeignKeyConstraint(
             ["current_version_id", "tenant_id"],
             ["assessment_versions.id", "assessment_versions.tenant_id"],
@@ -78,6 +88,8 @@ class Assessment(Base):
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
     )
     visibility_scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default="TENANT_PRIVATE")
+    owner_membership_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    share_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     subject_code: Mapped[str] = mapped_column(String(50), nullable=False)
     grade_band: Mapped[str] = mapped_column(String(30), nullable=False)

@@ -105,18 +105,41 @@ def parse_docx_markdown(markdown: str) -> dict[tuple[str, int], DocxReading]:
 
 def read_docx_formulas(raw_bytes: bytes) -> dict[tuple[str, int], DocxReading]:
     """See the module docstring. Blocking (pandoc): run it in a thread."""
+    markdown = _pandoc_docx_markdown(raw_bytes)
+    return parse_docx_markdown(markdown) if markdown else {}
+
+
+def _pandoc_docx_markdown(raw_bytes: bytes) -> str:
     try:
         import pypandoc
     except ImportError:  # pragma: no cover - pypandoc is a runtime dependency
-        return {}
+        return ""
     with tempfile.TemporaryDirectory(prefix="docx-math-") as tmp:
         path = Path(tmp) / "paper.docx"
         path.write_bytes(raw_bytes)
         try:
-            markdown = pypandoc.convert_file(
+            return pypandoc.convert_file(
                 str(path), to="markdown-simple_tables-multiline_tables-grid_tables", extra_args=["--wrap=none"]
             )
         except (RuntimeError, OSError) as exc:
             log.info("pandoc could not read the Word paper: %s", exc)
-            return {}
-    return parse_docx_markdown(markdown)
+            return ""
+
+
+def extract_docx_study_markdown(raw_bytes: bytes) -> str:
+    """Convert a Word study guide to clean Markdown while preserving Word OMML (`$...$`) formulas.
+
+    Returns empty string when pandoc is unavailable or produces no readable text (caller falls back to
+    `extract_docx_plain_text`). Blocking (pandoc): call via `asyncio.to_thread` from async code."""
+    markdown = _pandoc_docx_markdown(raw_bytes)
+    if not markdown:
+        return ""
+    cleaned = _clean(markdown)
+    # Strip pandoc image links (`![](media/image1.png){...}`), heading `#` prefixes, and quote markers.
+    cleaned = _IMAGE.sub(" ", cleaned)
+    lines = []
+    for raw_line in cleaned.splitlines():
+        line = re.sub(r"^\s{0,3}(?:#{1,6}|>+)\s*", "", raw_line).rstrip()
+        lines.append(line)
+    text = "\n".join(lines).strip()
+    return text if "$" in text else ""

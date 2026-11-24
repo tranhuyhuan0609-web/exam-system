@@ -41,7 +41,9 @@ from app.modules.assembly.internal.service import (
     TopicCount,
     assemble_assessment,
     create_assessment,
+    get_assessment,
     list_assessments,
+    lookup_shareable_assessment,
     pool_summary,
     publish_assessment,
 )
@@ -71,6 +73,7 @@ EDITOR_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMI
 # Who turns a PDF into a paper and an exam room: a teacher, or an administrator of the school.
 TEACHER_PAPER_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "TEACHER"})
 TENANT_WIDE_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN"})
+PUBLIC_ASSESSMENT_CREATOR_ROLES = TENANT_WIDE_ROLES | {"CONTENT_AUTHOR"}
 MAX_PDF_BYTES = 25 * 1024 * 1024
 
 
@@ -81,7 +84,7 @@ class CreateAssessmentRequest(BaseModel):
     subject_code: str = Field(min_length=1, max_length=50)
     grade_band: str = Field(min_length=1, max_length=30)
     exam_type_code: str = Field(min_length=1, max_length=50)
-    visibility_scope: Literal["SYSTEM_PUBLIC", "TENANT_PRIVATE"] = "TENANT_PRIVATE"
+    visibility_scope: Literal["SYSTEM_PUBLIC", "TENANT_PRIVATE", "TEACHER_PRIVATE", "LEARNER_PRIVATE"] | None = None
     access_tier: Literal["FREE", "STUDENT_PRO", "TEACHER_PRO"] = "FREE"
     # What the author may claim; LICENSED and the rest come from a rights review (A09).
     rights_status: Literal["PENDING_REVIEW", "OWNED"] = "PENDING_REVIEW"
@@ -124,6 +127,8 @@ class AssessmentResponse(BaseModel):
     id: uuid.UUID
     tenant_id: uuid.UUID
     visibility_scope: str
+    owner_membership_id: uuid.UUID | None = None
+    share_code: str | None = None
     title: str
     subject_code: str
     grade_band: str
@@ -134,6 +139,22 @@ class AssessmentResponse(BaseModel):
     rights_status: str
     publication_status: str
     created_at: datetime
+
+
+class ShareAssessmentResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    title: str
+    subject_code: str
+    grade_band: str
+    exam_type_code: str
+    visibility_scope: str
+    access_tier: str
+    share_code: str | None
+    publication_status: str
+    duration_seconds: int
+    question_count: int
 
 
 class ItemResponse(BaseModel):
@@ -265,19 +286,43 @@ def _service_error(exc: Exception, request: Request, correlation_id: str) -> JSO
 
 @router.post("/assessments", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)
 async def post_assessment(body: CreateAssessmentRequest, request: Request, credentials: OptionalBearer = None) -> Any:
-    """Create a paper (no version yet): DRAFT, UNCHECKED, rights as claimed."""
+    """Create a paper (no version yet): DRAFT, UNCHECKED, rights as claimed.
+
+    Only administrators (or bank authors) may create public tenant/system assessments (`TENANT_PRIVATE`,
+    `SYSTEM_PUBLIC`). A teacher defaults to `TEACHER_PRIVATE` owned by `actor.membership_id`.
+    """
     actor, correlation_id, err = _authenticate(request, credentials)
     if err is not None:
         return err
     assert actor is not None
-    if body.visibility_scope == "SYSTEM_PUBLIC" and actor.tenant_id != SYSTEM_PUBLIC_TENANT_ID:
+    role_set = {r.upper() for r in actor.roles}
+    can_create_public = bool(role_set & PUBLIC_ASSESSMENT_CREATOR_ROLES)
+    visibility_scope = body.visibility_scope
+    if visibility_scope is None:
+        visibility_scope = "TENANT_PRIVATE" if can_create_public else "TEACHER_PRIVATE"
+    elif visibility_scope == "LEARNER_PRIVATE":
+        return _problem(
+            PlatformErrorCode.FORBIDDEN,
+            "LEARNER_PRIVATE assessments are only created from the student self-practice endpoint",
+            request,
+            correlation_id,
+        )
+    elif visibility_scope in ("SYSTEM_PUBLIC", "TENANT_PRIVATE") and not can_create_public:
+        return _problem(
+            PlatformErrorCode.FORBIDDEN,
+            "chỉ quản trị viên mới có quyền tạo đề thi công khai",
+            request,
+            correlation_id,
+        )
+    if visibility_scope == "SYSTEM_PUBLIC" and actor.tenant_id != SYSTEM_PUBLIC_TENANT_ID:
         return _problem(
             PlatformErrorCode.VALIDATION_ERROR,
             "SYSTEM_PUBLIC assessments can only be created in the system tenant",
             request,
             correlation_id,
         )
-    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+    owner_membership_id = actor.membership_id if visibility_scope == "TEACHER_PRIVATE" else None
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id) as session:
         record = await create_assessment(
             session,
             tenant_id=actor.tenant_id,
@@ -285,7 +330,8 @@ async def post_assessment(body: CreateAssessmentRequest, request: Request, crede
             subject_code=body.subject_code,
             grade_band=body.grade_band,
             exam_type_code=body.exam_type_code,
-            visibility_scope=body.visibility_scope,
+            visibility_scope=visibility_scope,
+            owner_membership_id=owner_membership_id,
             access_tier=body.access_tier,
             rights_status=body.rights_status,
         )
@@ -298,8 +344,11 @@ async def get_assessments(
     publication_status: Annotated[PublicationStatusName, Query()] = "PUBLISHED",
     credentials: OptionalBearer = None,
 ) -> Any:
-    """Papers of the tenant plus the SYSTEM_PUBLIC ones. Any signed-in member lists the published ones (that is
-    what a learner picks a paper from); any other status needs an author or administrator role."""
+    """Public papers of the tenant/system plus private papers owned by the caller.
+
+    Teachers see only public papers + their own `TEACHER_PRIVATE` papers; learners see only public papers +
+    their own `LEARNER_PRIVATE` practice papers.
+    """
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
     try:
         actor = verify_actor(request, credentials)
@@ -311,9 +360,68 @@ async def get_assessments(
         return _problem(
             PlatformErrorCode.FORBIDDEN, "an author or administrator role is required", request, correlation_id
         )
-    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
-        records = await list_assessments(session, publication_status=publication_status)
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id) as session:
+        records = await list_assessments(
+            session,
+            publication_status=publication_status,
+            viewer_membership_id=actor.membership_id,
+        )
     return [_assessment_response(r) for r in records]
+
+
+@router.get("/assessments/by-code/{code}", response_model=ShareAssessmentResponse)
+async def get_assessment_by_share_code(
+    code: str, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """Resolve a published paper by its short `share_code` or UUID link for any signed-in tenant member."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    try:
+        actor = verify_actor(request, credentials)
+    except AuthTokenError as exc:
+        return _problem(PlatformErrorCode.UNAUTHORIZED, str(exc), request, correlation_id)
+    except TenantSpoofingError as exc:
+        return _problem(PlatformErrorCode.FORBIDDEN, str(exc), request, correlation_id)
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id) as session:
+        found = await lookup_shareable_assessment(session, code=code)
+    if found is None:
+        return _problem(PlatformErrorCode.NOT_FOUND, "assessment not found", request, correlation_id)
+    return ShareAssessmentResponse(
+        id=found.id,
+        title=found.title,
+        subject_code=found.subject_code,
+        grade_band=found.grade_band,
+        exam_type_code=found.exam_type_code,
+        visibility_scope=found.visibility_scope,
+        access_tier=found.access_tier,
+        share_code=found.share_code,
+        publication_status=found.publication_status,
+        duration_seconds=found.duration_seconds,
+        question_count=found.question_count,
+    )
+
+
+async def _authorize_assessment_mutation(
+    session: Any,
+    *,
+    assessment_id: uuid.UUID,
+    actor: ActorContext,
+    request: Request,
+    correlation_id: str,
+) -> JSONResponse | None:
+    existing = await get_assessment(session, assessment_id)
+    if existing is None:
+        return _problem(PlatformErrorCode.NOT_FOUND, "assessment not found", request, correlation_id)
+    can_manage_public = bool({r.upper() for r in actor.roles} & PUBLIC_ASSESSMENT_CREATOR_ROLES)
+    if existing.owner_membership_id is not None and existing.owner_membership_id != actor.membership_id:
+        return _problem(PlatformErrorCode.NOT_FOUND, "assessment not found", request, correlation_id)
+    if existing.owner_membership_id is None and not can_manage_public:
+        return _problem(
+            PlatformErrorCode.FORBIDDEN,
+            "chỉ quản trị viên mới có quyền chỉnh sửa hoặc xuất bản đề thi công khai",
+            request,
+            correlation_id,
+        )
+    return None
 
 
 @router.post("/assessments/{assessment_id}/assemble", response_model=VersionResponse)
@@ -326,7 +434,14 @@ async def post_assemble(
         return err
     assert actor is not None
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id
+        ) as session:
+            guard_err = await _authorize_assessment_mutation(
+                session, assessment_id=assessment_id, actor=actor, request=request, correlation_id=correlation_id
+            )
+            if guard_err is not None:
+                return guard_err
             version = await assemble_assessment(
                 session,
                 assessment_id,
@@ -359,7 +474,14 @@ async def post_publish(assessment_id: uuid.UUID, request: Request, credentials: 
         return err
     assert actor is not None
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id
+        ) as session:
+            guard_err = await _authorize_assessment_mutation(
+                session, assessment_id=assessment_id, actor=actor, request=request, correlation_id=correlation_id
+            )
+            if guard_err is not None:
+                return guard_err
             result = await publish_assessment(
                 session, assessment_id, published_by=actor.user_id, correlation_id=correlation_id
             )
@@ -441,6 +563,8 @@ class TeacherPaperResponse(BaseModel):
     duration_minutes: int
     exam_room_url: str | None
     assignment_url: str | None
+    share_code: str | None = None
+    share_url: str | None = None
     key_review: list[KeyReviewItem] = []
     skipped_questions: list[SkippedQuestionItem] = []
 
@@ -525,6 +649,8 @@ def _paper_response(result: TeacherPaperResult) -> TeacherPaperResponse:
         duration_minutes=result.duration_minutes,
         exam_room_url=class_url,
         assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
+        share_code=result.share_code,
+        share_url=None if not result.share_code else f"/de-thi/{result.share_code}",
         key_review=[KeyReviewItem(**vars_of(k)) for k in result.key_review],
         skipped_questions=[SkippedQuestionItem(**vars_of(q)) for q in result.skipped],
     )
@@ -719,7 +845,9 @@ async def get_assessment_pdf(
     assert actor is not None
     tenant_wide = bool({r.upper() for r in actor.roles} & TENANT_WIDE_ROLES)
     try:
-        async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id
+        ) as session:
             paper = await load_printable_paper(
                 session,
                 assessment_id=assessment_id,
@@ -1029,6 +1157,8 @@ async def post_similar_commit(body: SimilarCommitRequest, request: Request, cred
             duration_minutes=result.duration_minutes,
             exam_room_url=class_url,
             assignment_url=None if class_url is None else f"{class_url}?assignment_id={result.assignment_id}",
+            share_code=result.share_code,
+            share_url=None if not result.share_code else f"/de-thi/{result.share_code}",
         ).model_dump(mode="json"),
         headers={"X-Correlation-Id": correlation_id},
     )

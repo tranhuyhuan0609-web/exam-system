@@ -23,7 +23,10 @@ export function renderSafeKatexFormula(
   formula: string,
   displayMode = false,
 ): SafeKatexRenderResult {
-  const scan = scanUnsafeLatexCommands(formula);
+  const sanitizedFormula = formula
+    .replace(/\\"/g, '"')
+    .replace(/(?<!\{)(\d+),(\d+)/g, "$1{,}$2");
+  const scan = scanUnsafeLatexCommands(sanitizedFormula);
   if (!scan.safe) {
     return {
       html: "",
@@ -32,12 +35,19 @@ export function renderSafeKatexFormula(
     };
   }
 
-  const html = katex.renderToString(formula, {
+  let html = katex.renderToString(sanitizedFormula, {
     ...KATEX_SAFE_RENDER_OPTIONS,
     displayMode,
     throwOnError: false,
     trust: false,
   });
+  if (html.includes('class="katex-error"') && html.includes(">undefined<")) {
+    const escaped = sanitizedFormula
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    html = html.replace(">undefined<", `>${escaped}<`);
+  }
 
   return {
     html,

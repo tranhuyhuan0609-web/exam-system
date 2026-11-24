@@ -28,7 +28,7 @@ from tests.test_question_bank_api_db import _login
 
 RESPONSE_KEYS = {
     "assessment_id", "assessment_version_id", "assignment_id", "title", "question_count", "skipped_question_count",
-    "duration_minutes", "exam_room_url", "assignment_url", "key_review", "skipped_questions",
+    "duration_minutes", "exam_room_url", "assignment_url", "share_code", "share_url", "key_review", "skipped_questions",
 }  # fmt: skip
 
 
@@ -96,7 +96,7 @@ def test_a_teacher_is_refused_by_the_question_bank_and_its_feeds(client, world):
         "answer_schema": {"value": "2"},
     }
     assert client.post("/api/v1/questions", headers=teacher, json=body).status_code == 403
-    assert client.get("/api/v1/questions", headers=teacher).status_code == 200  # read-only since the teacher pilot
+    assert client.get("/api/v1/questions", headers=teacher).status_code == 403  # bank is admin/author only
     assert client.post(f"/api/v1/questions/{uuid.uuid4()}/publish", headers=teacher).status_code == 403
     task = {"entity_type": "QUESTION_VERSION", "entity_id": str(uuid.uuid4()), "queue_name": "x"}
     assert client.post("/api/v1/review-tasks", headers=teacher, json=task).status_code == 403
@@ -163,7 +163,7 @@ def test_a_pdf_becomes_a_published_paper_assigned_to_the_class_and_the_teacher_s
     attempt = start.json()["attempt_id"]
     sheet = client.get(f"/api/v1/attempts/{attempt}/paper", headers=world["learner"]).json()
     assert len(sheet["questions"]) == 3
-    right = {"3x^2 - 3", "4"}
+    right = {"3x^2 - 3", "$3x^2 - 3$", "4"}
     for q in sheet["questions"]:
         if q["item_type"] == "SINGLE_CHOICE":
             label = next(o["display_label"] for o in q["options"] if o["content_json"]["text"] in right)

@@ -737,6 +737,23 @@ export function TeacherSimilarPanel({
                 {committedPaper.question_count} câu · {committedPaper.duration_minutes} phút ·{" "}
                 <code>{committedPaper.assessment_id}</code>
               </p>
+              {committedPaper.share_code && (
+                <p className="mt-1 font-bold text-emerald-950">
+                  Mã đề cho học sinh:{" "}
+                  <code className="rounded bg-white px-2 py-0.5 font-mono text-emerald-900">
+                    {committedPaper.share_code}
+                  </code>
+                  {committedPaper.share_url && (
+                    <>
+                      {" "}
+                      · Link:{" "}
+                      <Link href={committedPaper.share_url} className="underline">
+                        {committedPaper.share_url}
+                      </Link>
+                    </>
+                  )}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {committedPaper.assignment_url && (

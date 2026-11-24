@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useEffect, useMemo, useState } from "react";
 import { getAuthSession } from "@/lib/auth-client";
-import { isUuid, workspaceCall } from "@/lib/workspace-api";
+import { fetchAllTaxonomyNodes, isUuid, workspaceCall } from "@/lib/workspace-api";
 
 export interface SelfQuizTopicOption {
   readonly id: string;
@@ -66,12 +66,10 @@ export function StudentSelfQuizWidget({ fetchFn, apiBase = "" }: StudentSelfQuiz
     if (!session) return;
     let active = true;
     void Promise.all([
-      workspaceCall<{ items?: readonly { id: string; name: string; code_path?: string | null }[] }>({
-        url: "/api/v1/taxonomy/nodes?limit=50",
-        method: "GET",
+      fetchAllTaxonomyNodes<{ id: string; name: string; code_path?: string | null }>({
         fetchFn,
         apiBase,
-        redirectOn401: false,
+        limit: 100,
       }),
       workspaceCall<readonly { id: string; title: string; subject_code?: string }[]>({
         url: "/api/v1/assessments",
@@ -82,8 +80,8 @@ export function StudentSelfQuizWidget({ fetchFn, apiBase = "" }: StudentSelfQuiz
       }),
     ]).then(([taxRes, paperRes]) => {
       if (!active) return;
-      if (taxRes.ok && Array.isArray(taxRes.data?.items) && taxRes.data.items.length > 0) {
-        const mapped: SelfQuizTopicOption[] = taxRes.data.items.map((t) => ({
+      if (taxRes.ok && taxRes.items.length > 0) {
+        const mapped: SelfQuizTopicOption[] = taxRes.items.map((t) => ({
           id: t.id,
           name: t.name,
           codePath: t.code_path ?? t.name,

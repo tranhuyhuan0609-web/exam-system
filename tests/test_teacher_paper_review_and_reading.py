@@ -150,6 +150,8 @@ def test_the_digit_check():
     assert digits_agree("x [[FIG_P3_0]] = 1", "$x = 1$"), "a figure tag of the reader is not a digit of the question"
     assert not digits_agree("Độ dài của nó bằng:", "Độ dài của nó bằng $7$:"), "a digit the model added"
     assert digits_agree("", "$x^2$"), "no text layer (a scan): nothing to compare"
+    assert digits_agree("…", "(-1; 1)"), "unreadable option ellipsis placeholder has no digits to compare"
+    assert digits_agree("Cho hàm số:", "Câu 2. Cho hàm số:"), "leading Câu N. label from crop is not a formula digit"
 
 
 # --- step 5: the formulas of a Word paper -----------------------------------------------------------------------------

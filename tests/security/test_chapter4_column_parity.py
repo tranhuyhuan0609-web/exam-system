@@ -36,6 +36,8 @@ KNOWN_DEVIATIONS: dict[str, str] = {
     "content_candidates": "UNIQUE (id, tenant_id), the target of composite tenant foreign keys of its children",
     "notification_deliveries": "Decision #7 (IMPLEMENTATION_PLAN_V11_3.md): own tenant_id, composite FK",
     "notifications": "UNIQUE (id, tenant_id), the target of notification_deliveries' composite tenant foreign key",
+    "practice_sessions": "immediate_feedback + item_plan_json (answer-free ordered paper): a learner-built practice "
+    "paper (/luyen-de) must survive a restart and other API workers, migration c0d1e2f3a4b5",
     "taxonomy_node_versions": "created_by -> users(id) omitted while legacy users was integer-keyed (B04)",
 }
 

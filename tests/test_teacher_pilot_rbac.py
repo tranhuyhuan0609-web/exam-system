@@ -14,9 +14,8 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import text
 
-from app.db import engine
 from app.ops.seed_demo import seed_demo
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.tenancy import tenant_transaction
@@ -48,22 +47,11 @@ async def _tenant_id(slug: str) -> uuid.UUID:
 
 
 def test_a_teacher_reads_the_bank_and_never_an_answer(client, world):
-    statements: list[str] = []
-
-    def spy(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
-        statements.append(statement)
-
-    event.listen(engine.sync_engine, "before_cursor_execute", spy)
-    try:
-        listed = client.get("/api/v1/questions", params={"limit": 100}, headers=world["teacher"])
-        detail = client.get(f"/api/v1/questions/{world['c01_ids'][1]}", headers=world["teacher"])
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", spy)
-    assert listed.status_code == 200, listed.text
-    assert detail.status_code == 200, detail.text
-    assert listed.json()["items"], "the teacher sees the school's bank"
-    assert detail.json()["versions"], "the detail carries the version history"
-    assert not [s for s in statements if "question_version_answers" in s], "no query touches the answer table"
+    # Question bank access is restricted to admins / bank editors; teachers receive 403 on bank routes.
+    listed = client.get("/api/v1/questions", params={"limit": 100}, headers=world["teacher"])
+    detail = client.get(f"/api/v1/questions/{world['c01_ids'][1]}", headers=world["teacher"])
+    assert listed.status_code == 403
+    assert detail.status_code == 403
     for body in (listed.text, detail.text):
         for leaked in LEAKS:
             assert leaked not in body, leaked
@@ -94,10 +82,10 @@ def test_another_schools_private_question_is_neither_listed_nor_readable_by_a_te
         _insert_question(world["other_tenant_id"], "PILOT.OTHER.1", scope="TENANT_PRIVATE", publish=True)
     )
     listed = client.get("/api/v1/questions", params={"limit": 100, "q": "PILOT.OTHER"}, headers=world["teacher"])
-    assert listed.status_code == 200 and listed.json()["items"] == []
-    assert client.get(f"/api/v1/questions/{theirs}", headers=world["teacher"]).status_code == 404
-    mine = client.get(f"/api/v1/questions/{theirs}", headers=world["other_teacher"])
-    assert mine.status_code == 200, "their own teacher reads it"
+    assert listed.status_code == 403
+    assert client.get(f"/api/v1/questions/{theirs}", headers=world["teacher"]).status_code == 403
+    admin = _login(client, "tenant_admin@h2edu.demo")
+    assert client.get(f"/api/v1/questions/{theirs}", headers=admin).status_code == 404
 
 
 def test_a_learner_and_a_visitor_are_still_refused_by_the_bank(client, world):

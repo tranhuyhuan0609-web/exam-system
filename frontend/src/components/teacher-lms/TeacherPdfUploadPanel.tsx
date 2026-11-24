@@ -30,6 +30,8 @@ export interface TeacherPdfPaperResult {
   readonly duration_minutes: number;
   readonly exam_room_url: string | null;
   readonly assignment_url: string | null;
+  readonly share_code?: string | null;
+  readonly share_url?: string | null;
   readonly skipped_questions?: readonly TeacherPaperSkippedQuestion[];
 }
 
@@ -349,12 +351,12 @@ export function TeacherPdfUploadPanel({
     if (!result) return;
     setStartingPreview(true);
     setErrorMsg(null);
+    // Teacher preview sits the assessment directly without passing assignment_id,
+    // avoiding class student roster gates (which would fail with MEMBER_NOT_IN_CLASS).
     const res = await workspaceCall<{ attempt_id?: string }>({
       url: "/api/v1/exam-sessions/start",
       method: "POST",
-      json: result.assignment_id
-        ? { assessment_id: result.assessment_id, assignment_id: result.assignment_id }
-        : { assessment_id: result.assessment_id },
+      json: { assessment_id: result.assessment_id },
       fetchFn,
       apiBase,
       redirectOn401: false,
@@ -605,6 +607,21 @@ export function TeacherPdfUploadPanel({
                 assessment_id: {result.assessment_id}
                 {result.assignment_id ? ` · assignment_id: ${result.assignment_id}` : ""}
               </p>
+              {result.share_code && (
+                <p className="mt-1 text-xs font-bold text-emerald-950" data-testid="teacher-pdf-share-code">
+                  Mã đề cho học sinh:{" "}
+                  <code className="rounded bg-white px-2 py-0.5 font-mono text-emerald-900">{result.share_code}</code>
+                  {result.share_url && (
+                    <>
+                      {" "}
+                      · Link:{" "}
+                      <Link href={result.share_url} className="underline">
+                        {result.share_url}
+                      </Link>
+                    </>
+                  )}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {result.assignment_url && (

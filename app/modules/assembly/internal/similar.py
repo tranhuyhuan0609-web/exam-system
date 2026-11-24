@@ -440,9 +440,11 @@ async def commit_similar_paper(
                 raise TeacherPaperError("DUPLICATE_QUESTION", f"slot {q.slot_no} repeats another slot")
             items.append((version_id, q.points))
 
+        visibility_scope = "TENANT_PRIVATE" if tenant_wide else "TEACHER_PRIVATE"
         paper = await create_assessment(
             session, tenant_id=tenant_id, title=title, subject_code=subject_code, grade_band=grade_band,
             exam_type_code=SNAPSHOT_FRAMEWORK_CODE, rights_status="OWNED",
+            visibility_scope=visibility_scope, owner_membership_id=teacher_membership_id,
         )  # fmt: skip
         try:
             await assemble_from_question_versions(
@@ -470,4 +472,5 @@ async def commit_similar_paper(
         question_count=len(items),
         skipped_question_count=0,
         duration_minutes=duration_minutes,
+        share_code=paper.share_code,
     )

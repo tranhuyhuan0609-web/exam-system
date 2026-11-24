@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -26,12 +27,18 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.core_schemas import AssessmentSnapshotPublicContract
 from app.contracts.events import EventEnvelopeContract
-from app.modules.assembly.internal.models import Assessment, AssessmentAnswerKey, AssessmentItem, AssessmentVersion
+from app.modules.assembly.internal.models import (
+    VISIBILITY_SCOPES,
+    Assessment,
+    AssessmentAnswerKey,
+    AssessmentItem,
+    AssessmentVersion,
+)
 from app.modules.assembly.internal.selection import (
     AssemblyShortageError,
     PoolQuestion,
@@ -80,6 +87,8 @@ class AssessmentRecord:
     id: uuid.UUID
     tenant_id: uuid.UUID
     visibility_scope: str
+    owner_membership_id: uuid.UUID | None
+    share_code: str | None
     title: str
     subject_code: str
     grade_band: str
@@ -90,6 +99,30 @@ class AssessmentRecord:
     rights_status: str
     publication_status: str
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ShareableAssessmentRecord:
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    visibility_scope: str
+    share_code: str | None
+    title: str
+    subject_code: str
+    grade_band: str
+    exam_type_code: str
+    access_tier: str
+    publication_status: str
+    duration_seconds: int
+    question_count: int
+
+
+_SHARE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+
+
+def generate_share_code(length: int = 8) -> str:
+    """Short unambiguous uppercase code so learners can open a shared assessment via code or link."""
+    return "".join(secrets.choice(_SHARE_CODE_ALPHABET) for _ in range(length))
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,16 +189,25 @@ async def create_assessment(
     grade_band: str,
     exam_type_code: str,
     visibility_scope: str = "TENANT_PRIVATE",
+    owner_membership_id: uuid.UUID | None = None,
+    share_code: str | None = None,
     access_tier: str = "FREE",
     rights_status: str = "PENDING_REVIEW",
 ) -> AssessmentRecord:
     """Create a paper with no version yet. Status axes start fail-closed (DRAFT, UNCHECKED)."""
+    if visibility_scope not in VISIBILITY_SCOPES:
+        raise ValueError(f"unsupported visibility_scope: {visibility_scope}")
+    if visibility_scope in ("TEACHER_PRIVATE", "LEARNER_PRIVATE") and owner_membership_id is None:
+        raise ValueError(f"{visibility_scope} requires owner_membership_id")
+    normalized_code = share_code.strip().upper() if share_code and share_code.strip() else generate_share_code()
     row = (
         await session.execute(
             insert(Assessment)
             .values(
                 tenant_id=tenant_id,
                 visibility_scope=visibility_scope,
+                owner_membership_id=owner_membership_id,
+                share_code=normalized_code,
                 title=title,
                 subject_code=subject_code.strip().upper(),
                 grade_band=grade_band,
@@ -187,12 +229,21 @@ async def get_assessment(session: AsyncSession, assessment_id: uuid.UUID) -> Ass
 
 
 async def list_assessments(
-    session: AsyncSession, *, publication_status: str | None = "PUBLISHED", limit: int = 100
+    session: AsyncSession,
+    *,
+    publication_status: str | None = "PUBLISHED",
+    viewer_membership_id: uuid.UUID | None = None,
+    limit: int = 100,
 ) -> tuple[AssessmentRecord, ...]:
-    """Papers the caller's tenant may see (its own and the SYSTEM_PUBLIC ones, by RLS), newest first."""
+    """Papers the caller may list: tenant/system public papers plus private papers owned by `viewer_membership_id`."""
     stmt = select(Assessment)
     if publication_status is not None:
         stmt = stmt.where(Assessment.publication_status == publication_status)
+    public_filter = Assessment.visibility_scope.in_(("SYSTEM_PUBLIC", "TENANT_PRIVATE"))
+    if viewer_membership_id is not None:
+        stmt = stmt.where(or_(public_filter, Assessment.owner_membership_id == viewer_membership_id))
+    else:
+        stmt = stmt.where(public_filter)
     rows = (
         await session.scalars(
             stmt.order_by(Assessment.created_at.desc(), Assessment.id.desc())
@@ -201,6 +252,65 @@ async def list_assessments(
         )
     ).all()
     return tuple(_assessment(r) for r in rows)
+
+
+async def lookup_shareable_assessment(
+    session: AsyncSession, *, code: str
+) -> ShareableAssessmentRecord | None:
+    """Resolve a published, rights-cleared assessment by its `share_code` or UUID link (never leaks drafts)."""
+    raw = code.strip()
+    if not raw:
+        return None
+    try:
+        as_uuid = uuid.UUID(raw)
+    except ValueError:
+        as_uuid = None
+    where_clause = (
+        Assessment.id == as_uuid if as_uuid is not None else func.upper(Assessment.share_code) == raw.upper()
+    )
+    row = (
+        await session.execute(
+            select(
+                Assessment.id,
+                Assessment.tenant_id,
+                Assessment.visibility_scope,
+                Assessment.share_code,
+                Assessment.title,
+                Assessment.subject_code,
+                Assessment.grade_band,
+                Assessment.exam_type_code,
+                Assessment.access_tier,
+                Assessment.publication_status,
+                AssessmentVersion.duration_seconds,
+                AssessmentVersion.structure_snapshot_json,
+            )
+            .join(AssessmentVersion, AssessmentVersion.id == Assessment.current_version_id)
+            .where(
+                where_clause,
+                Assessment.publication_status == "PUBLISHED",
+                Assessment.rights_status.in_(CLEARED),
+                Assessment.current_version_id.is_not(None),
+            )
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    items = (row.structure_snapshot_json or {}).get("items") or []
+    return ShareableAssessmentRecord(
+        id=row.id,
+        tenant_id=row.tenant_id,
+        visibility_scope=row.visibility_scope,
+        share_code=row.share_code,
+        title=row.title,
+        subject_code=row.subject_code,
+        grade_band=row.grade_band,
+        exam_type_code=row.exam_type_code,
+        access_tier=row.access_tier,
+        publication_status=row.publication_status,
+        duration_seconds=int(row.duration_seconds),
+        question_count=len(items),
+    )
 
 
 async def _locked_assessment(session: AsyncSession, assessment_id: uuid.UUID) -> Assessment:

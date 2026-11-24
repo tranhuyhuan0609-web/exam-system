@@ -26,7 +26,7 @@ export function StudioHeader({
     { key: "ws4-question-bank", href: "/studio/questions", label: "Ngân hàng câu hỏi" },
     { key: "ws4-imports", href: "/studio/imports", label: "Nạp file đề" },
     { key: "ws3-review", href: "/studio/imports/demo-run/review", label: "Duyệt BBox" },
-    { key: "ws4-content", href: "/studio/content/cong-thuc-bayes", label: "Block Studio" },
+    { key: "ws4-content", href: "/studio/content", label: "Ngân hàng học liệu" },
     { key: "ws4-question", href: "/studio/questions/new", label: "Soạn câu hỏi C01" },
   ];
 
@@ -57,7 +57,9 @@ export function StudioHeader({
                     ? "Nạp đề PDF, Theo dõi Hàng đợi & Mở Phiên Duyệt BBox"
                     : activeRoute === "ws4-question-bank"
                       ? "Ngân hàng Câu hỏi C01 · Tra cứu & Quản lý Phiên bản"
-                      : "Workspace 4 · VietJack Block Studio & Question Authoring"}
+                      : activeRoute === "ws4-content"
+                        ? "Ngân hàng Học liệu B01 · Bài giảng, Phương pháp giải & Block Studio"
+                        : "Workspace 4 · VietJack Block Studio & Question Authoring"}
               </p>
             </div>
           </Link>
@@ -82,7 +84,7 @@ export function StudioHeader({
             );
           })}
           <Link
-            href="/hoc-lieu/cong-thuc-bayes"
+            href="/hoc-lieu"
             className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             Học liệu

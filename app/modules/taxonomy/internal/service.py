@@ -423,6 +423,7 @@ class TaxonomyHintRecord:
     code_path: str
     name: str
     aliases: tuple[str, ...]
+    node_type: str = ""
 
 
 async def list_taxonomy_hints(
@@ -430,7 +431,13 @@ async def list_taxonomy_hints(
 ) -> tuple[TaxonomyHintRecord, ...]:
     """The active nodes visible to the tenant (its own and the system's, by RLS) with names and aliases."""
     stmt = (
-        select(TaxonomyNode.id, TaxonomyNode.code, TaxonomyNode.code_path, TaxonomyNodeVersion.name)
+        select(
+            TaxonomyNode.id,
+            TaxonomyNode.code,
+            TaxonomyNode.code_path,
+            TaxonomyNode.node_type,
+            TaxonomyNodeVersion.name,
+        )
         .outerjoin(
             TaxonomyNodeVersion,
             and_(
@@ -463,6 +470,7 @@ async def list_taxonomy_hints(
             code_path=str(r.code_path),
             name=r.name or r.code,
             aliases=tuple(aliases.get(r.id, ())),
+            node_type=str(r.node_type or ""),
         )
         for r in rows
     )

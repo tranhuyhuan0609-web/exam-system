@@ -1,5 +1,21 @@
 """Public facade for the assembly module (C04)."""
 
+from app.modules.assembly.internal.matrix_pool import (
+    LEARNER_ITEM_TYPES,
+    PoolCellCount,
+    load_matrix_pool,
+    matrix_availability,
+)
+from app.modules.assembly.internal.matrix_selection import (
+    CellShortfall,
+    MatrixCellRequirement,
+    MatrixPoolQuestion,
+    MatrixSelection,
+    MatrixShortageError,
+    MatrixSpecError,
+    SelectedMatrixItem,
+    select_items_by_matrix,
+)
 from app.modules.assembly.internal.permutation import (
     AttemptPermutation,
     PermutationItemInput,
@@ -22,8 +38,11 @@ from app.modules.assembly.internal.service import (
     PublishGateBlockedError,
     PublishResult,
     assemble_assessment,
+    assemble_from_question_versions,
     create_assessment,
     get_assessment,
+    list_assessments,
+    lookup_shareable_assessment,
     publish_assessment,
 )
 
@@ -36,6 +55,15 @@ __all__ = [
     "AssessmentRecord",
     "AssessmentVersionRecord",
     "AttemptPermutation",
+    "CellShortfall",
+    "LEARNER_ITEM_TYPES",
+    "PoolCellCount",
+    "MatrixCellRequirement",
+    "MatrixPoolQuestion",
+    "MatrixSelection",
+    "MatrixShortageError",
+    "MatrixSpecError",
+    "SelectedMatrixItem",
     "PermutationItemInput",
     "PoolQuestion",
     "PublishGateBlockedError",
@@ -43,9 +71,15 @@ __all__ = [
     "SectionRequirement",
     "SelectedItem",
     "assemble_assessment",
+    "assemble_from_question_versions",
     "create_assessment",
     "generate_attempt_permutation",
     "get_assessment",
+    "list_assessments",
+    "load_matrix_pool",
+    "lookup_shareable_assessment",
+    "matrix_availability",
     "publish_assessment",
     "select_items",
+    "select_items_by_matrix",
 ]

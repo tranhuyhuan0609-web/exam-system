@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # Addresses/CIDRs of the proxies in front of the API (e.g. the Next.js server: "127.0.0.1,::1"). Only a request
     # whose TCP peer is one of them may name the client through X-Forwarded-For. Empty: the header is never believed.
     trusted_proxies: str = ""
+    # Redpanda/Kafka (question pipeline: outbox relay -> h2edu.questions.*.v1 -> gatekeeper). Empty: Kafka is off.
+    kafka_bootstrap_servers: str = ""
+    gatekeeper_actor_id: str = ""  # user id recorded as approver of questions the gatekeeper publishes
     vault_addr: str = "http://localhost:8200"  # Vault Transit: per-user keys for crypto-shredding
     vault_token: str = ""
     vault_transit_mount: str = "transit"
@@ -100,6 +103,11 @@ class Settings(BaseSettings):
     # AI import (Gemini). Supports multiple keys for rotation (comma/semicolon/newline-separated).
     gemini_api_key: str = ""
     gemini_api_keys: str = ""
+    # Questions solved / page batches read at once while importing; 0 = derived from the number of keys
+    # (`app.infrastructure.ai_solver.solve_concurrency` / `read_concurrency`).
+    ai_solve_concurrency: int = 0
+    ai_read_concurrency: int = 0
+    ai_max_inflight_requests: int = 0
     gemini_models: str = (
         "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash"  # noqa: E501
     )

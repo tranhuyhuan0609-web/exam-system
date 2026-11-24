@@ -476,11 +476,31 @@ describe("Workspace 2 THPTQG 3-Part Exam Interactions, Autosave 409 & Submit", (
     cleanup();
     const standalone = render(
       <QuestionContent
-        text={"Bảng đơn:\\n| A | B |\\n| --- | --- |\\n| $x_1$ | $x_2$ |"}
+        text={"Bảng đơn:\n| A | B |\n| --- | --- |\n| $x_1$ | $x_2$ |"}
         kind="stem"
       />,
     );
     expect(standalone.getByTestId("question-markdown-table-wrap").querySelectorAll("td").length).toBe(2);
+
+    // Wide horizontal statistics tables (18 columns, 16 columns) must render compactly without min-w-max clipping
+    cleanup();
+    const wideStat = render(
+      <QuestionContent
+        text={
+          "Trên con đường A, trạm kiểm soát đã ghi lại tốc độ của $30$ chiếc ô tô:\n\n" +
+          "| Vận tốc | 60 | 62 | 63 | 65 | 68 | 69 | 70 | 73 | 75 | 76 | 80 | 82 | 83 | 84 | 85 | 88 | 90 |\n" +
+          "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+          "| Tần số | 2 | 2 | 1 | 2 | 3 | 1 | 2 | 2 | 3 | 2 | 3 | 1 | 1 | 2 | 1 | 1 | 1 |"
+        }
+        kind="stem"
+      />,
+    );
+    const wideTable = wideStat.getByTestId("question-markdown-table-wrap").querySelector("table")!;
+    expect(wideTable.getAttribute("data-wide-table")).toBe("true");
+    expect(wideTable.className).not.toContain("min-w-max");
+    expect(wideTable.querySelectorAll("th").length).toBe(18);
+    expect(wideTable.querySelectorAll("td").length).toBe(18);
+    expect(wideTable.textContent).toContain("90");
 
     // Verify SHORT_NUMERIC has numeric input only (no options) and CLUSTER_TRUE_FALSE has a..d True/False buttons
     cleanup();

@@ -249,6 +249,45 @@ _UPDATE_CANDIDATE = (
 )
 
 
+async def approve_question_version(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    reviewer_id: uuid.UUID,
+    version_id: uuid.UUID,
+    reason: str,
+    queue_name: str = "STUDIO_QA",
+) -> tuple[ReviewTaskRecord, ReviewDecisionRecord]:
+    """Ensure a QUESTION_VERSION review task exists and record an APPROVE decision (sets question VERIFIED)."""
+    existing_task_id = await session.scalar(
+        select(ReviewTask.id).where(
+            ReviewTask.tenant_id == tenant_id,
+            ReviewTask.entity_type == ReviewEntityType.QUESTION_VERSION.value,
+            ReviewTask.entity_id == version_id,
+            ReviewTask.status.in_(("OPEN", "IN_REVIEW")),
+        )
+    )
+    if existing_task_id is None:
+        created = await create_review_task(
+            session,
+            tenant_id=tenant_id,
+            entity_type=ReviewEntityType.QUESTION_VERSION.value,
+            entity_id=version_id,
+            queue_name=queue_name,
+        )
+        task_id = created.id
+    else:
+        task_id = existing_task_id
+    return await decide_review_task(
+        session,
+        task_id,
+        tenant_id=tenant_id,
+        reviewer_id=reviewer_id,
+        decision=ReviewDecisionType.APPROVE.value,
+        reason=reason,
+    )
+
+
 async def create_rights_record(
     session: AsyncSession,
     *,

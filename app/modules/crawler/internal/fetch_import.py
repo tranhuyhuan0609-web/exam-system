@@ -257,7 +257,7 @@ async def fetch_and_import(
         except ExtractionError as exc:
             warnings.append(f"EXTRACTION_FAILED:{exc}")
     active = solver or AiSolver(numeric_checker=_numeric_checker())
-    prepared = await solve_many(active, found[:max_questions], hints, concurrency=SOLVE_CONCURRENCY)
+    prepared = await solve_many(active, found[:max_questions], hints)
     if len(found) > max_questions:
         warnings.append(f"TRUNCATED:{len(found)}>{max_questions}")
 

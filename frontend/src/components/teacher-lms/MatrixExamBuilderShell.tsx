@@ -16,9 +16,9 @@ import {
   type MatrixCellSpec,
   type SubjectGroup2025,
 } from "@/lib/matrix-builder";
-import { hasAuthToken, isDemoModeClient } from "@/lib/auth-client";
+import { canAccessAdminOps, getAuthSession, hasAuthToken, isDemoModeClient } from "@/lib/auth-client";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
-import { isUuid, shouldHydrateLive, shouldSyncLiveEntity, workspaceCall } from "@/lib/workspace-api";
+import { fetchAllTaxonomyNodes, isUuid, shouldHydrateLive, shouldSyncLiveEntity, workspaceCall } from "@/lib/workspace-api";
 import { TeacherHeader } from "./TeacherHeader";
 import { AssessmentPdfDownloadButtons } from "./AssessmentPdfDownloadButtons";
 import { TeacherPdfUploadPanel, type TeacherClassOption } from "./TeacherPdfUploadPanel";
@@ -96,9 +96,20 @@ export function MatrixExamBuilderShell({
   const [apiErrorStatus, setApiErrorStatus] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [conflictDismissed, setConflictDismissed] = useState(false);
+  const [visibilityScope, setVisibilityScope] = useState<"TEACHER_PRIVATE" | "TENANT_PRIVATE">("TEACHER_PRIVATE");
+  const [lastPublishedShareCode, setLastPublishedShareCode] = useState<string | null>(null);
   const [livePapers, setLivePapers] = useState<
-    readonly { id: string; title?: string; subject_code?: string; publication_status?: string; status?: string }[]
+    readonly {
+      id: string;
+      title?: string;
+      subject_code?: string;
+      publication_status?: string;
+      status?: string;
+      share_code?: string | null;
+      visibility_scope?: string | null;
+    }[]
   >([]);
+  const isAdminSession = typeof window !== "undefined" && canAccessAdminOps(getAuthSession());
 
   const activeSubjectCode = data.subjectGroup === "MATH" ? "math" : "physics";
 
@@ -140,12 +151,10 @@ export function MatrixExamBuilderShell({
           apiBase,
           redirectOn401: false,
         }),
-        workspaceCall<{ items?: readonly TaxonomyNodeRow[] }>({
-          url: "/api/v1/taxonomy/nodes?limit=100",
-          method: "GET",
+        fetchAllTaxonomyNodes<TaxonomyNodeRow>({
           fetchFn,
           apiBase,
-          redirectOn401: false,
+          limit: 100,
         }),
         workspaceCall<readonly PoolSummaryRow[]>({
           url: `/api/v1/assessments/pool-summary?subject_code=${encodeURIComponent(activeSubjectCode)}`,
@@ -164,7 +173,15 @@ export function MatrixExamBuilderShell({
           : Array.isArray((papersRes.data as { items?: unknown }).items)
             ? (
                 papersRes.data as {
-                  items: readonly { id: string; title?: string; subject_code?: string; publication_status?: string; status?: string }[];
+                  items: readonly {
+                    id: string;
+                    title?: string;
+                    subject_code?: string;
+                    publication_status?: string;
+                    status?: string;
+                    share_code?: string | null;
+                    visibility_scope?: string | null;
+                  }[];
                 }
               ).items
             : [];
@@ -189,7 +206,7 @@ export function MatrixExamBuilderShell({
 
       if (poolRes.ok && Array.isArray(poolRes.data) && poolRes.data.length > 0) {
         const taxLookup = new Map<string, TaxonomyNodeRow>();
-        const taxRows = taxonomyRes.ok && Array.isArray(taxonomyRes.data?.items) ? taxonomyRes.data.items : [];
+        const taxRows = taxonomyRes.ok ? taxonomyRes.items : [];
         for (const node of taxRows) {
           if (isUuid(node.id)) taxLookup.set(node.id, node);
         }
@@ -405,7 +422,13 @@ export function MatrixExamBuilderShell({
     try {
       let targetAssessmentId = isUuid(data.examId) && !createNewOnAssemble ? data.examId : "";
       if (!targetAssessmentId) {
-        const createdRes = await workspaceCall<{ id: string; title?: string; publication_status?: string }>({
+        const createdRes = await workspaceCall<{
+          id: string;
+          title?: string;
+          publication_status?: string;
+          share_code?: string | null;
+          visibility_scope?: string | null;
+        }>({
           url: "/api/v1/assessments",
           method: "POST",
           json: {
@@ -414,6 +437,7 @@ export function MatrixExamBuilderShell({
             grade_band: "GRADE_12",
             exam_type_code: matrixMode === "THPTQG_2025" ? "THPTQG" : "QUIZ",
             rights_status: "OWNED",
+            ...(isAdminSession ? { visibility_scope: visibilityScope } : {}),
           },
           fetchFn,
           apiBase,
@@ -481,7 +505,10 @@ export function MatrixExamBuilderShell({
     setApiError(null);
     setApiErrorStatus(null);
     try {
-      const pubRes = await workspaceCall<{ version?: { id?: string } }>({
+      const pubRes = await workspaceCall<{
+        assessment?: { id?: string; share_code?: string | null; publication_status?: string; visibility_scope?: string };
+        version?: { id?: string };
+      }>({
         url: `/api/v1/assessments/${encodeURIComponent(targetId)}/publish`,
         method: "POST",
         json: {},
@@ -493,6 +520,17 @@ export function MatrixExamBuilderShell({
         setApiError(pubRes.error);
         setApiErrorStatus(pubRes.status);
         return;
+      }
+      const shareCode = pubRes.data?.assessment?.share_code ?? null;
+      if (shareCode) {
+        setLastPublishedShareCode(shareCode);
+        setLivePapers((prev) =>
+          prev.map((p) =>
+            p.id === targetId
+              ? { ...p, share_code: shareCode, publication_status: pubRes.data?.assessment?.publication_status ?? "PUBLISHED" }
+              : p,
+          ),
+        );
       }
       const versionId = pubRes.data?.version?.id;
       if (selectedClassId && isUuid(selectedClassId) && versionId) {
@@ -680,6 +718,7 @@ export function MatrixExamBuilderShell({
                   title: paper.title,
                   subject_code: activeSubjectCode,
                   publication_status: "PUBLISHED",
+                  share_code: paper.share_code ?? null,
                 },
                 ...prev,
               ]);
@@ -697,6 +736,7 @@ export function MatrixExamBuilderShell({
                   title: paper.title,
                   subject_code: activeSubjectCode,
                   publication_status: "PUBLISHED",
+                  share_code: paper.share_code ?? null,
                 },
                 ...prev,
               ]);
@@ -1033,8 +1073,48 @@ export function MatrixExamBuilderShell({
                   ))}
                 </select>
               </label>
+              {isAdminSession && (
+                <label className="text-xs font-semibold text-slate-700 sm:col-span-3">
+                  <span className="mb-1 block text-[11px] uppercase text-slate-500">Phạm vi hiển thị đề thi (Admin)</span>
+                  <select
+                    value={visibilityScope}
+                    onChange={(e) => setVisibilityScope(e.target.value as "TEACHER_PRIVATE" | "TENANT_PRIVATE")}
+                    data-testid="matrix-visibility-select"
+                    className="w-full rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-950"
+                  >
+                    <option value="TEACHER_PRIVATE">Riêng tư (chỉ hiện trên tài khoản này, chia sẻ qua mã/link)</option>
+                    <option value="TENANT_PRIVATE">Công khai toàn trường (mọi học sinh đều thấy)</option>
+                  </select>
+                </label>
+              )}
             </div>
           )}
+
+          {(() => {
+            const activePaper = livePapers.find((p) => p.id === (assembledAssessmentId ?? data.examId));
+            const shareCode = activePaper?.share_code ?? lastPublishedShareCode;
+            if (!shareCode || activePaper?.publication_status === "DRAFT") return null;
+            return (
+              <div
+                data-testid="matrix-share-info"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-950"
+              >
+                <span>
+                  Mã đề cho học sinh:{" "}
+                  <code className="rounded bg-white px-2 py-0.5 font-mono font-extrabold text-emerald-900">
+                    {shareCode}
+                  </code>{" "}
+                  · Link: <code className="font-mono">/de-thi/{shareCode}</code>
+                </span>
+                <a
+                  href={`/de-thi/${shareCode}`}
+                  className="font-bold text-emerald-800 underline hover:text-emerald-950"
+                >
+                  Mở link thi thử →
+                </a>
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">

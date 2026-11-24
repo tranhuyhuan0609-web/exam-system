@@ -20,6 +20,8 @@ if TYPE_CHECKING:
         DriveIngestResult,
         fetch_and_ingest_folder,
     )
+    from app.modules.drive_sync.internal.content_backfill import BackfillReport, backfill_content_by_dang
+    from app.modules.drive_sync.internal.public_drive import PublicDriveClient, PublicDriveEntry
     from app.modules.drive_sync.internal.service import (
         ALLOWED_DRIVE_SCOPES,
         DriveConnectionView,
@@ -36,6 +38,20 @@ if TYPE_CHECKING:
         revoke_drive_connection,
         sync_drive_connection,
         validate_drive_scopes,
+    )
+    from app.modules.drive_sync.internal.thpt_ingest import (
+        ThptIngestReport,
+        ThptUnitOutcome,
+        ensure_public_drive_connection,
+        ingest_thpt_subject,
+    )
+    from app.modules.drive_sync.internal.thpt_manifest import (
+        THPT_PRIORITY_ROOTS,
+        DriveIngestUnit,
+        MappedDriveTarget,
+        SubjectRootSpec,
+        classify_drive_item,
+        plan_ingest_units,
     )
 
 _SERVICE_EXPORTS = frozenset(
@@ -60,12 +76,43 @@ _SERVICE_EXPORTS = frozenset(
 
 
 _AUTO_INGEST_EXPORTS = frozenset({"DriveFileOutcome", "DriveIngestResult", "fetch_and_ingest_folder"})
+_CONTENT_BACKFILL_EXPORTS = frozenset({"BackfillReport", "backfill_content_by_dang"})
+_PUBLIC_DRIVE_EXPORTS = frozenset({"PublicDriveClient", "PublicDriveEntry"})
+_THPT_MANIFEST_EXPORTS = frozenset(
+    {
+        "THPT_PRIORITY_ROOTS",
+        "DriveIngestUnit",
+        "MappedDriveTarget",
+        "SubjectRootSpec",
+        "classify_drive_item",
+        "plan_ingest_units",
+    }
+)
+_THPT_INGEST_EXPORTS = frozenset(
+    {"ThptIngestReport", "ThptUnitOutcome", "ensure_public_drive_connection", "ingest_thpt_subject"}
+)
 
 
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid importing ORM models."""
+    if name in _CONTENT_BACKFILL_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.drive_sync.internal.content_backfill"), name)
+        globals()[name] = value
+        return value
     if name in _AUTO_INGEST_EXPORTS:
         value = getattr(importlib.import_module("app.modules.drive_sync.internal.auto_ingest"), name)
+        globals()[name] = value
+        return value
+    if name in _PUBLIC_DRIVE_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.drive_sync.internal.public_drive"), name)
+        globals()[name] = value
+        return value
+    if name in _THPT_MANIFEST_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.drive_sync.internal.thpt_manifest"), name)
+        globals()[name] = value
+        return value
+    if name in _THPT_INGEST_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.drive_sync.internal.thpt_ingest"), name)
         globals()[name] = value
         return value
     if name in _SERVICE_EXPORTS:
@@ -79,25 +126,39 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "ALLOWED_DRIVE_SCOPES",
     "ArchiveEntrySummary",
+    "BackfillReport",
     "ArchiveInspectionResult",
     "ArchiveSecurityViolationError",
     "DriveConnectionView",
     "DriveFileChange",
     "DriveFileOutcome",
     "DriveIngestResult",
+    "DriveIngestUnit",
     "DriveSyncJobView",
     "DriveSyncNotFoundError",
     "DriveSyncPolicyError",
     "DriveSyncValidationError",
     "FilePairingView",
+    "MappedDriveTarget",
+    "PublicDriveClient",
+    "PublicDriveEntry",
     "SafeArchivePolicy",
+    "SubjectRootSpec",
+    "THPT_PRIORITY_ROOTS",
+    "ThptIngestReport",
+    "ThptUnitOutcome",
+    "backfill_content_by_dang",
+    "classify_drive_item",
     "confirm_or_reject_file_pairing",
     "connect_google_drive",
+    "ensure_public_drive_connection",
     "extract_zip_safely",
     "fetch_and_ingest_folder",
     "get_drive_connection",
     "get_drive_sync_job",
+    "ingest_thpt_subject",
     "inspect_zip",
+    "plan_ingest_units",
     "revoke_drive_connection",
     "sync_drive_connection",
     "validate_drive_scopes",

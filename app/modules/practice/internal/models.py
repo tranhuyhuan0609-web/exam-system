@@ -37,6 +37,10 @@ class PracticeSession(Base):
             "status IN ('IN_PROGRESS', 'COMPLETED')",
             name="ck_practice_sessions_status",
         ),
+        CheckConstraint(
+            "item_plan_json IS NULL OR jsonb_typeof(item_plan_json -> 'items') = 'array'",
+            name="ck_practice_sessions_item_plan_shape",
+        ),
         UniqueConstraint("id", "tenant_id", name="uq_practice_sessions_id_tenant"),
         ForeignKeyConstraint(
             ["membership_id", "tenant_id"],
@@ -57,6 +61,9 @@ class PracticeSession(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=NOW)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    immediate_feedback: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # The ordered paper of a learner-built session (ids and structure, never an answer); NULL for ad-hoc sessions.
+    item_plan_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class PracticeResponse(Base):

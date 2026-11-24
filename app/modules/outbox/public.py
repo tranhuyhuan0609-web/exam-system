@@ -5,6 +5,7 @@ Consumer: `subscribe("attempt.submitted", "grading.grade_attempt", handler, role
 Relay:    `await relay_once()` from a scheduler loop.
 """
 
+from app.modules.outbox.internal.kafka_sink import EventPublisher, register_kafka_sinks
 from app.modules.outbox.internal.models import EVENT_STATUSES, FAILED, PENDING, PUBLISHED
 from app.modules.outbox.internal.relay import (
     INBOX_WRITER_ROLES,
@@ -45,6 +46,7 @@ __all__ = [
     "DlqInvalidStateError",
     "DlqReasonValidationError",
     "DlqReplayResult",
+    "EventPublisher",
     "Handler",
     "OutboxStats",
     "RelayStats",
@@ -59,6 +61,7 @@ __all__ = [
     "list_dlq_events",
     "normalize_replay_reason",
     "outbox_stats",
+    "register_kafka_sinks",
     "relay_once",
     "replay_dlq_event",
     "run_outbox_relay",

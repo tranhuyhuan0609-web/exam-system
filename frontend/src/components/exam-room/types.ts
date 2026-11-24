@@ -1,3 +1,4 @@
+import type { DragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import type { ClusterTrueFalseAnswers } from "@/lib/exam-input-policy";
 import type { UserTier } from "@/lib/ui-state-machine";
 
@@ -52,6 +53,7 @@ export interface ExamQuestionEssay {
   readonly part: "ESSAY";
   readonly stem: string;
   readonly figures?: readonly ExamFigure[];
+  readonly dragDrop?: DragDropSpec | null;
 }
 
 export type ExamQuestion =

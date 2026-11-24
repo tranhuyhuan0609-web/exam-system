@@ -1,81 +1,59 @@
-# Thư mục Google Drive công khai "Tailieu @thptqg2026" (kho tài liệu do cộng đồng đóng góp).
-# Rights differ per folder: official exams are published, teachers' contributions wait for an admin to check the
-# source. Textbooks (KHO SÁCH), IELTS and HSK books are copyrighted: only listed (index_only), never copied.
-# "targets": files whose path matches also go to the AI exam import (Gemini reads pages: quota permitting).
-# The scheduler takes `max_files` files per run, every `every_hours` (sooner while files are left): Google blocks
-# bursts of automated downloads, so a large folder comes in a little at a time.
-source_id: thptqg2026
-name: Tailieu @thptqg2026
-folder_id: 1kYsUS6BtdAH6TTcStJx5AJK4N5DTGJv4
-max_files: 30
-every_hours: 3
-download_delay: 3
-include:
-  - folder: "9. FULL ĐỀ THI THPTQG2024 (BỘ GD&ĐT)"
-    kind: EXAM
-    status: PUBLISHED
-    downloadable: true
-    license_note: Đề thi chính thức của Bộ GD&ĐT, đã công bố công khai
-    targets:
-      - match: 'to[aá]n'
-        category: [Ôn thi THPT – Toán, Đề thi THPT 2024]
-      # Địa lí before Vật lí: "Địa lý" holds "lý"
-      - match: '[đd][iị]a\s*l[iíý]|(^|[^a-zà-ỹ])[đd][iị]a([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Địa lí, Đề thi THPT 2024]
-      - match: 'v[aậ]t\s*l[iíyý]|(^|[^a-zà-ỹ])l[ýí]([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Vật lí, Đề thi THPT 2024]
-      - match: 'h[oóòọ]a\s*h[oọ]c|(^|[^a-zà-ỹ])h[oóòọ]a([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Hoá học, Đề thi THPT 2024]
-      - match: 'sinh\s*h[oọ]c|(^|[^a-zà-ỹ])sinh([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Sinh học, Đề thi THPT 2024]
-      - match: 'l[iị]ch\s*s[uử]|(^|[^a-zà-ỹ])s[uử]([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Lịch sử, Đề thi THPT 2024]
-      - match: 'gdcd|gi[aá]o\s*d[uụ]c\s*c[oô]ng\s*d[aâ]n|ktpl|kinh\s*t[eế]\s*(v[aà]\s*)?ph[aá]p\s*lu[aậ]t'
-        category: [Ôn thi THPT – GDKT&PL, Đề thi THPT 2024]
-      - match: 'ti[eế]ng\s*anh|(^|[^a-zà-ỹ])anh([^a-zà-ỹ]|$)'
-        category: [Ôn thi THPT – Tiếng Anh, Đề thi THPT 2024]
-  - folder: "10. HSG DUYÊN HẢI VÀ ĐBBB 2024"
-    kind: HSG
-    status: PUBLISHED
-    license_note: Đề thi HSG đã công bố
-    targets:  # Tạm thời chỉ bóc tách 4 môn trọng tâm: Toán, Vật lí, Hoá học, Sinh học
-      - match: 'to[aá]n'
-        category: [Luyện thi HSG, Toán, Duyên hải & ĐBBB 2024]
-      - match: 'v[aậ]t\s*l[iíyý]|(^|[^a-zà-ỹ])l[ýí]([^a-zà-ỹ]|$)'
-        category: [Luyện thi HSG, Vật lí, Duyên hải & ĐBBB 2024]
-      - match: 'h[oóòọ]a\s*h[oọ]c|(^|[^a-zà-ỹ])h[oóòọ]a([^a-zà-ỹ]|$)'
-        category: [Luyện thi HSG, Hoá học, Duyên hải & ĐBBB 2024]
-      - match: 'sinh\s*h[oọ]c|(^|[^a-zà-ỹ])sinh([^a-zà-ỹ]|$)'
-        category: [Luyện thi HSG, Sinh học, Duyên hải & ĐBBB 2024]
-  - folder: "1. Khối 10 - Chương trình mới"
-    kind: TOPIC
-    status: PENDING_REVIEW
-  - folder: "2. Khối 11 - Chương trình mới"
-    kind: TOPIC
-    status: PENDING_REVIEW
-  - folder: "3. Khối 12 - Chương trình mới"
-    kind: TOPIC
-    status: PENDING_REVIEW
-  - folder: "4. Khối 12 - Chương trình cũ"
-    kind: TOPIC
-    status: PENDING_REVIEW
-  - folder: "0. ĐẠI HỌC"
-    kind: TOPIC
-    status: PENDING_REVIEW
-  - folder: "5. ĐGNL - ĐGTD (đóng góp vào thư mục này)"
-    kind: EXAM
-    status: PENDING_REVIEW
-    license_note: Đề ĐGNL/ĐGTD do cộng đồng đóng góp, cần kiểm tra nguồn
-  - folder: "0. ĐÓNG GÓP TÀI LIỆU TẠI ĐÂY"
-    kind: OTHER
-    status: PENDING_REVIEW
-    license_note: Tài liệu cộng đồng đóng góp, cần kiểm tra nguồn và bản quyền
-  - folder: "8. KHO SÁCH CHƯƠNG TRÌNH MỚI"
-    kind: BOOK
-    index_only: true
-  - folder: "6. TÀI LIỆU IELTS (đóng góp vào thư mục này)"
-    kind: BOOK
-    index_only: true
-  - folder: "7. TÀI LIỆU HSK (đóng góp vào thư mục này)"
-    kind: BOOK
-    index_only: true
+# Google Drive harvest manifest for public folder `Tailieu @thptqg2026`
+# Root URL: https://drive.google.com/drive/folders/1kYsUS6BtdAH6TTcStJx5AJK4N5DTGJv4
+# Runtime mapping + pairing logic lives in `app.modules.drive_sync.internal.thpt_manifest`.
+
+source:
+  name: "Tailieu @thptqg2026"
+  type: GOOGLE_DRIVE
+  root_folder_id: "1kYsUS6BtdAH6TTcStJx5AJK4N5DTGJv4"
+  rights_status: PENDING_REVIEW
+  publication_status: DRAFT  # Never auto-publish; hold for staff review in DRAFT
+  topic_lock: true           # Scope AiSolver to the mapped KNTT subtree only
+
+priority_phase_1_math_physics:
+  - key: MATH_10
+    folder_id: "1la7xWeiuLa_uQwJnXV1aQch-ynyJvbpn"
+    subject_code: MATH
+    taxonomy_root: "k12.math.toan_10"
+    curriculum_version: "kntt-toan-10"
+    mode: AUTO
+
+  - key: MATH_11
+    folder_id: "1lOrtjtjC1dwtF4YumTDEhzJKQlSbrKnS"
+    subject_code: MATH
+    taxonomy_root: "k12.math.toan_11"
+    curriculum_version: "kntt-toan-11"
+    mode: AUTO
+
+  - key: MATH_12
+    folder_id: "1EaSsFe5RmCMoEQWwbJrcO7rreWVWkjzs"
+    subject_code: MATH
+    taxonomy_root: "k12.math.toan_12"
+    curriculum_version: "kntt-toan-12"
+    mode: AUTO
+
+  - key: PHYS_10
+    folder_id: "19tbjaa7FgPqpdhJrR02NBgHfCKUWS-E_"
+    subject_code: PHYSICS
+    taxonomy_root: "k12.physics.vat_li_10"
+    curriculum_version: "kntt-vat-li-10"
+    mode: AUTO
+
+  - key: PHYS_11
+    folder_id: "1fwhhihrtRgTFIwqDjaub7muxQiYIppUS"
+    subject_code: PHYSICS
+    taxonomy_root: "k12.physics.vat_li_11"
+    curriculum_version: "kntt-vat-li-11"
+    mode: AUTO
+
+  - key: PHYS_12
+    folder_id: "1z24P0o9q56EoyiA4-n0L5qyQHNjkrgU7"
+    subject_code: PHYSICS
+    taxonomy_root: "k12.physics.vat_li_12"
+    curriculum_version: "kntt-vat-li-12"
+    mode: AUTO
+
+phase_2_other_thpt_subjects:
+  - key: CHEM_ROOT
+    folder_id: "1bLqj208o_t1g1V3m6zQ1lD-r-T5B"  # Placeholder until verified in next phase
+    status: PLANNED

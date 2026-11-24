@@ -43,6 +43,14 @@ async def set_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:
     )
 
 
+async def set_membership(session: AsyncSession, membership_id: uuid.UUID | None) -> None:
+    """Bind the current transaction to the caller's membership (for owner-private RLS such as LEARNER_PRIVATE)."""
+    await session.execute(
+        text("SELECT set_config('app.current_membership_id', :membership_id, true)"),
+        {"membership_id": "" if membership_id is None else str(membership_id)},
+    )
+
+
 async def set_system_job(session: AsyncSession, job: SystemJob) -> None:
     """Mark the current transaction as a cross-tenant system job."""
     await session.execute(text("SELECT set_config('app.system_job', :job, true)"), {"job": job.value})
@@ -55,12 +63,18 @@ async def set_role(session: AsyncSession, role: DbRole) -> None:
 
 
 @asynccontextmanager
-async def tenant_transaction(tenant_id: uuid.UUID, role: DbRole | None = None) -> AsyncIterator[AsyncSession]:
-    """One transaction bound to `tenant_id`; commits on exit, rolls back on error."""
+async def tenant_transaction(
+    tenant_id: uuid.UUID,
+    role: DbRole | None = None,
+    membership_id: uuid.UUID | None = None,
+) -> AsyncIterator[AsyncSession]:
+    """One transaction bound to `tenant_id` (and optionally `membership_id`); commits on exit, rolls back on error."""
     async with SessionLocal() as session, session.begin():
         if role is not None:
             await set_role(session, role)
         await set_tenant(session, tenant_id)
+        if membership_id is not None:
+            await set_membership(session, membership_id)
         yield session
 
 
