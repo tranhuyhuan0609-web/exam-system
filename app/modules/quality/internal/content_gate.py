@@ -67,6 +67,7 @@ CORE_BLOCK_TYPES = frozenset(
         ContentBlockType.FORMULA_BOX,
         ContentBlockType.METHOD_STEPS,
         ContentBlockType.WORKED_EXAMPLE,
+        ContentBlockType.TEXTBOOK_EXERCISE_QA,  # a "Giải bài tập SGK" page may hold nothing else
     }
 )
 MIN_TEXT_CHARS = 180
@@ -100,6 +101,7 @@ _RAW_ARTIFACT_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("WATERMARK_TIKTOK", re.compile(r"tik\s*tok\s*@", re.IGNORECASE)),
     ("PAGE_FOOTER", re.compile(r"\bTrang\s+\d+\s*/", re.IGNORECASE)),
     ("UNRESOLVED_FIGURE", re.compile(r"\[\[FIG_")),
+    ("LEGACY_STAT_STUB", re.compile(r"Ngân hàng H2Edu có|Các khái niệm hay gặp:", re.IGNORECASE)),
 )
 # math spans ($$..$$, $..$, \(..\), \[..\]): what is left once they are cut out is shown as plain text, so a
 # LaTeX command there (`\vec{u}`, `\Delta`) reaches the reader raw
@@ -282,7 +284,7 @@ def evaluate_content_draft(
     if text_chars < MIN_TEXT_CHARS:
         flag(TOO_SHORT, f"{text_chars} characters of text, {MIN_TEXT_CHARS} required")
     if not any(b.block_type in CORE_BLOCK_TYPES for b in blocks):
-        flag(MISSING_CORE_BLOCK, "no THEORY_SUMMARY / FORMULA_BOX / METHOD_STEPS / WORKED_EXAMPLE block")
+        flag(MISSING_CORE_BLOCK, "no theory, formula, method, worked example or textbook exercise block")
 
     for issue in validate_katex_syntax(title or ""):
         flag(BROKEN_KATEX, f"title: [{issue.code}] {issue.message}")

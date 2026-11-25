@@ -47,10 +47,18 @@ describe("question-normalize", () => {
     );
   });
 
-  it("handles empty input, inline markdown headings, and combined legacy quirks cleanly", () => {
+  it("handles empty input, inline markdown headings, inline bullets, and combined legacy quirks cleanly", () => {
     expect(normalizeQuestionText("")).toBe("");
     expect(normalizeQuestionStem("Lặp lại phép cộng. ### Quy tắc nhân")).toBe(
       "Lặp lại phép cộng.\n\n### Quy tắc nhân",
+    );
+    expect(
+      normalizeQuestionStem(
+        "Chú ý: - Khi dùng quy tắc cộng, không trùng lặp. - Khi dùng quy tắc nhân, độc lập với $x - 1 = 0$.",
+      ),
+    ).toBe("Chú ý:\n- Khi dùng quy tắc cộng, không trùng lặp.\n- Khi dùng quy tắc nhân, độc lập với $x - 1 = 0$.");
+    expect(normalizeQuestionStem("Số phần tử của tích Đ Cartesian $A \\times B$")).toBe(
+      "Số phần tử của tích Đề-các (Cartesian) $A \\times B$",
     );
     expect(
       normalizeQuestionStem("Câu 1: [[FIG_P1_0]] Cho $x \\neq 0$.\\r\\nTìm $\\lim_{x \\to 0}$.[[FIG_P1_1]]"),
