@@ -1,7 +1,7 @@
 import Link from "next/link";
 import React from "react";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
-import { lessonHref, questionHref, type LessonNeighbors, type PublishedQuestionEntry } from "@/lib/public-seo";
+import { lessonHref, questionHref, type LessonNeighbors, type PublishedQuestionEntry } from "@/lib/public-seo-links";
 
 const ITEM_TYPE_LABELS: Readonly<Record<string, string>> = {
   SINGLE_CHOICE: "Trắc nghiệm",

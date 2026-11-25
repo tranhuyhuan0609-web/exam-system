@@ -682,7 +682,7 @@ describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Fig
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const meta = await generateQuestionDirectoryMetadata();
+    const meta = await generateQuestionDirectoryMetadata({});
     expect(String(meta.title)).toContain("Ngân hàng câu hỏi");
     expect(meta.robots).toBeUndefined();
     const filteredMeta = await generateQuestionDirectoryMetadata({

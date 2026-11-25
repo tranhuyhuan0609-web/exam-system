@@ -8,6 +8,21 @@
  */
 import type { CurriculumTreeNode } from "@/components/study-hub/types";
 import { getBackendBaseUrl } from "@/lib/backend-proxy";
+import {
+  lessonHref,
+  questionHref,
+  type LessonNeighbors,
+  type PublishedContentEntry,
+  type PublishedQuestionEntry,
+} from "@/lib/public-seo-links";
+
+export {
+  lessonHref,
+  questionHref,
+  type LessonNeighbors,
+  type PublishedContentEntry,
+  type PublishedQuestionEntry,
+};
 
 // --- reads ---------------------------------------------------------------------------------------------------------
 
@@ -67,17 +82,6 @@ export interface PublicCurriculumVersion {
   readonly subject_code?: string;
   readonly grade_level?: number | string;
   readonly nodes?: readonly PublicCurriculumNode[];
-}
-
-export interface PublishedContentEntry {
-  readonly id: string;
-  readonly slug: string;
-  readonly title: string;
-  readonly content_type: string;
-  readonly access_tier: string;
-  readonly created_at?: string;
-  readonly curriculum_node_id?: string | null;
-  readonly primary_taxonomy_node_id?: string | null;
 }
 
 interface Page<T> {
@@ -170,14 +174,6 @@ export function subjectHref(version: PublicCurriculumVersion): string {
   return `/hoc-lieu/mon/${encodeURIComponent(subjectSlugOf(version))}`;
 }
 
-export function lessonHref(slug: string): string {
-  return `/hoc-lieu/${encodeURIComponent(slug)}`;
-}
-
-export function questionHref(id: string): string {
-  return `/cau-hoi/${encodeURIComponent(id)}`;
-}
-
 export function findVersionBySlug(
   versions: readonly PublicCurriculumVersion[],
   requested: string,
@@ -244,11 +240,6 @@ export function lessonSequence(outline: readonly OutlineChapter[]): PublishedCon
     for (const lesson of chapter.lessons) out.push(...lesson.contents);
   }
   return out;
-}
-
-export interface LessonNeighbors {
-  readonly previous: PublishedContentEntry | null;
-  readonly next: PublishedContentEntry | null;
 }
 
 export function lessonNeighbors(sequence: readonly PublishedContentEntry[], slug: string): LessonNeighbors {
@@ -330,17 +321,6 @@ export function curriculumNodeTitle(
 }
 
 // --- public questions ----------------------------------------------------------------------------------------------
-
-export interface PublishedQuestionEntry {
-  readonly id: string;
-  readonly stable_code: string;
-  readonly item_type: string;
-  readonly difficulty_level: string;
-  readonly created_at?: string;
-  readonly stem_excerpt?: string;
-  readonly primary_taxonomy_node_id?: string | null;
-  readonly curriculum_node_id?: string | null;
-}
 
 export interface PublishedQuestionPage {
   readonly items: readonly PublishedQuestionEntry[];

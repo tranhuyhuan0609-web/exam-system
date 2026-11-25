@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React, { cache } from "react";
-import { DragDropQuestionWidget, resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
+import { DragDropQuestionWidget } from "@/components/workspace/DragDropQuestionWidget";
+import { resolveDragDropSpec } from "@/components/workspace/drag-drop-spec";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   breadcrumbJsonLd,

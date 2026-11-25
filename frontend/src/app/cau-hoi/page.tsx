@@ -96,7 +96,7 @@ function topicLabel(versions: readonly PublicCurriculumVersion[], q: PublishedQu
   return found ? `${subjectLabelOf(found.version).short} · ${found.node.title}` : null;
 }
 
-export async function generateMetadata({ searchParams }: PublicQuestionDirectoryPageProps = {}): Promise<Metadata> {
+export async function generateMetadata({ searchParams }: PublicQuestionDirectoryPageProps): Promise<Metadata> {
   const query = parseQuery(await searchParams);
   const title = "Ngân hàng câu hỏi luyện thi THPTQG chuẩn hóa | H2Edu";
   const description =
