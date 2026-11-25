@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
+import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
   AUTH_CHANGED_EVENT,
@@ -99,9 +99,25 @@ function Trail({ trail, testId }: { trail: readonly TaxonomyNodeLike[]; testId?:
   );
 }
 
+function distinctHeading(label: string, heading?: string): string {
+  const raw = (heading ?? "").trim();
+  if (!raw) return "";
+  const norm = (s: string) =>
+    s
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+  const nl = norm(label);
+  const nh = norm(raw);
+  if (!nh || nh === nl || nl.startsWith(nh) || nh.startsWith(nl)) return "";
+  return raw;
+}
+
 function BlockView({ block, testId }: { block: ContentBlockJson; testId?: string }) {
   const meta = blockLabel(block.block_type);
-  const heading = typeof block.payload_json.heading === "string" ? block.payload_json.heading : "";
+  const rawHeading = typeof block.payload_json.heading === "string" ? block.payload_json.heading : "";
+  const heading = distinctHeading(meta.label, rawHeading);
   const text = blockText(block.payload_json);
   const solution = blockSolution(block.payload_json);
   const isFormula = block.block_type === "FORMULA_BOX" && typeof block.payload_json.latex === "string";
@@ -112,7 +128,12 @@ function BlockView({ block, testId }: { block: ContentBlockJson; testId?: string
         {heading && <span className="text-xs font-semibold text-slate-600">{heading}</span>}
       </div>
       <div className="text-sm leading-relaxed text-slate-900">
-        <SafeKatexText text={text || "(trống)"} pureFormula={isFormula} displayMode={isFormula} />
+        <QuestionContent
+          text={text || "(trống)"}
+          kind="explanation"
+          pureFormula={isFormula}
+          displayMode={isFormula}
+        />
       </div>
       {solution && (
         <div
@@ -121,7 +142,7 @@ function BlockView({ block, testId }: { block: ContentBlockJson; testId?: string
         >
           <div className="mb-1 text-[11px] font-extrabold uppercase tracking-wide text-emerald-800">Lời giải</div>
           <div className="text-sm leading-relaxed text-slate-900">
-            <SafeKatexText text={solution} />
+            <QuestionContent text={solution} kind="explanation" />
           </div>
         </div>
       )}
@@ -183,6 +204,11 @@ export function ContentBankShell({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [apiErrorStatus, setApiErrorStatus] = useState<number | null>(null);
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    inspectorRef.current?.scrollTo?.({ top: 0 });
+  }, [detail?.item.id]);
 
   const isAdmin = useMemo(
     () => (session?.roles ?? []).some((r) => ADMIN_ROLES.includes(r.toUpperCase())),
@@ -888,21 +914,29 @@ export function ContentBankShell({
                         </div>
                         <h3 className="text-sm font-extrabold text-slate-900">{entry.title}</h3>
                         <div className="mt-2 space-y-1.5">
-                          {entry.blocks_preview.map((b) => (
-                            <div key={b.block_order} className="text-xs text-slate-700">
-                              <span className="mr-1.5 font-bold text-slate-500">
-                                {blockLabel(b.block_type).label}
-                                {b.heading ? ` (${b.heading})` : ""}:
-                              </span>
-                              <SafeKatexText text={b.text ?? ""} />
-                              {b.solution_md && (
-                                <div className="mt-0.5 border-l-2 border-emerald-300 pl-2 text-[11px] text-emerald-900">
-                                  <span className="font-bold">Lời giải: </span>
-                                  <SafeKatexText text={b.solution_md} />
+                          {entry.blocks_preview.map((b) => {
+                            const label = blockLabel(b.block_type).label;
+                            const heading = distinctHeading(label, b.heading);
+                            return (
+                              <div key={b.block_order} className="text-xs text-slate-700">
+                                <div className="font-bold text-slate-500">
+                                  {label}
+                                  {heading ? ` (${heading})` : ""}:
                                 </div>
-                              )}
-                            </div>
-                          ))}
+                                <QuestionContent
+                                  text={b.text ?? ""}
+                                  kind="explanation"
+                                  pureFormula={b.block_type === "FORMULA_BOX"}
+                                />
+                                {b.solution_md && (
+                                  <div className="mt-0.5 border-l-2 border-emerald-300 pl-2 text-[11px] text-emerald-900">
+                                    <span className="font-bold">Lời giải: </span>
+                                    <QuestionContent text={b.solution_md} kind="explanation" />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </button>
                     </div>
@@ -927,7 +961,11 @@ export function ContentBankShell({
                     {loadingDetail ? "Đang tải chi tiết…" : "Chọn một học liệu để xem chi tiết và biên tập."}
                   </div>
                 ) : (
-                  <div data-testid="cb-inspector" className="sticky top-20 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                  <div
+                    ref={inspectorRef}
+                    data-testid="cb-inspector"
+                    className="lg:sticky lg:top-36 lg:max-h-[calc(100vh-9.5rem)] lg:overflow-y-auto space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
+                  >
                     <div>
                       <p className="font-mono text-xs font-bold text-slate-800">{detail.item.slug}</p>
                       <p className="font-mono text-[10px] text-slate-400">{detail.item.id}</p>

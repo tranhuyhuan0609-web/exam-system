@@ -1041,6 +1041,24 @@ class PublicQuestionEntry:
     item_type: str
     difficulty_level: str
     created_at: datetime
+    stem_excerpt: str = ""  # the start of the stem text (never an option, an answer or a solution)
+    primary_taxonomy_node_id: uuid.UUID | None = None
+    curriculum_node_id: uuid.UUID | None = None
+
+
+PUBLIC_EXCERPT_CHARS = 240
+
+
+def stem_excerpt(stem_json: Mapping[str, Any] | None, limit: int = PUBLIC_EXCERPT_CHARS) -> str:
+    """The first `limit` characters of a stem's text on one line, cut at a word and never inside a `$...$` span."""
+    raw = " ".join(str((stem_json or {}).get("text") or "").split())
+    if len(raw) <= limit:
+        return raw
+    cut = raw.rfind(" ", 0, limit)
+    head = raw[: cut if cut > limit // 2 else limit]
+    if head.count("$") % 2:  # an unclosed math span: stop before it
+        head = head[: head.rfind("$")].rstrip()
+    return head.rstrip() + "…"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1114,22 +1132,45 @@ def _public_question_conditions() -> list[Any]:
 
 
 async def list_public_questions(
-    session: AsyncSession, *, after_id: uuid.UUID | None, limit: int
+    session: AsyncSession,
+    *,
+    after_id: uuid.UUID | None,
+    limit: int,
+    taxonomy_node_id: uuid.UUID | None = None,
+    curriculum_node_id: uuid.UUID | None = None,
+    item_type: str | None = None,
+    difficulty_level: str | None = None,
 ) -> tuple[list[PublicQuestionEntry], bool]:
-    """(entries, has_more): by ascending id (UUIDv7: creation order), `limit` of them after `after_id`. Reads only the
-    `questions` row: no version, no answer."""
+    """(entries, has_more): by ascending id (UUIDv7: creation order), `limit` of them after `after_id`, optionally of
+    one topic (`taxonomy_node_id`) or one lesson (`curriculum_node_id`). Each entry has the start of its stem: no
+    option, no answer, no solution is read."""
     conditions = _public_question_conditions()
     if after_id is not None:
         conditions.append(Question.id > after_id)
+    if taxonomy_node_id is not None:
+        conditions.append(Question.primary_taxonomy_node_id == taxonomy_node_id)
+    if curriculum_node_id is not None:
+        conditions.append(Question.curriculum_node_id == curriculum_node_id)
+    if item_type is not None:
+        conditions.append(Question.item_type == item_type)
+    if difficulty_level is not None:
+        conditions.append(Question.difficulty_level == difficulty_level)
     rows = (
-        await session.scalars(
-            select(Question).where(*conditions).order_by(Question.id).limit(limit + 1).execution_options(
-                populate_existing=True
-            )
+        await session.execute(
+            select(Question, QuestionVersion.stem_json)
+            .join(QuestionVersion, QuestionVersion.id == Question.current_version_id)
+            .where(*conditions)
+            .order_by(Question.id)
+            .limit(limit + 1)
+            .execution_options(populate_existing=True)
         )
     ).all()
     entries = [
-        PublicQuestionEntry(r.id, r.stable_code, r.item_type, r.difficulty_level, r.created_at) for r in rows[:limit]
+        PublicQuestionEntry(
+            r.id, r.stable_code, r.item_type, r.difficulty_level, r.created_at, stem_excerpt(stem),
+            r.primary_taxonomy_node_id, r.curriculum_node_id,
+        )  # fmt: skip
+        for r, stem in rows[:limit]
     ]
     return entries, len(rows) > limit
 

@@ -7,6 +7,7 @@ limits the rows to the tenant's own and the visible system ones; the WHERE says 
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -17,11 +18,13 @@ from sqlalchemy import and_, func, literal_column, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.content.internal.models import (
+    ACCESS_TIERS,
     CLEARED_RIGHTS,
     CONTENT_TYPES,
     PUBLICATION_STATUSES,
     RIGHTS_STATUSES,
     VERIFICATION_STATUSES,
+    VISIBILITY_SCOPES,
     ContentItem,
     ContentVersion,
 )
@@ -41,6 +44,31 @@ MAX_BANK_LIMIT = 200
 PREVIEW_BLOCKS = 4
 PREVIEW_CHARS = 600
 _Q_MAX_LENGTH = 200
+_MATH_SPAN_RE = re.compile(r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\\])+\$")
+
+
+def _truncate_preserving_math(raw: str, limit: int) -> str:
+    """Shorten preview prose at `limit` without cutting inside an opening/closing math delimiter."""
+    if len(raw) <= limit:
+        return raw
+    cut = limit
+    for m in _MATH_SPAN_RE.finditer(raw):
+        if m.start() < limit < m.end():
+            cut = m.start()
+            break
+    # If cutting right at a space/delimiter left an unpaired `$` / `$$` / `\[` / `\(` token, back up before it.
+    head = raw[:cut]
+    stripped = _MATH_SPAN_RE.sub("", head)
+    for token in ("$$", "\\[", "\\(", "$"):
+        idx = stripped.rfind(token)
+        if idx != -1:
+            # Find the last unmatched opening token position in `head`.
+            pos = head.rfind(token)
+            if pos > 0:
+                cut = pos
+                head = raw[:cut]
+                break
+    return (head.rstrip() or raw[:limit].rstrip()) + "…"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,9 +86,15 @@ class ContentBankEntry:
         for block in self.version.blocks[:PREVIEW_BLOCKS]:
             payload = dict(block.get("payload_json") or {})
             preview = {k: payload[k] for k in ("heading", "text", "solution_md") if isinstance(payload.get(k), str)}
+            if not (preview.get("text") or "").strip():
+                for alt_key in ("latex", "markdown", "md"):
+                    val = payload.get(alt_key)
+                    if isinstance(val, str) and val.strip():
+                        preview["text"] = val
+                        break
             for key in ("text", "solution_md"):
                 if key in preview and len(preview[key]) > PREVIEW_CHARS:
-                    preview[key] = preview[key][:PREVIEW_CHARS] + "…"
+                    preview[key] = _truncate_preserving_math(preview[key], PREVIEW_CHARS)
             out.append({"block_order": block.get("block_order"), "block_type": block.get("block_type"), **preview})
         return out
 
@@ -294,12 +328,22 @@ async def get_content_bank_detail(
 
 
 async def mark_content_verified(
-    session: AsyncSession, item_id: uuid.UUID, *, tenant_id: uuid.UUID, rights_status: str
+    session: AsyncSession,
+    item_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    rights_status: str,
+    visibility_scope: str | None = None,
+    access_tier: str | None = None,
 ) -> ContentItemRecord:
     """The reviewer's approval: VERIFIED with cleared rights (the publish gate), and SYSTEM_PUBLIC when the item is
-    the system tenant's. Only the tenant's own items: a system item seen from a school is read only."""
+    the system tenant's. Only the tenant's own items: a system item seen from a school is read only.
+
+    `visibility_scope` / `access_tier`, when given, are set as well (the automatic content gate publishes FREE)."""
     if rights_status not in CLEARED_RIGHTS:
         raise ValueError(f"rights_status must be one of {', '.join(CLEARED_RIGHTS)}")
+    _check(visibility_scope, VISIBILITY_SCOPES, "visibility_scope")
+    _check(access_tier, ACCESS_TIERS, "access_tier")
     item = await session.scalar(
         select(ContentItem)
         .where(ContentItem.id == item_id, ContentItem.tenant_id == tenant_id)
@@ -313,12 +357,37 @@ async def mark_content_verified(
     values: dict[str, Any] = {"verification_status": "VERIFIED", "rights_status": rights_status}
     if tenant_id == SYSTEM_PUBLIC_TENANT_ID:
         values["visibility_scope"] = "SYSTEM_PUBLIC"
+    if visibility_scope is not None:
+        values["visibility_scope"] = visibility_scope
+    if access_tier is not None:
+        values["access_tier"] = access_tier
     await session.execute(update(ContentItem).where(ContentItem.id == item_id).values(**values))
     fresh = await session.scalar(
         select(ContentItem).where(ContentItem.id == item_id).execution_options(populate_existing=True)
     )
     assert fresh is not None
     return _item(fresh)
+
+
+async def list_content_gate_candidates(
+    session: AsyncSession, *, tenant_id: uuid.UUID, rights_statuses: Sequence[str], limit: int
+) -> list[uuid.UUID]:
+    """The tenant's own DRAFT items with one of `rights_statuses`, oldest first: the automatic content gate's
+    queue. Taken-down rows never qualify (their rights are TAKEDOWN, or their publication is TAKEN_DOWN)."""
+    bad = [r for r in rights_statuses if r not in CLEARED_RIGHTS]
+    if bad or not rights_statuses:
+        raise ValueError(f"rights_statuses must be a non-empty subset of {', '.join(CLEARED_RIGHTS)}")
+    rows = await session.scalars(
+        select(ContentItem.id)
+        .where(
+            ContentItem.tenant_id == tenant_id,
+            ContentItem.publication_status == "DRAFT",
+            ContentItem.rights_status.in_(tuple(rights_statuses)),
+        )
+        .order_by(ContentItem.created_at, ContentItem.id)
+        .limit(max(1, limit))
+    )
+    return list(rows)
 
 
 async def republish_current_version(session: AsyncSession, item_id: uuid.UUID) -> ContentItemRecord:

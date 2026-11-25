@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from app.modules.review.internal.service import (
         ReviewConflictError,
         ReviewNotFoundError,
+        approve_content_version,
         approve_question_version,
         create_review_task,
         decide_review_task,
@@ -40,6 +41,7 @@ _SERVICE_EXPORTS = frozenset(
     {
         "ReviewConflictError",
         "ReviewNotFoundError",
+        "approve_content_version",
         "approve_question_version",
         "create_review_task",
         "decide_review_task",
@@ -71,6 +73,7 @@ __all__ = [
     "ReviewTaskStatus",
     "RightsStatus",
     "VerificationStatus",
+    "approve_content_version",
     "approve_question_version",
     "assert_publish_allowed",
     "cancel_review_task",

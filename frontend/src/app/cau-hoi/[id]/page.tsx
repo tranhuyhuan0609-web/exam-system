@@ -1,9 +1,25 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import React from "react";
+import { notFound } from "next/navigation";
+import React, { cache } from "react";
 import { DragDropQuestionWidget, resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
-import { getBackendBaseUrl } from "@/lib/backend-proxy";
+import {
+  breadcrumbJsonLd,
+  curriculumNodeTitle,
+  fetchCurriculumVersions,
+  fetchFreeLessons,
+  formatCorrectAnswer,
+  jsonLdScript,
+  lessonForNodes,
+  lessonHref,
+  type PublicCorrectAnswer,
+  PublicBackendUnavailableError,
+  readPublicJson,
+  resolveSiteUrl,
+  subjectHref,
+  toPlainSnippet,
+} from "@/lib/public-seo";
 
 export interface PublicQuestionPageProps {
   params: Promise<{ id: string }>;
@@ -23,6 +39,8 @@ interface PublicQuestionRecord {
   readonly publication_status?: string;
   readonly visibility_scope?: string;
   readonly created_at?: string;
+  readonly primary_taxonomy_node_id?: string | null;
+  readonly curriculum_node_id?: string | null;
 }
 
 interface PublicQuestionStimulus {
@@ -49,8 +67,9 @@ interface PublicQuestionDetailPayload {
     readonly created_at?: string;
   } | null;
   readonly stimulus?: PublicQuestionStimulus | null;
-  readonly topic_slug?: string | null;
-  readonly topic_name?: string | null;
+  /** FREE system questions only, and only while no school has the question in an assignment open now */
+  readonly correct_answer?: PublicCorrectAnswer | null;
+  readonly solution_summary?: string | null;
 }
 
 function extractStimulusContent(stimulus: PublicQuestionStimulus | null | undefined): {
@@ -117,185 +136,64 @@ const DIFFICULTY_LABELS: Readonly<Record<string, string>> = {
   VDC: "Vận dụng cao",
 };
 
-const DEMO_QUESTION_BAYES: PublicQuestionDetailPayload = {
-  question: {
-    id: "demo-q-bayes-1",
-    stable_code: "DEMO_C01_MCQ_001",
-    item_type: "SINGLE_CHOICE",
-    difficulty_level: "TH",
-    exam_framework_tags: ["THPTQG_2025", "SGK_KNTT", "CONG_THUC_BAYES"],
-    publication_status: "PUBLISHED",
-    visibility_scope: "SYSTEM_PUBLIC",
-    created_at: "2026-11-15T00:00:00Z",
-  },
-  shown_version: {
-    id: "demo-v-1",
-    version_no: 1,
-    stem: {
-      text: "Cho hai biến cố $A, B$ thỏa mãn $P(A)=0{,}4$, $P(B \\mid A)=0{,}7$ và $P(B \\mid \\overline{A})=0{,}2$. Tính xác suất có điều kiện $P(A \\mid B)$.",
-    },
-    options: [
-      { key: "A", text: "$\\frac{7}{10}$" },
-      { key: "B", text: "$\\frac{1}{2}$" },
-      { key: "C", text: "$\\frac{3}{5}$" },
-      { key: "D", text: "$\\frac{2}{5}$" },
-    ],
-    created_at: "2026-11-15T00:00:00Z",
-  },
-  topic_slug: "cong-thuc-bayes",
-  topic_name: "Công thức xác suất toàn phần và Công thức Bayes (Toán 12 - KNTT)",
-};
-
-function resolveSiteUrl(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "https://h2edu.vn").replace(
-    /\/+$/,
-    "",
-  );
+interface QuestionTopic {
+  readonly href: string;
+  readonly name: string;
 }
 
-function inferTopicSlug(payload: PublicQuestionDetailPayload): string {
-  if (typeof payload.topic_slug === "string" && payload.topic_slug.trim()) {
-    return payload.topic_slug.trim();
+interface QuestionPageData {
+  readonly payload: PublicQuestionDetailPayload & { readonly shown_version: NonNullable<PublicQuestionDetailPayload["shown_version"]> };
+  readonly topic: QuestionTopic | null;
+}
+
+/** The question (404 -> `notFound()`, a failure -> 5xx) and the lesson it belongs with, from its real topic nodes. */
+const loadQuestionPage = cache(async (id: string): Promise<QuestionPageData> => {
+  const read = await readPublicJson<PublicQuestionDetailPayload>(`/api/v1/questions/published/${encodeURIComponent(id)}`);
+  if (read.status === "not_found") notFound();
+  if (read.status === "error") {
+    // a malformed id is a 422 from the backend: no such page
+    if (read.httpStatus === 422) notFound();
+    throw new PublicBackendUnavailableError(`/cau-hoi/${id}`, read.httpStatus);
   }
-  const stem = payload.shown_version?.stem?.text?.toLowerCase() ?? "";
-  const tags = (
-    Array.isArray(payload.question.exam_framework_tags) ? payload.question.exam_framework_tags : []
-  )
-    .join(" ")
-    .toLowerCase();
-  if (stem.includes("bayes") || tags.includes("bayes")) {
-    return "cong-thuc-bayes";
-  }
-  return "cong-thuc-bayes";
-}
-
-function toPlainSnippet(raw: string, maxLen = 160): string {
-  const cleaned = raw
-    .replace(/\\href\{[^}]*\}\{([^}]*)\}/gi, "$1")
-    .replace(/javascript\s*:|data\s*:/gi, "")
-    .replace(/[#*`>_]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned) return "Câu hỏi luyện thi chuẩn THPTQG 2025 trên hệ thống học liệu H2Edu.";
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 3)}...` : cleaned;
-}
-
-async function fetchPublicQuestionServer(
-  id: string,
-): Promise<PublicQuestionDetailPayload | null> {
-  const endpoint = `${getBackendBaseUrl()}/api/v1/questions/published/${encodeURIComponent(id)}`;
-  try {
-    const res = await fetch(endpoint, {
-      next: { revalidate: 300 },
-      headers: { Accept: "application/json" },
-      ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? { signal: AbortSignal.timeout(2500) }
-        : {}),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as PublicQuestionDetailPayload;
-      if (data?.question?.id && data?.shown_version) {
-        return data;
-      }
+  const payload = read.data;
+  if (!payload?.question?.id || !payload.shown_version) notFound();
+  const nodes = {
+    curriculumNodeId: payload.question.curriculum_node_id ?? null,
+    taxonomyNodeId: payload.question.primary_taxonomy_node_id ?? null,
+  };
+  let topic: QuestionTopic | null = null;
+  if (nodes.curriculumNodeId || nodes.taxonomyNodeId) {
+    const [lessons, versions] = await Promise.all([fetchFreeLessons(), fetchCurriculumVersions()]);
+    const lesson = lessons.status === "ok" ? lessonForNodes(lessons.data, nodes) : null;
+    const node = versions.status === "ok" ? curriculumNodeTitle(versions.data, nodes.curriculumNodeId) : null;
+    if (lesson) {
+      topic = { href: lessonHref(lesson.slug), name: lesson.title };
+    } else if (node) {
+      topic = { href: subjectHref(node.version), name: node.node.title };
     }
-  } catch {
-    // Fallback cleanly when backend is unreachable or offline
   }
+  return { payload: payload as QuestionPageData["payload"], topic };
+});
 
-  if (id === "demo-q-bayes-1") {
-    return DEMO_QUESTION_BAYES;
-  }
-  return null;
-}
-
-export async function generateMetadata({
-  params,
-}: PublicQuestionPageProps): Promise<Metadata> {
+export async function generateMetadata({ params }: PublicQuestionPageProps): Promise<Metadata> {
   const { id } = await params;
-  const payload = await fetchPublicQuestionServer(id);
-
-  if (!payload || !payload.shown_version) {
-    return {
-      title: "Không tìm thấy câu hỏi | H2Edu",
-      description: "Câu hỏi này chưa được xuất bản công khai hoặc không còn tồn tại trên H2Edu.",
-      robots: { index: false, follow: true },
-    };
-  }
-
+  const { payload } = await loadQuestionPage(id);
   const stemText = payload.shown_version.stem?.text ?? "";
-  const snippet = toPlainSnippet(stemText, 110);
-  const title = `Câu hỏi ${payload.question.stable_code}: ${snippet} | H2Edu`;
-  const description = toPlainSnippet(stemText, 165);
-
+  const snippet = toPlainSnippet(stemText, 110, "Câu hỏi luyện thi THPTQG");
+  const hasAnswer = Boolean(payload.correct_answer || payload.solution_summary);
+  const title = `${snippet}${hasAnswer ? " — Đáp án & lời giải" : ""} | H2Edu`;
+  const description = toPlainSnippet(stemText, 165, "Câu hỏi luyện thi chuẩn THPTQG 2025 trên H2Edu.");
   return {
     title,
     description,
-    alternates: {
-      canonical: `/cau-hoi/${encodeURIComponent(payload.question.id)}`,
-    },
-    openGraph: {
-      title,
-      description,
-      type: "article",
-      locale: "vi_VN",
-      siteName: "H2Edu",
-    },
+    alternates: { canonical: `/cau-hoi/${encodeURIComponent(payload.question.id)}` },
+    openGraph: { title, description, type: "article", locale: "vi_VN", siteName: "H2Edu" },
   };
 }
 
 export default async function PublicQuestionPage({ params }: PublicQuestionPageProps) {
   const { id } = await params;
-  const payload = await fetchPublicQuestionServer(id);
-
-  if (!payload || !payload.shown_version) {
-    return (
-      <div className="min-h-screen bg-slate-50 text-slate-900">
-        <header className="border-b border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
-            <Link href="/" className="text-base font-extrabold tracking-tight text-slate-900">
-              H2Edu
-            </Link>
-            <Link href="/hoc-lieu/cong-thuc-bayes" className="text-xs font-bold text-blue-700 hover:underline">
-              Kho học liệu 4 cấp →
-            </Link>
-          </div>
-        </header>
-
-        <main className="mx-auto max-w-3xl px-4 py-12">
-          <section
-            data-testid="cau-hoi-not-found"
-            className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-xs"
-          >
-            <p className="inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">
-              404 · Không tìm thấy câu hỏi công khai
-            </p>
-            <h1 className="mt-4 text-2xl font-extrabold text-slate-900">
-              Không tìm thấy câu hỏi #{id}
-            </h1>
-            <p className="mx-auto mt-2 max-w-lg text-sm text-slate-600">
-              Câu hỏi này có thể thuộc kho riêng tư của giáo viên, chưa vượt qua quy trình thẩm định xuất bản, hoặc đường dẫn không tồn tại.
-            </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
-              <Link
-                href="/hoc-lieu/cong-thuc-bayes"
-                data-testid="cau-hoi-fallback-study-link"
-                className="rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-blue-800"
-              >
-                Khám phá Học liệu THPTQG
-              </Link>
-              <Link
-                href="/phong-thi/demo-attempt?demo=1"
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-slate-50"
-              >
-                Vào phòng thi thử miễn phí
-              </Link>
-            </div>
-          </section>
-        </main>
-      </div>
-    );
-  }
-
+  const { payload, topic } = await loadQuestionPage(id);
   const { question, shown_version: shownVersion } = payload;
   const stemText = shownVersion.stem?.text ?? "";
   const stemFigures = extractMediaFigures(shownVersion.stem?.media);
@@ -303,37 +201,56 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
   const stimulusFigures = extractMediaFigures(stimulusContent.media);
   const hasStimulus = stimulusContent.text.length > 0 || stimulusFigures.length > 0;
   const options = shownVersion.options ?? [];
-  const examFrameworkTags = Array.isArray(question.exam_framework_tags)
-    ? question.exam_framework_tags
-    : [];
-  const topicSlug = inferTopicSlug(payload);
-  const topicName = payload.topic_name || "Chuyên đề ôn thi THPTQG chuẩn SGK KNTT";
+  const examFrameworkTags = Array.isArray(question.exam_framework_tags) ? question.exam_framework_tags : [];
+  const answerText = formatCorrectAnswer(payload.correct_answer);
+  const solution = typeof payload.solution_summary === "string" ? payload.solution_summary.trim() : "";
+  const hasPublicAnswer = Boolean(answerText || solution);
   const siteUrl = resolveSiteUrl();
-  const canonicalUrl = `${siteUrl}/cau-hoi/${encodeURIComponent(question.id)}`;
+  const questionPath = `/cau-hoi/${encodeURIComponent(question.id)}`;
+  const canonicalUrl = `${siteUrl}${questionPath}`;
+  const heading = toPlainSnippet(stemText, 90, `Câu hỏi ${question.stable_code}`);
 
   const qaJsonLd = {
     "@context": "https://schema.org",
-    "@type": "QAPage",
-    mainEntity: {
-      "@type": "Question",
-      name: `Câu hỏi ${question.stable_code} (${ITEM_TYPE_LABELS[question.item_type] ?? question.item_type})`,
-      text: toPlainSnippet(stemText, 500),
-      // Zero Answer Leak: answers are verified interactively in Study Hub / Exam Room
-      answerCount: 0,
-      dateCreated: shownVersion.created_at ?? question.created_at ?? "2026-11-15T00:00:00Z",
-      keywords: examFrameworkTags.join(", "),
-      url: canonicalUrl,
-    },
+    "@graph": [
+      {
+        "@type": "QAPage",
+        url: canonicalUrl,
+        mainEntity: {
+          "@type": "Question",
+          name: heading,
+          text: toPlainSnippet(stemText, 500, heading),
+          answerCount: hasPublicAnswer ? 1 : 0,
+          dateCreated: shownVersion.created_at ?? question.created_at ?? undefined,
+          keywords: examFrameworkTags.join(", "),
+          url: canonicalUrl,
+          ...(hasPublicAnswer
+            ? {
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: toPlainSnippet(
+                    [answerText ? `Đáp án: ${answerText}.` : "", solution].filter(Boolean).join(" "),
+                    1500,
+                  ),
+                  url: `${canonicalUrl}#dap-an`,
+                  author: { "@type": "Organization", name: "H2Edu" },
+                },
+              }
+            : {}),
+        },
+      },
+      breadcrumbJsonLd(siteUrl, [
+        { name: "Trang chủ", path: "/" },
+        { name: "Ngân hàng câu hỏi", path: "/cau-hoi" },
+        ...(topic ? [{ name: topic.name, path: topic.href }] : []),
+        { name: heading, path: questionPath },
+      ]),
+    ],
   };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: JSON.stringify(qaJsonLd).replace(/</g, "\\u003c"),
-        }}
-      />
+      <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(qaJsonLd)} />
 
       <header className="border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -350,12 +267,11 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
             <Link href="/hoc-lieu" className="hover:text-blue-700">
               Kho học liệu
             </Link>
-            <Link href={`/hoc-lieu/${encodeURIComponent(topicSlug)}`} className="hover:text-blue-700">
-              Lý thuyết chuyên đề
-            </Link>
-            <Link href="/phong-thi/demo-attempt?demo=1" className="hover:text-blue-700">
-              Phòng thi thử
-            </Link>
+            {topic && (
+              <Link href={topic.href} className="hover:text-blue-700">
+                Lý thuyết chuyên đề
+              </Link>
+            )}
           </nav>
         </div>
       </header>
@@ -369,13 +285,14 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
           <Link href="/cau-hoi" className="hover:text-blue-700 hover:underline">
             Ngân hàng câu hỏi
           </Link>
-          <span>/</span>
-          <Link
-            href={`/hoc-lieu/${encodeURIComponent(topicSlug)}`}
-            className="hover:text-blue-700 hover:underline"
-          >
-            {topicName}
-          </Link>
+          {topic && (
+            <>
+              <span>/</span>
+              <Link href={topic.href} data-testid="cau-hoi-topic-link" className="hover:text-blue-700 hover:underline">
+                {topic.name}
+              </Link>
+            </>
+          )}
           <span>/</span>
           <span className="font-mono font-semibold text-slate-800">{question.stable_code}</span>
         </nav>
@@ -399,7 +316,7 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
                 </span>
               </div>
               <h1 className="pt-1 text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
-                Câu hỏi {question.stable_code} — {topicName}
+                {topic ? `${topic.name} — Câu hỏi luyện tập` : `Câu hỏi ${question.stable_code}`}
               </h1>
             </div>
 
@@ -502,6 +419,36 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
           )}
         </article>
 
+        {hasPublicAnswer && (
+          // in the server HTML (indexable), folded so a reader can try the question first
+          <details
+            id="dap-an"
+            data-testid="cau-hoi-answer-box"
+            className="group rounded-3xl border border-emerald-200 bg-white p-6 shadow-xs sm:p-7"
+          >
+            <summary className="cursor-pointer list-none text-base font-extrabold text-emerald-900">
+              Đáp án &amp; Hướng dẫn giải
+              <span className="ml-2 text-xs font-semibold text-emerald-700 group-open:hidden">(bấm để xem)</span>
+            </summary>
+            {answerText && (
+              <div data-testid="cau-hoi-correct-answer" className="mt-4 flex gap-1.5 text-sm text-slate-900">
+                <span className="font-bold">Đáp án:</span>
+                <QuestionContent text={answerText} kind="explanation" />
+              </div>
+            )}
+            {solution && (
+              <div
+                data-testid="cau-hoi-solution"
+                className="mt-3 space-y-1 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4 text-sm leading-relaxed text-slate-800"
+              >
+                {solution.split("\n").map((line, idx) => (
+                  <QuestionContent key={`sol-${idx}`} text={line} kind="explanation" />
+                ))}
+              </div>
+            )}
+          </details>
+        )}
+
         {/* Conversion CTA funnel into H2Edu Study Hub & Exam Room */}
         <section
           aria-label="Luyện tập tương tác trên H2Edu"
@@ -513,19 +460,19 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
                 Giải thích từng bước &amp; Luyện tập tương tác
               </p>
               <h2 className="mt-1 text-lg font-extrabold text-slate-900">
-                Muốn kiểm tra đáp án chi tiết và luyện thêm biến thể cùng chuyên đề?
+                Ôn lại lý thuyết và luyện thêm câu cùng chuyên đề?
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Mở học liệu 4 cấp để xem lý thuyết đóng khung, phương pháp giải 4 bước, hỏi Gia sư AI không lộ đáp số và lưu câu sai vào sổ tay ôn tập.
+                Mở bài học để xem lý thuyết đóng khung, phương pháp giải từng bước và các câu hỏi khác cùng dạng.
               </p>
             </div>
             <div className="flex flex-wrap gap-2.5">
               <Link
-                href={`/hoc-lieu/${encodeURIComponent(topicSlug)}`}
+                href={topic?.href ?? "/hoc-lieu"}
                 data-testid="cau-hoi-cta-hoc-lieu"
                 className="inline-flex items-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-blue-800"
               >
-                Làm ngay đề luyện tập cùng chuyên đề này
+                {topic ? "Học bài lý thuyết của câu này" : "Mở Kho học liệu"}
               </Link>
               <Link
                 href="/phong-thi/demo-attempt?demo=1"

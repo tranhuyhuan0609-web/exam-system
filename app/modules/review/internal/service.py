@@ -288,6 +288,44 @@ async def approve_question_version(
     )
 
 
+async def approve_content_version(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    reviewer_id: uuid.UUID,
+    version_id: uuid.UUID,
+    reason: str,
+    queue_name: str = "CONTENT_BANK",
+) -> tuple[ReviewTaskRecord, ReviewDecisionRecord]:
+    """Ensure a CONTENT_VERSION review task exists and record an APPROVE decision on it (the A09 audit trail of a
+    content publication; the item's VERIFIED flag is set by the content module itself)."""
+    existing_task_id = await session.scalar(
+        select(ReviewTask.id).where(
+            ReviewTask.tenant_id == tenant_id,
+            ReviewTask.entity_type == ReviewEntityType.CONTENT_VERSION.value,
+            ReviewTask.entity_id == version_id,
+            ReviewTask.status.in_(("OPEN", "IN_REVIEW")),
+        )
+    )
+    if existing_task_id is None:
+        created = await create_review_task(
+            session,
+            tenant_id=tenant_id,
+            entity_type=ReviewEntityType.CONTENT_VERSION.value,
+            entity_id=version_id,
+            queue_name=queue_name,
+        )
+        existing_task_id = created.id
+    return await decide_review_task(
+        session,
+        existing_task_id,
+        tenant_id=tenant_id,
+        reviewer_id=reviewer_id,
+        decision=ReviewDecisionType.APPROVE.value,
+        reason=reason,
+    )
+
+
 async def create_rights_record(
     session: AsyncSession,
     *,

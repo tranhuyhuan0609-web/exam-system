@@ -374,6 +374,10 @@ def test_quality_regression_fixes_for_tf_table_cleanups_and_topic_priority():
     eq_box = ({"page_no": 1, "x0": 100.0, "y0": 100.0, "x1": 160.0, "y1": 140.0},)
     assert _filter_inline_equation_figures((b"png1",), eq_box, "Cho hàm số $y=\\frac{x}{2^x}$.") == ()
     assert _filter_inline_equation_figures((b"png1",), eq_box, "Cho đồ thị như hình vẽ bên.") == (b"png1",)
+    wide_eq = ({"page_no": 1, "x0": 48.0, "y0": 100.0, "x1": 546.0, "y1": 136.0},)
+    multiline_eq = ({"page_no": 1, "x0": 48.0, "y0": 100.0, "x1": 342.0, "y1": 173.0},)
+    assert _filter_inline_equation_figures((b"eq",), wide_eq, "Xét dãy giá trị như sau: 1, 2, 100.") == ()
+    assert _filter_inline_equation_figures((b"eq",), multiline_eq, "Chiều cao liệt kê ở bảng sau:") == ()
 
     # 7. Glued .B. / .D. options split cleanly and semicolon-only OLE option stubs trigger fail-closed
     from app.infrastructure.ai_solver import SolveResult
@@ -1194,3 +1198,496 @@ def test_questions_of_every_dang_are_solved_together_with_their_own_hints_and_in
         ids = Solver.seen[raw.stem_text]
         assert ids == ((want.id,) if want is not None else tuple(h.id for h in scoped))
     assert Solver.peak == len(raws)  # all 7 at once (limit 8 with 4 keys): no Dạng waited for another
+
+
+def test_store_prepared_retries_and_skips_stable_code_conflict(monkeypatch) -> None:
+    """`store_prepared` retries once with a random suffix on `STABLE_CODE_TAKEN` and never aborts the batch."""
+    from unittest.mock import MagicMock
+
+    import app.modules.questions.internal.machine_ingest as mi
+    from app.infrastructure.ai_solver import SolveResult
+    from app.modules.questions.internal.machine_ingest import PreparedQuestion, RawQuestion, store_prepared
+    from app.modules.questions.internal.service import QuestionConflictError
+
+    opts = ("(0;+\\infty)", "(-\\infty;0)", "R", "(-1;1)")
+    prepared = PreparedQuestion(
+        raw=RawQuestion("SINGLE_CHOICE", "Hàm số $y=x^2$ đồng biến trên khoảng nào?", opts),
+        item_type="SINGLE_CHOICE",
+        options=(("A", "(0;+\\infty)"), ("B", "(-\\infty;0)"), ("C", "R"), ("D", "(-1;1)")),
+        solve=SolveResult(
+            answer_schema={"correct_option": "A"}, solved_answer="A", solution_steps="y'=2x>0 khi x>0",
+            difficulty_level="NB", taxonomy_node_id=None, answer_source="AI", topic_source="AI",
+        ),  # fmt: skip
+        skipped_reason=None,
+    )
+    seen_codes: list[str] = []
+    sentinel = object()
+
+    async def retry_succeeds(session, **kwargs):
+        seen_codes.append(kwargs["stable_code"])
+        if len(seen_codes) == 1:
+            raise QuestionConflictError("STABLE_CODE_TAKEN", "taken twice")
+        return sentinel
+
+    monkeypatch.setattr(mi, "ingest_question", retry_succeeds)
+    out = asyncio.run(
+        store_prepared(
+            MagicMock(),
+            prepared=prepared,
+            tenant_id=uuid.uuid4(),
+            created_by=uuid.uuid4(),
+            stable_code="GDRIVE-1mlkXf0wP9q4-Q010",
+            rights_status="ALLOWED_DERIVATIVE",
+        )
+    )
+    assert out.skipped_reason is None
+    assert out.ingested is sentinel
+    assert seen_codes[0] == "GDRIVE-1mlkXf0wP9q4-Q010"
+    assert seen_codes[1].startswith("GDRIVE-1mlkXf0wP9q4-Q010-")
+
+    async def always_conflicts(session, **kwargs):
+        raise QuestionConflictError("STABLE_CODE_TAKEN", "taken")
+
+    monkeypatch.setattr(mi, "ingest_question", always_conflicts)
+    skipped = asyncio.run(
+        store_prepared(
+            MagicMock(),
+            prepared=prepared,
+            tenant_id=uuid.uuid4(),
+            created_by=uuid.uuid4(),
+            stable_code="GDRIVE-1mlkXf0wP9q4-Q010",
+            rights_status="ALLOWED_DERIVATIVE",
+        )
+    )
+    assert skipped.ingested is None
+    assert skipped.skipped_reason == "CONFLICT:STABLE_CODE_TAKEN"
+
+
+def test_match_file_dang_hint_preview_truncation_and_placeholder_guard() -> None:
+    """Semantic Dạng matching overrides number collisions, preview truncation keeps math intact, and placeholder
+    image stems are rejected cleanly."""
+    from unittest.mock import MagicMock
+
+    from app.infrastructure.ai_solver import SolveResult
+    from app.modules.content.internal.bank import _truncate_preserving_math
+    from app.modules.drive_sync.internal.study_dang import match_file_dang_hint
+    from app.modules.questions.internal.machine_ingest import PreparedQuestion, RawQuestion, store_prepared
+
+    children = (
+        TaxonomyHint(
+            id=uuid.uuid4(),
+            code="d1",
+            name="Dạng 1: Xác định các yếu tố và phương trình chính tắc của Elip",
+            code_path="k12.math.toan_10.c7.b21.d1",
+        ),
+        TaxonomyHint(
+            id=uuid.uuid4(),
+            code="d2",
+            name="Dạng 2: Xác định các yếu tố và phương trình của Hypebol, Parabol",
+            code_path="k12.math.toan_10.c7.b21.d2",
+        ),
+    )
+    matched = match_file_dang_hint("Dạng 2: Phương trình elip", children)
+    assert matched is not None and matched.code == "d1"
+
+    text_with_math = (
+        "Giải thích bước đầu tiên khá dài " * 4
+        + "ta được $$\\frac{x^2}{25} + \\frac{y^2}{9} = 1$$ rồi suy ra."
+    )
+    clipped = _truncate_preserving_math(text_with_math, text_with_math.index("\\frac"))
+    assert not clipped.endswith("$$…")
+    assert clipped.count("$$") % 2 == 0
+
+    bad = PreparedQuestion(
+        raw=RawQuestion(
+            "SINGLE_CHOICE",
+            "Cho các mệnh đề sau:\n(Chưa có nội dung cụ thể trong ảnh)",
+            ("4", "3", "2", "5"),
+        ),
+        item_type="SINGLE_CHOICE",
+        options=(("A", "4"), ("B", "3"), ("C", "2"), ("D", "5")),
+        solve=SolveResult(
+            answer_schema={"correct_option": "A"}, solved_answer="A", solution_steps="ok",
+            difficulty_level="TH", taxonomy_node_id=None, answer_source="AI", topic_source="AI",
+        ),  # fmt: skip
+        skipped_reason=None,
+    )
+    outcome = asyncio.run(
+        store_prepared(MagicMock(), prepared=bad, tenant_id=uuid.uuid4(), created_by=uuid.uuid4(), stable_code="X-1")
+    )
+    assert outcome.ingested is None and outcome.skipped_reason == "TEXT_UNREADABLE"
+
+
+def test_docx_ole_study_guide_detection_dedup_and_vision_recovery(monkeypatch) -> None:
+    """Broken/OLE DOCX study guides skip `<mc:Fallback>` duplicates and convert to PDF for Vision OCR recovery."""
+    from lxml import etree
+
+    import app.modules.drive_sync.internal.thpt_ingest as ti
+    from app.modules.drive_sync.internal.public_drive import DOCX_MIME
+    from app.modules.parsers.internal.document_converter import _extract_docx_omml_fallback_text
+    from app.modules.parsers.public import has_broken_study_math
+
+    broken = (
+        "Cho hình bình hành , gọi là giao điểm giữa . "
+        "Gọi là trung điểm của . Hai tàu đi từ vị trí , tạo với nhau một góc . "
+        "Độ dài bằng ; . A. . B. ."
+    )
+    assert has_broken_study_math(broken) is True
+    assert has_broken_study_math("Lý thuyết thuần chữ bình thường", raw_bytes=b"PK..oleObject..") is True
+    assert has_broken_study_math("Hàm số $y=x^2$ liên tục trên $\\mathbb{R}$.", raw_bytes=b"PK..oleObject..") is False
+
+    xml = etree.fromstring(
+        '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        "<mc:AlternateContent>"
+        "<mc:Choice><w:r><w:t>Định lí cosin</w:t></w:r></mc:Choice>"
+        "<mc:Fallback><w:r><w:t>Định lí cosin</w:t></w:r></mc:Fallback>"
+        "</mc:AlternateContent>"
+        "</w:p>"
+    )
+    assert _extract_docx_omml_fallback_text(xml) == "Định lí cosin"
+
+    called: dict[str, object] = {}
+
+    class VisionSolver:
+        has_vision = True
+
+        async def read_study_guide_pages(self, page_pngs, *, title: str, text_hint: str) -> str:
+            called["pages"] = len(page_pngs)
+            called["title"] = title
+            return "### Định lí cosin\n\n$a^2 = b^2 + c^2 - 2bc\\cos A$"
+
+    monkeypatch.setattr(ti, "convert_office_bytes_to_pdf", lambda raw, *, filename: b"%PDF-fake")
+    monkeypatch.setattr(ti, "render_study_guide_pages_for_ai", lambda pdf, max_pages=6: [b"png1", b"png2"])
+
+    recovered = asyncio.run(
+        ti.extract_study_guide_text_for_ai(
+            b"PK..oleObject",
+            DOCX_MIME,
+            filename="vecto.docx",
+            doc_text=broken,
+            solver=VisionSolver(),
+        )
+    )
+    assert "$a^2 = b^2 + c^2 - 2bc\\cos A$" in recovered
+    assert called == {"pages": 2, "title": "vecto.docx"}
+
+
+def _make_simple_docx(paragraphs: list[str] | tuple[str, ...]) -> bytes:
+    """Build a minimal valid DOCX zip buffer containing the given paragraphs."""
+    import io
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    p_xml = "".join(f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{p_xml}</w:body></w:document>"
+    )
+    ct_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", ct_xml)
+        zf.writestr("_rels/.rels", rels_xml)
+        zf.writestr("word/document.xml", doc_xml)
+    return buf.getvalue()
+
+
+def test_thpt_ingest_resumes_partial_429_and_honors_max_new_units_and_quota_stop() -> None:
+    """Partial/429 files never get stamped complete; retries solve only missing Q{n:03d} and respect quota stops."""
+    from app.config import Settings
+    from app.infrastructure.ai_solver import SolveResult
+    from app.modules.drive_sync.public import ingest_thpt_subject
+
+    seeded = asyncio.run(seed_demo())
+
+    async def _seed_and_user() -> uuid.UUID:
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            await seed_kntt_math_physics(session)
+        async with SessionLocal() as s:
+            return (
+                await s.execute(
+                    text("SELECT user_id FROM memberships WHERE tenant_id = :t ORDER BY created_at LIMIT 1"),
+                    {"t": uuid.UUID(seeded["tenant"]["id"])},
+                )
+            ).scalar_one()
+
+    tenant_id = uuid.UUID(seeded["tenant"]["id"])
+    admin_id = asyncio.run(_seed_and_user())
+
+    fid_a = "m12partA00000001"
+    fid_b = "m12partB00000002"
+    fid_c = "m12partC00000003"
+    docx_a = _make_simple_docx(
+        [
+            "Chuyên đề: Tính đơn điệu hàm số",
+            "Câu 1. Giá trị 1 + 1 bằng bao nhiêu?",
+            "A. 1. B. 2. C. 3. D. 4.",
+            "Câu 2. Giá trị 2 + 3 bằng bao nhiêu?",
+            "A. 4. B. 5. C. 6. D. 7.",
+        ]
+    )
+    docx_b = _make_simple_docx(
+        [
+            "Câu 1. Giá trị 3 + 3 bằng bao nhiêu?",
+            "A. 5. B. 6. C. 7. D. 8.",
+        ]
+    )
+    docx_4q = _make_simple_docx(
+        [
+            "Câu 1. 1+0? A. 1 B. 2 C. 3 D. 4",
+            "Câu 2. 1+1? A. 1 B. 2 C. 3 D. 4",
+            "Câu 3. 1+2? A. 1 B. 2 C. 3 D. 4",
+            "Câu 4. 1+3? A. 1 B. 2 C. 3 D. 4",
+        ]
+    )
+    root_fid = THPT_PRIORITY_ROOTS["MATH_12"].folder_id
+
+    def make_drive_handler(files: list[tuple[str, str, bytes]]):
+        html_root = "".join(
+            f'<div class="flip-entry" id="entry-{fid}">'
+            f'<a href="https://drive.google.com/file/d/{fid}/view">'
+            f'<div class="flip-entry-title">{name}</div></a></div>'
+            for fid, name, _ in files
+        )
+        blob_map = {fid: data for fid, _name, data in files}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if "embeddedfolderview" in req.url.path and req.url.params.get("id") == root_fid:
+                return httpx.Response(200, text=html_root)
+            fid_param = req.url.params.get("id")
+            if "uc" in req.url.path and fid_param in blob_map:
+                return httpx.Response(
+                    200,
+                    content=blob_map[fid_param],
+                    headers={"content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+                )
+            return httpx.Response(404)
+
+        return httpx.MockTransport(handler)
+
+    class _PartialQuotaSolver:
+        has_vision = False
+
+        def __init__(self, *, fail_keywords: tuple[str, ...] = ()) -> None:
+            self.settings = Settings()
+            self.fail_keywords = fail_keywords
+            self.solved_stems: list[str] = []
+
+        async def solve(self, req: SolveRequest) -> SolveResult:
+            self.solved_stems.append(req.stem_text)
+            tax_id = req.taxonomy_nodes[0].id if req.taxonomy_nodes else None
+            if any(k in req.stem_text for k in self.fail_keywords):
+                return SolveResult(
+                    answer_schema={},
+                    solved_answer=None,
+                    solution_steps=None,
+                    difficulty_level="TH",
+                    taxonomy_node_id=tax_id,
+                    answer_source="UNRESOLVED",
+                    topic_source="LOCKED",
+                    unresolved_reason="QUOTA_EXHAUSTED",
+                )
+            return SolveResult(
+                answer_schema={"correct_option": "B"},
+                solved_answer="B",
+                solution_steps="Tính trực tiếp thu được đáp án B.",
+                difficulty_level="NB",
+                taxonomy_node_id=tax_id,
+                answer_source="AI",
+                topic_source="LOCKED",
+            )
+
+    transport_two = make_drive_handler(
+        [
+            (fid_a, "Chuyen de 1 Don dieu ham so P1.docx", docx_a),
+            (fid_b, "Chuyen de 1 Don dieu ham so P2.docx", docx_b),
+        ]
+    )
+
+    async def _run_resume_flow() -> None:
+        # 1. Pass 1: fail Q2 on file A; only 1 file allowed via max_new_units=1
+        s1 = _PartialQuotaSolver(fail_keywords=("2 + 3",))
+        rep1 = await ingest_thpt_subject(
+            subject_key="MATH_12",
+            tenant_id=tenant_id,
+            created_by=admin_id,
+            solver=s1,  # type: ignore[arg-type]
+            max_new_units=1,
+            transport=transport_two,
+        )
+        assert rep1.stopped_reason == "MAX_NEW_UNITS"
+        assert len(rep1.outcomes) == 1
+        assert rep1.outcomes[0].created_questions == 1
+        assert rep1.outcomes[0].unresolved_questions == 1
+        assert rep1.partial_or_failed_units == 1
+
+        async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+            meta1 = await session.scalar(
+                text("SELECT inferred_metadata_json FROM source_documents WHERE tenant_id = :t AND external_id = :e"),
+                {"t": tenant_id, "e": f"gdrive:{fid_a}"},
+            )
+            assert meta1 is not None and meta1.get("thpt_complete") is False
+
+        # 2. Pass 2: healthy solver resumes ONLY Q2 of file A (`Q002`) without re-solving Q1, then consumes B
+        s2 = _PartialQuotaSolver()
+        rep2 = await ingest_thpt_subject(
+            subject_key="MATH_12",
+            tenant_id=tenant_id,
+            created_by=admin_id,
+            solver=s2,  # type: ignore[arg-type]
+            max_new_units=2,
+            transport=transport_two,
+        )
+        assert rep2.outcomes[0].drive_file_id == fid_a
+        assert rep2.outcomes[0].created_questions == 1
+        assert rep2.outcomes[0].unresolved_questions == 0
+        assert any("2 + 3" in st for st in s2.solved_stems)
+        assert not any("1 + 1" in st for st in s2.solved_stems)
+        assert rep2.outcomes[1].drive_file_id == fid_b
+        assert rep2.outcomes[1].created_questions == 1
+
+        async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+            meta2 = await session.scalar(
+                text("SELECT inferred_metadata_json FROM source_documents WHERE tenant_id = :t AND external_id = :e"),
+                {"t": tenant_id, "e": f"gdrive:{fid_a}"},
+            )
+            q_codes = (
+                await session.execute(
+                    text("SELECT stable_code FROM questions WHERE tenant_id = :t AND stable_code LIKE :pfx ORDER BY 1"),
+                    {"t": tenant_id, "pfx": f"GDRIVE-{fid_a[:12]}-Q%"},
+                )
+            ).scalars().all()
+            assert meta2 is not None and meta2.get("thpt_complete") is True
+            assert q_codes == [f"GDRIVE-{fid_a[:12]}-Q001", f"GDRIVE-{fid_a[:12]}-Q002"]
+
+        # 3. Pass 3: both complete files are skipped as ALREADY_INGESTED without AI calls
+        s3 = _PartialQuotaSolver()
+        rep3 = await ingest_thpt_subject(
+            subject_key="MATH_12",
+            tenant_id=tenant_id,
+            created_by=admin_id,
+            solver=s3,  # type: ignore[arg-type]
+            transport=transport_two,
+        )
+        assert rep3.skipped_already_ingested == 2
+        assert s3.solved_stems == []
+
+        # 4. Pass 4: stop_on_quota_exhaustion halts after 2 consecutive 4+ failure files
+        transport_fail = make_drive_handler(
+            [
+                ("m12failfile000001", "Chuyen de 1 Don dieu F1.docx", docx_4q),
+                ("m12failfile000002", "Chuyen de 1 Don dieu F2.docx", docx_4q),
+                (fid_c, "Chuyen de 1 Don dieu F3.docx", docx_4q),
+            ]
+        )
+        s4 = _PartialQuotaSolver(fail_keywords=("?",))
+        rep4 = await ingest_thpt_subject(
+            subject_key="MATH_12",
+            tenant_id=tenant_id,
+            created_by=admin_id,
+            solver=s4,  # type: ignore[arg-type]
+            stop_on_quota_exhaustion=True,
+            transport=transport_fail,
+        )
+        assert rep4.stopped_reason == "QUOTA_EXHAUSTED"
+        assert len(rep4.outcomes) == 2
+
+    asyncio.run(_run_resume_flow())
+
+
+def test_telegram_notify_and_scheduled_harvest_helpers() -> None:
+    """Verify Telegram chunking, HTML->plain fallback, missing-config safety, and report formatting."""
+    import json
+
+    from app.ops.telegram_notify import send_telegram_message, split_telegram_chunks
+    from scripts.scheduled_harvest import choose_next_subject, format_telegram_report, ordered_subjects
+
+    big = "\n".join(f"Line {i}: nội dung dài vừa phải" for i in range(60))
+    chunks = split_telegram_chunks(big, limit=300)
+    assert len(chunks) > 1
+    assert all(len(c) <= 300 for c in chunks)
+    assert "\n".join(chunks) == big
+
+    sent_payloads: list[dict[str, object]] = []
+
+    def tg_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        sent_payloads.append(body)
+        if body.get("parse_mode") == "HTML":
+            return httpx.Response(400, json={"ok": False, "description": "Bad Request: can't parse entities"})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+    async def _run_tg() -> None:
+        assert await send_telegram_message("hi", bot_token="", chat_id="123") is False
+        ok = await send_telegram_message(
+            "<b>Test &amp; Check</b>",
+            bot_token="123:abc",
+            chat_id="-100999",
+            transport=httpx.MockTransport(tg_handler),
+        )
+        assert ok is True
+        assert len(sent_payloads) == 2
+        assert sent_payloads[0].get("parse_mode") == "HTML"
+        assert "parse_mode" not in sent_payloads[1]
+
+    asyncio.run(_run_tg())
+
+    rot = ordered_subjects(["MATH_10", "MATH_11", "PHYS_10"], "MATH_11")
+    assert rot == ["MATH_11", "PHYS_10", "MATH_10"]
+    nxt = choose_next_subject(
+        ["MATH_10", "MATH_11", "PHYS_10"],
+        rot,
+        {"MATH_11": {"stopped_reason": "COMPLETE"}, "PHYS_10": {"stopped_reason": "QUOTA_EXHAUSTED"}},
+    )
+    assert nxt == "PHYS_10"
+
+    report = format_telegram_report(
+        {
+            "mode": "apply",
+            "duration_seconds": 12.5,
+            "finished_at_ict": "2026-11-24 19:00 ICT",
+            "stopped_reason": "COMPLETE",
+            "next_subject": "MATH_12",
+            "before": {
+                "questions": {"q_published": 4600, "q_verified": 4600, "q_draft": 100, "q_archived": 5},
+                "content_items": {"c_total": 500, "c_published": 10, "c_draft": 490},
+            },
+            "after": {
+                "questions": {"q_published": 4650, "q_verified": 4650, "q_draft": 80, "q_archived": 5},
+                "content_items": {"c_total": 520, "c_published": 10, "c_draft": 510},
+                "outbox_pending": 0,
+            },
+            "subjects": {
+                "MATH_10": {
+                    "planned_units": 40,
+                    "complete_after_run": 40,
+                    "created_questions": 20,
+                    "content_items": 5,
+                    "partial_or_failed_units": 0,
+                    "stopped_reason": None,
+                }
+            },
+            "post_steps": {"flow2_processed": 10, "backfill_edited": 3, "synth_updated": 5},
+            "daemons": {"worker": True, "repairer": True, "gatekeeper": True},
+        }
+    )
+    assert "4650" in report and "+50" in report and "40/40 file (100%)" in report and "worker=ON" in report
+

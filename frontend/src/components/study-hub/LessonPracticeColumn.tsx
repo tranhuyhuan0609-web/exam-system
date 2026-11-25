@@ -4,8 +4,10 @@ import React, { useMemo, useState } from "react";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { evaluateClusterTrueFalseState, validateShortNumericInput } from "@/lib/exam-input-policy";
+import type { LessonNeighbors, PublishedQuestionEntry } from "@/lib/public-seo";
 import { buildInteractivePracticeTabs, type PracticeTabType } from "@/lib/workspace1-study-hub";
 import { ContentPreviewPdfButton } from "./ContentPreviewPdfButton";
+import { LessonNavigation, LessonPublicPractice } from "./LessonPublicPractice";
 import type { StudyBlock, StudyPracticeItem } from "./types";
 
 const BLOCK_STYLES: Record<
@@ -50,6 +52,11 @@ export interface LessonPracticeColumnProps {
   fetchFn?: typeof fetch;
   apiBase?: string;
   onRecordIncorrect?: (item: StudyPracticeItem) => void;
+  /** Real public questions of the topic: shown (as links) instead of the interactive tabs when there are no
+   * practice items of the lesson itself. */
+  practiceQuestions?: readonly PublishedQuestionEntry[];
+  lessonNeighbors?: LessonNeighbors | null;
+  subjectLink?: { readonly href: string; readonly label: string } | null;
 }
 
 export function LessonPracticeColumn({
@@ -63,7 +70,11 @@ export function LessonPracticeColumn({
   fetchFn,
   apiBase = "",
   onRecordIncorrect,
+  practiceQuestions,
+  lessonNeighbors = null,
+  subjectLink = null,
 }: LessonPracticeColumnProps) {
+  const showPublicPractice = practiceQuestions !== undefined && practiceItems.length === 0;
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
   const [activeTab, setActiveTab] = useState<PracticeTabType>("SINGLE_CHOICE");
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
@@ -282,7 +293,10 @@ export function LessonPracticeColumn({
         })}
       </div>
 
+      {showPublicPractice && <LessonPublicPractice questions={practiceQuestions ?? []} />}
+
       {/* 4 Interactive Practice Tabs */}
+      {!showPublicPractice && (
       <div
         data-testid="workspace1-practice-tabs"
         className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
@@ -525,6 +539,9 @@ export function LessonPracticeColumn({
           )}
         </div>
       </div>
+      )}
+
+      {lessonNeighbors && <LessonNavigation neighbors={lessonNeighbors} subjectLink={subjectLink} />}
     </section>
   );
 }

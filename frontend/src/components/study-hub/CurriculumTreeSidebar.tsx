@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import React, { useState } from "react";
 import { resolveMasteryIndicator, type MasteryColor } from "@/lib/workspace1-study-hub";
 import type { CurriculumTreeNode } from "./types";
@@ -21,14 +22,21 @@ const LEVEL_BADGE_LABELS: Record<CurriculumTreeNode["level"], string> = {
 export interface CurriculumTreeSidebarProps {
   tree: readonly CurriculumTreeNode[];
   activeNodeId: string;
-  onSelectNode: (node: CurriculumTreeNode) => void;
+  /** Called when a reader opens an item; the item itself is a real, crawlable link to /hoc-lieu/{slug}. */
+  onSelectNode?: (node: CurriculumTreeNode) => void;
 }
 
 interface TreeBranchProps {
   node: CurriculumTreeNode;
   depth: number;
   activeNodeId: string;
-  onSelectNode: (node: CurriculumTreeNode) => void;
+  onSelectNode?: (node: CurriculumTreeNode) => void;
+}
+
+/** /hoc-lieu/{slug} of a tree item, or null for a chapter / lesson that has no published lesson yet. */
+export function studyNodeHref(node: Pick<CurriculumTreeNode, "slug">): string | null {
+  const slug = node.slug.trim();
+  return slug ? `/hoc-lieu/${encodeURIComponent(slug)}` : null;
 }
 
 function TreeBranch({ node, depth, activeNodeId, onSelectNode }: TreeBranchProps) {
@@ -38,35 +46,58 @@ function TreeBranch({ node, depth, activeNodeId, onSelectNode }: TreeBranchProps
     standardError: node.mastery.standardError,
   });
   const isActive = node.id === activeNodeId;
+  const href = studyNodeHref(node);
+  const body = (
+    <>
+      <span
+        data-testid={`mastery-dot-${node.id}`}
+        data-mastery-color={mastery.color}
+        data-mastery-status={mastery.status}
+        title={mastery.label}
+        className={`mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-2 ${MASTERY_DOT_STYLES[mastery.color]}`}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-400">
+          {LEVEL_BADGE_LABELS[node.level]}
+          {node.code ? ` · ${node.code}` : ""}
+        </span>
+        <span className="block leading-snug">{node.title}</span>
+        {href ? (
+          <span className="mt-0.5 block text-[10px] text-slate-500">{mastery.label}</span>
+        ) : (
+          <span className="mt-0.5 block text-[10px] italic text-slate-400">Chưa có nội dung</span>
+        )}
+      </span>
+    </>
+  );
 
   return (
     <li data-level={node.level} data-node-id={node.id} className="space-y-1">
-      <button
-        type="button"
-        onClick={() => onSelectNode(node)}
-        aria-current={isActive ? "location" : undefined}
-        style={{ paddingLeft: `${8 + depth * 12}px` }}
-        className={`flex w-full items-start gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
-          isActive
-            ? "bg-blue-50 font-semibold text-blue-900 ring-1 ring-blue-200"
-            : "text-slate-700 hover:bg-slate-100"
-        }`}
-      >
-        <span
-          data-testid={`mastery-dot-${node.id}`}
-          data-mastery-color={mastery.color}
-          data-mastery-status={mastery.status}
-          title={mastery.label}
-          className={`mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-2 ${MASTERY_DOT_STYLES[mastery.color]}`}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-            {LEVEL_BADGE_LABELS[node.level]} · {node.code}
-          </span>
-          <span className="block leading-snug">{node.title}</span>
-          <span className="mt-0.5 block text-[10px] text-slate-500">{mastery.label}</span>
-        </span>
-      </button>
+      {href ? (
+        <Link
+          href={href}
+          data-testid={`study-tree-link-${node.id}`}
+          onClick={() => onSelectNode?.(node)}
+          aria-current={isActive ? "page" : undefined}
+          style={{ paddingLeft: `${8 + depth * 12}px` }}
+          className={`flex w-full items-start gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
+            isActive
+              ? "bg-blue-50 font-semibold text-blue-900 ring-1 ring-blue-200"
+              : "text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          {body}
+        </Link>
+      ) : (
+        <div
+          data-testid={`study-tree-empty-${node.id}`}
+          aria-disabled="true"
+          style={{ paddingLeft: `${8 + depth * 12}px` }}
+          className="flex w-full items-start gap-2 rounded-lg py-1.5 pr-2 text-left text-xs text-slate-400"
+        >
+          {body}
+        </div>
+      )}
 
       {node.children && node.children.length > 0 && (
         <ul className="space-y-1 border-l border-slate-200 pl-1">

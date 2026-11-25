@@ -34,6 +34,7 @@ class SystemJob(StrEnum):
     ATTEMPT_EXPIRY = "attempt_expiry"
     METRIC_ROLLUP = "metric_rollup"
     IDEMPOTENCY_CLEANUP = "idempotency_cleanup"
+    PUBLIC_ANSWER_GUARD = "public_answer_guard"  # read-only: is a public question in an assignment open now
 
 
 async def set_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import threading
@@ -42,6 +43,7 @@ from app.modules.drive_sync.internal.study_dang import (
     block_drafts,
     is_skill_node,
     match_dang_sections,
+    match_file_dang_hint,
     skill_children,
 )
 from app.modules.drive_sync.internal.thpt_manifest import (
@@ -88,9 +90,9 @@ _BLANK_OPTION_RE = re.compile(
     re.IGNORECASE,
 )
 _VISUAL_DIAGRAM_KW_RE = re.compile(
-    r"(?:hình|đồ thị|do thi|bảng biến thiên|bang bien thien|bảng xét dấu|sơ đồ|so do|biểu đồ|"
-    r"mạch|mach|thí nghiệm|thi nghiem|đường cong|miền nghiệm|miền không|gạch chéo|như hình|"
-    r"bên dưới|bên cạnh|hình vẽ|như sau|dưới đây|quan sát|trên trục)",
+    r"(?:hình\s*(?:vẽ|bên|dưới|trên|sau|nào)|như\s*hình|đồ\s*thị|do thi|"
+    r"bảng\s*(?:biến thiên|xét dấu)|bang bien thien|sơ\s*đồ|so do|biểu\s*đồ|"
+    r"mạch\s*điện|thí\s*nghiệm|thi nghiem|đường\s*cong|miền\s*nghiệm|miền\s*không|gạch\s*chéo|trên\s*trục)",
     re.IGNORECASE,
 )
 _SINGLE_OPTION_KEY_RE = re.compile(
@@ -107,7 +109,11 @@ def _is_equation_sized_box(box: dict[str, Any]) -> bool:
         h = float(box["y1"]) - float(box["y0"])
     except (KeyError, TypeError, ValueError):
         return False
-    return (w < 120.0 and h < 70.0) or (w < 165.0 and h < 48.0)
+    return (
+        (w < 120.0 and h < 70.0)
+        or (w < 165.0 and h < 48.0)
+        or (h < 52.0 and w / max(h, 1.0) >= 3.5)
+    )
 
 
 def _is_compatible_source_answer(item_type: str, raw_answer: str | None) -> str | None:
@@ -167,6 +173,12 @@ def _filter_inline_equation_figures(
         box = figure_bboxes[idx] if idx < len(figure_bboxes) else None
         if box is not None and _is_equation_sized_box(box):
             continue
+        if not has_visual_cue and box is not None:
+            try:
+                if float(box["y1"]) - float(box["y0"]) < 85.0:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                pass
         kept.append(png)
     return tuple(kept)
 
@@ -195,6 +207,7 @@ class ThptIngestReport:
     skipped_duplicates_or_assets: int
     dry_run: bool
     outcomes: tuple[ThptUnitOutcome, ...] = ()
+    stopped_reason: str | None = None
 
     @property
     def created_questions_total(self) -> int:
@@ -203,6 +216,18 @@ class ThptIngestReport:
     @property
     def content_items_total(self) -> int:
         return sum(1 for o in self.outcomes if o.content_item_id is not None)
+
+    @property
+    def skipped_already_ingested(self) -> int:
+        return sum(1 for o in self.outcomes if o.status == "SKIPPED" and o.reason == "ALREADY_INGESTED")
+
+    @property
+    def partial_or_failed_units(self) -> int:
+        return sum(
+            1
+            for o in self.outcomes
+            if o.status == "ERROR" or (o.status == "INGESTED" and o.unresolved_questions > 0)
+        )
 
 
 @dataclass(slots=True)
@@ -296,7 +321,7 @@ def _slug(name: str) -> str:
 _PDFIUM_LOCK = threading.Lock()
 
 
-def render_study_guide_pages_for_ai(raw_pdf: bytes, *, max_pages: int = 4) -> list[bytes]:
+def render_study_guide_pages_for_ai(raw_pdf: bytes, *, max_pages: int = 6) -> list[bytes]:
     """Render the opening theory/method/example pages of a PDF study guide at 150 DPI for Vision reading."""
     from app.infrastructure.pdf_engine import PDFEngineAdapter, PDFEngineError, PDFPasswordRequired
 
@@ -306,6 +331,34 @@ def render_study_guide_pages_for_ai(raw_pdf: bytes, *, max_pages: int = 4) -> li
             return [pdf.render_png(i, dpi=150.0) for i in range(count)]
     except (PDFEngineError, PDFPasswordRequired):
         return []
+
+
+async def extract_study_guide_text_for_ai(
+    raw: bytes,
+    mime_type: str,
+    *,
+    filename: str,
+    doc_text: str,
+    solver: AiSolver | None,
+    rendered_pdf: bytes | None = None,
+) -> str:
+    """Recover full LaTeX formulas via Vision OCR when PDF glyphs or DOCX MathType/OLE equations are missing."""
+    if solver is None or not solver.has_vision:
+        return doc_text
+    if not has_broken_study_math(doc_text, raw_bytes=raw if mime_type == DOCX_MIME else None):
+        return doc_text
+    pdf_bytes = (
+        raw
+        if mime_type == PDF_MIME
+        else (rendered_pdf or await asyncio.to_thread(convert_office_bytes_to_pdf, raw, filename=filename))
+    )
+    if not pdf_bytes:
+        return doc_text
+    page_pngs = await asyncio.to_thread(render_study_guide_pages_for_ai, pdf_bytes)
+    if not page_pngs:
+        return doc_text
+    ai_md = await solver.read_study_guide_pages(page_pngs, title=filename, text_hint=doc_text)
+    return ai_md or doc_text
 
 
 def _doc_text(raw: bytes, mime_type: str, *, max_pages: int = 60) -> str:
@@ -356,8 +409,12 @@ async def _plan_theory_items(
         return [_TheoryItem(slug, entry_name[:500], None, tax_id, whole)]
     file_dang = extract_dang_spec(entry_name)
     if file_dang is not None:
-        skills = await _ensure_skill_hints(maps, parent_tax_id=tax_id, parent_curr_id=curr_id, dang_specs=[file_dang])
-        skill = skills.get(file_dang[0])
+        skill = match_file_dang_hint(file_dang[1], skill_children(maps.hint_by_id.values(), lesson))
+        if skill is None:
+            skills = await _ensure_skill_hints(
+                maps, parent_tax_id=tax_id, parent_curr_id=curr_id, dang_specs=[file_dang]
+            )
+            skill = skills.get(file_dang[0])
         return [_TheoryItem(slug, entry_name[:500], None, skill.id if skill else tax_id, whole)]
     sections, _exercises = split_study_guide_by_dang(doc_text)
     matches = match_dang_sections(sections, skill_children(maps.hint_by_id.values(), lesson))
@@ -549,6 +606,74 @@ def _attach_companion_solutions(
     return by_label
 
 
+_Q_SUFFIX_RE = re.compile(r"-Q(\d{3})(?:-[A-Za-z0-9]+)?$")
+
+
+def _parse_existing_q_indices(codes: Sequence[str]) -> set[int]:
+    out: set[int] = set()
+    for code in codes:
+        m = _Q_SUFFIX_RE.search(code or "")
+        if m:
+            out.add(int(m.group(1)))
+    return out
+
+
+def _wants_theory(*, doc_role: str, doc_text: str, total_extracted: int) -> bool:
+    """True only when a Drive unit should persist study-guide `content_items`."""
+    if doc_role == "THEORY":
+        return True
+    if doc_role == "HYBRID" and doc_text:
+        guide = split_study_guide(doc_text)
+        if guide.has_theory and sum(len(b.text) for b in guide.blocks) >= 180:
+            return True
+    return total_extracted == 0 and bool(doc_text.strip())
+
+
+async def _load_drive_completion_state(
+    tenant_id: uuid.UUID,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Return `(complete_drive_file_ids, theory_required_file_ids, existing_content_slugs)`."""
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT replace(external_id, 'gdrive:', '') AS fid, "
+                    "COALESCE((inferred_metadata_json->>'want_theory')::boolean, false) AS need_theory "
+                    "FROM source_documents "
+                    "WHERE tenant_id = :t AND external_id LIKE 'gdrive:%' "
+                    "AND COALESCE((inferred_metadata_json->>'thpt_complete')::boolean, false) IS TRUE"
+                ),
+                {"t": tenant_id},
+            )
+        ).all()
+        slugs = (
+            await session.execute(
+                text("SELECT slug FROM content_items WHERE tenant_id = :t AND slug LIKE 'gdrive-%'"),
+                {"t": tenant_id},
+            )
+        ).scalars().all()
+    complete_ids = frozenset(str(fid) for fid, _ in rows if fid)
+    theory_ids = frozenset(str(fid) for fid, need in rows if fid and need)
+    return complete_ids, theory_ids, frozenset(str(s) for s in slugs if s)
+
+
+async def _stamp_source_doc_completion(
+    session: AsyncSession,
+    *,
+    source_doc_id: uuid.UUID | None,
+    metadata: dict[str, Any],
+) -> None:
+    if source_doc_id is None:
+        return
+    await session.execute(
+        text(
+            "UPDATE source_documents SET inferred_metadata_json = "
+            "COALESCE(inferred_metadata_json, '{}'::jsonb) || CAST(:meta AS jsonb) WHERE id = :sd_id"
+        ),
+        {"sd_id": source_doc_id, "meta": json.dumps(metadata)},
+    )
+
+
 async def _prepare_unit(
     unit: DriveIngestUnit,
     *,
@@ -557,20 +682,36 @@ async def _prepare_unit(
     maps: _ScopeMaps,
     tenant_id: uuid.UUID,
     max_questions_per_file: int | None = None,
+    complete_file_ids: frozenset[str] = frozenset(),
+    theory_file_ids: frozenset[str] = frozenset(),
+    existing_slugs: frozenset[str] = frozenset(),
 ) -> tuple[
     bytes,
     bytes | None,
     str,
     str,
-    list[PreparedQuestion],
+    list[tuple[int, PreparedQuestion]],
     str,
     uuid.UUID | None,
     uuid.UUID | None,
     bool,
+    int,
+    int,
 ] | ThptUnitOutcome:
     """Download, deduplicate, extract text/questions + visual LaTeX readings, and solve with strict topic lock."""
     entry = unit.primary
     target = unit.target
+    slug = f"gdrive-{_slug(entry.name)}-{entry.id[:8].lower()}"
+    if entry.id in complete_file_ids and (entry.id not in theory_file_ids or slug in existing_slugs):
+        return ThptUnitOutcome(
+            target.subject_key,
+            entry.id,
+            entry.name,
+            target.taxonomy_code_path,
+            target.difficulty_hint,
+            "SKIPPED",
+            "ALREADY_INGESTED",
+        )
     try:
         raw = await client.download(entry.id, max_bytes=MAX_THPT_FILE_BYTES)
     except PublicDriveError as exc:
@@ -596,22 +737,44 @@ async def _prepare_unit(
             f"UNSUPPORTED_MIME:{mime}",
         )
 
-    # Short dedup read: skip if this exact file SHA-256 was already registered cleanly.
-    slug = f"gdrive-{_slug(entry.name)}-{entry.id[:8].lower()}"
+    # Short dedup read: skip immediately only when previous run finished cleanly (`thpt_complete = true`).
     async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
-        existing_dv = (
+        existing_row = (
             await session.execute(
-                text("SELECT id FROM document_versions WHERE checksum_sha256 = :s LIMIT 1"),
-                {"s": sha256},
+                text(
+                    "SELECT dv.id AS dv_id, sd.id AS sd_id, sd.inferred_metadata_json AS meta "
+                    "FROM document_versions dv JOIN source_documents sd ON sd.id = dv.source_document_id "
+                    "WHERE dv.checksum_sha256 = :s AND dv.tenant_id = :t LIMIT 1"
+                ),
+                {"s": sha256, "t": tenant_id},
             )
-        ).scalar_one_or_none()
+        ).mappings().first()
         existing_content = (
             await session.execute(
                 text("SELECT id FROM content_items WHERE tenant_id = :t AND slug = :slug LIMIT 1"),
                 {"t": tenant_id, "slug": slug},
             )
         ).scalar_one_or_none()
-    if existing_dv is not None and (target.doc_role not in ("THEORY", "HYBRID") or existing_content is not None):
+        existing_codes = (
+            (
+                await session.execute(
+                    text("SELECT stable_code FROM questions WHERE tenant_id = :t AND stable_code LIKE :pfx"),
+                    {"t": tenant_id, "pfx": f"GDRIVE-{entry.id[:12]}-Q%"},
+                )
+            )
+            .scalars()
+            .all()
+            if existing_row is not None
+            else ()
+        )
+    existing_dv = existing_row["dv_id"] if existing_row is not None else None
+    existing_sd = existing_row["sd_id"] if existing_row is not None else None
+    existing_meta = (existing_row["meta"] or {}) if existing_row is not None else {}
+    if (
+        existing_dv is not None
+        and existing_meta.get("thpt_complete") is True
+        and (not existing_meta.get("want_theory") or existing_content is not None)
+    ):
         return ThptUnitOutcome(
             target.subject_key,
             entry.id,
@@ -622,6 +785,7 @@ async def _prepare_unit(
             "ALREADY_INGESTED",
             content_item_id=existing_content,
         )
+    done_indices = _parse_existing_q_indices(existing_codes)
 
     ext = ".pdf" if mime == PDF_MIME else ".docx"
     safe_filename = f"{_slug(entry.name)}{ext}"
@@ -734,7 +898,7 @@ async def _prepare_unit(
     if solver.has_vision and raw_questions and (broken_count > 0 or mime == PDF_MIME):
         read_candidates: list[ReadItem] = []
         for idx, rq in enumerate(raw_questions):
-            if rq.reading is not None or rq.image_png is None:
+            if (idx + 1) in done_indices or rq.reading is not None or rq.image_png is None:
                 continue
             if (
                 docx_has_ole
@@ -823,29 +987,85 @@ async def _prepare_unit(
         target.doc_role in ("QUESTIONS", "HYBRID", "ANSWER_KEY")
         or any(rq.options or rq.source_answer for rq in raw_questions)
     )
-    prepared: list[PreparedQuestion] = []
-    if should_solve_questions:
+    pending_indices = (
+        [i for i in range(len(raw_questions)) if (i + 1) not in done_indices]
+        if should_solve_questions
+        else []
+    )
+    want_theory_here = _wants_theory(
+        doc_role=target.doc_role, doc_text=doc_text, total_extracted=len(raw_questions)
+    )
+    if (
+        existing_dv is not None
+        and not pending_indices
+        and (not want_theory_here or existing_content is not None)
+    ):
+        async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+            await _stamp_source_doc_completion(
+                session,
+                source_doc_id=existing_sd,
+                metadata={
+                    "thpt_complete": True,
+                    "want_theory": want_theory_here,
+                    "expected_questions": len(raw_questions),
+                    "stored_questions": len(done_indices),
+                    "unresolved_questions": 0,
+                    "drive_file_id": entry.id,
+                },
+            )
+        return ThptUnitOutcome(
+            target.subject_key,
+            entry.id,
+            entry.name,
+            target.taxonomy_code_path,
+            target.difficulty_hint,
+            "SKIPPED",
+            "ALREADY_INGESTED",
+            content_item_id=existing_content,
+        )
+
+    prepared_pairs: list[tuple[int, PreparedQuestion]] = []
+    if pending_indices:
         # Resolve optional per-question `Dạng 1, 2, 3...` SKILL sub-topics under the lesson node.
         file_dang = extract_dang_spec(entry.name)
         q_dangs: list[tuple[str, str] | None] = [
             extract_dang_spec(getattr(d, "subtopic_title", None)) or file_dang for d in drafts
         ]
         skill_hints: dict[str, TaxonomyHint] = {}
-        valid_dangs = [ds for ds in q_dangs if ds is not None]
+        pending_dangs = [q_dangs[i] for i in pending_indices]
+        valid_dangs = [ds for ds in pending_dangs if ds is not None]
         if valid_dangs and tax_id is not None:
             skill_hints = await _ensure_skill_hints(
                 maps, parent_tax_id=tax_id, parent_curr_id=curr_id, dang_specs=valid_dangs
             )
 
-        prepared = await _solve_by_dang(
-            solver, raw_questions, q_dangs, skill_hints, scoped_hints, difficulty_hint=target.difficulty_hint
+        solved_pending = await _solve_by_dang(
+            solver,
+            [raw_questions[i] for i in pending_indices],
+            pending_dangs,
+            skill_hints,
+            scoped_hints,
+            difficulty_hint=target.difficulty_hint,
         )
+        prepared_pairs = [(i + 1, pq) for i, pq in zip(pending_indices, solved_pending, strict=True)]
 
     untrusted_layer = mime == PDF_MIME and any(
         text_layer_artefacts(rq.stem_text) or any(text_layer_artefacts(o) for o in rq.options)
         for rq in raw_questions
     )
-    return raw, pdf_fallback, sha256, mime, prepared, doc_text, tax_id, curr_id, untrusted_layer
+    return (
+        raw,
+        pdf_fallback,
+        sha256,
+        mime,
+        prepared_pairs,
+        doc_text,
+        tax_id,
+        curr_id,
+        untrusted_layer,
+        len(done_indices),
+        len(raw_questions),
+    )
 
 
 async def _solve_by_dang(
@@ -880,19 +1100,28 @@ async def ingest_thpt_subject(
     created_by: uuid.UUID,
     solver: AiSolver,
     max_units: int | None = None,
+    max_new_units: int | None = None,
     max_questions_per_file: int | None = None,
-    max_depth: int = 3,
+    max_depth: int = 6,
+    list_limit: int = 5000,
     dry_run: bool = False,
     rights_status: str = "PENDING_REVIEW",
     transport: Any = None,
     doc_roles: Sequence[str] | None = None,
+    stop_on_quota_exhaustion: bool = False,
 ) -> ThptIngestReport:
     """Walk one THPT subject folder tree on public Drive, plan deduplicated pairs, and ingest as DRAFT."""
     if subject_key not in THPT_PRIORITY_ROOTS:
         raise ValueError(f"Unknown subject_key {subject_key!r}; expected one of {tuple(THPT_PRIORITY_ROOTS)}")
     spec: SubjectRootSpec = THPT_PRIORITY_ROOTS[subject_key]
     client = PublicDriveClient(transport=transport)
-    entries = await client.list_folder(spec.folder_id, folder_path=f"/{spec.key}", recursive=True, max_depth=max_depth)
+    entries = await client.list_folder(
+        spec.folder_id,
+        folder_path=f"/{spec.key}",
+        recursive=True,
+        max_depth=max_depth,
+        limit=list_limit,
+    )
     units, skipped = plan_ingest_units(spec, entries)
     if doc_roles:
         allowed = frozenset(doc_roles)
@@ -926,8 +1155,12 @@ async def ingest_thpt_subject(
         _conn_id, source_id, _source_rights = await ensure_public_drive_connection(session, tenant_id=tenant_id)
     async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as sys_session:
         maps = await _load_scope_maps(sys_session, [spec.curriculum_version_code])
+    complete_file_ids, theory_file_ids, existing_slugs = await _load_drive_completion_state(tenant_id)
 
     outcomes: list[ThptUnitOutcome] = []
+    new_units_processed = 0
+    consecutive_all_failed = 0
+    stopped_reason: str | None = None
     for unit in units:
         prep = await _prepare_unit(
             unit,
@@ -936,39 +1169,54 @@ async def ingest_thpt_subject(
             maps=maps,
             tenant_id=tenant_id,
             max_questions_per_file=max_questions_per_file,
+            complete_file_ids=complete_file_ids,
+            theory_file_ids=theory_file_ids,
+            existing_slugs=existing_slugs,
         )
         if isinstance(prep, ThptUnitOutcome):
             outcomes.append(prep)
+            if prep.reason != "ALREADY_INGESTED":
+                new_units_processed += 1
+                if max_new_units is not None and new_units_processed >= max_new_units:
+                    stopped_reason = "MAX_NEW_UNITS"
+                    break
             continue
 
-        raw, pdf_fallback, _sha256, mime, prepared, doc_text, tax_id, curr_id, untrusted_layer = prep
+        (
+            raw,
+            pdf_fallback,
+            _sha256,
+            mime,
+            prepared_pairs,
+            doc_text,
+            tax_id,
+            curr_id,
+            untrusted_layer,
+            already_done_count,
+            total_extracted,
+        ) = prep
         entry = unit.primary
         target = unit.target
         ext = ".pdf" if mime == PDF_MIME else ".docx"
         slug = f"gdrive-{_slug(entry.name)}-{entry.id[:8].lower()}"
-        guide = split_study_guide(doc_text) if doc_text else None
-        want_theory = (
-            target.doc_role == "THEORY"
-            or (
-                target.doc_role == "HYBRID"
-                and guide is not None
-                and guide.has_theory
-                and sum(len(b.text) for b in guide.blocks) >= 180
-            )
-            or (not prepared and bool(doc_text.strip()))
-        )
+        want_theory = _wants_theory(doc_role=target.doc_role, doc_text=doc_text, total_extracted=total_extracted)
 
         created_q = 0
         dup_q = 0
         unresolved_q = 0
         content_item_id: uuid.UUID | None = None
-        theory_text = doc_text
-        if want_theory and mime == PDF_MIME and solver.has_vision and has_broken_study_math(doc_text):
-            page_pngs = await asyncio.to_thread(render_study_guide_pages_for_ai, raw)
-            if page_pngs:
-                ai_md = await solver.read_study_guide_pages(page_pngs, title=entry.name, text_hint=doc_text)
-                if ai_md:
-                    theory_text = ai_md
+        theory_text = (
+            await extract_study_guide_text_for_ai(
+                raw,
+                mime,
+                filename=entry.name,
+                doc_text=doc_text,
+                solver=solver,
+                rendered_pdf=pdf_fallback,
+            )
+            if want_theory
+            else doc_text
+        )
         theory_items = (
             await _plan_theory_items(
                 maps, entry_name=entry.name, doc_text=theory_text, slug=slug, tax_id=tax_id, curr_id=curr_id
@@ -1067,7 +1315,7 @@ async def ingest_thpt_subject(
                 )
                 content_item_id = content_item_id or content.id
 
-            for n, pq in enumerate(prepared, start=1):
+            for n, pq in prepared_pairs:
                 res = await store_prepared(
                     session,
                     prepared=pq,
@@ -1094,6 +1342,20 @@ async def ingest_thpt_subject(
                 else:
                     dup_q += 1
 
+            is_file_complete = unresolved_q == 0 and (not want_theory or content_item_id is not None)
+            await _stamp_source_doc_completion(
+                session,
+                source_doc_id=registered.document_version.source_document_id,
+                metadata={
+                    "thpt_complete": is_file_complete,
+                    "want_theory": want_theory,
+                    "expected_questions": total_extracted,
+                    "stored_questions": already_done_count + created_q + dup_q,
+                    "unresolved_questions": unresolved_q,
+                    "drive_file_id": entry.id,
+                },
+            )
+
         outcomes.append(
             ThptUnitOutcome(
                 subject_key=subject_key,
@@ -1109,6 +1371,17 @@ async def ingest_thpt_subject(
                 content_item_id=content_item_id,
             )
         )
+        new_units_processed += 1
+        if len(prepared_pairs) >= 4 and created_q == 0 and dup_q == 0 and unresolved_q >= 4:
+            consecutive_all_failed += 1
+        else:
+            consecutive_all_failed = 0
+        if stop_on_quota_exhaustion and consecutive_all_failed >= 2:
+            stopped_reason = "QUOTA_EXHAUSTED"
+            break
+        if max_new_units is not None and new_units_processed >= max_new_units:
+            stopped_reason = "MAX_NEW_UNITS"
+            break
 
     return ThptIngestReport(
         subject_key=subject_key,
@@ -1117,4 +1390,5 @@ async def ingest_thpt_subject(
         skipped_duplicates_or_assets=len(skipped),
         dry_run=False,
         outcomes=tuple(outcomes),
+        stopped_reason=stopped_reason,
     )

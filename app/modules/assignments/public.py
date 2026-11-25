@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
+from app.modules.assignments.internal.answer_guard import any_open_assignment
 from app.modules.assignments.internal.schedule import (
     AssignmentSchedule,
     RevealPolicy,
@@ -69,6 +70,7 @@ __all__ = [
     "RevealPolicy",
     "RevealStatusResult",
     "StartCheckResult",
+    "any_open_assignment",
     "assert_can_start_assignment",
     "can_manage_assignment_target",
     "can_reveal_assignment_answers",

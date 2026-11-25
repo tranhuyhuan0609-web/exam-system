@@ -266,13 +266,23 @@ def _extract_solved_examples_from_exercises(exercises_text: str, *, limit: int =
 
 
 _SHORT_MATH_LINE_RE = re.compile(r"^[ \t]*[A-Za-z0-9Δφωαβγπθ=+\-−*/()\[\];,.|]{1,6}[ \t]*$")
+_MISSING_FORMULA_GAP_RE = re.compile(
+    r"(?:giữa|của|tại|trên|cho|bằng|với|góc|cạnh|điểm|đoạn|vectơ|véc\s*tơ|hàm\s*số|phương\s*trình|mệnh\s*đề)\s+[.,:;?]"
+    r"|\b[A-D]\.\s*[.,;]"
+    r"|;\s*\.\s*(?:A\.|[A-ZÀ-Ỵ])",
+    re.IGNORECASE,
+)
 
 
-def has_broken_study_math(text: str) -> bool:
-    """True when a PDF text layer shattered formulas vertically (`d\\n1\\n2\\n=`) or contains `(cid:...)` glyphs."""
+def has_broken_study_math(text: str, *, raw_bytes: bytes | None = None) -> bool:
+    """True when text has shattered PDF formulas (`(cid:...)`, vertical tokens) or stripped DOCX OLE/MathType gaps."""
+    if raw_bytes and b"oleObject" in raw_bytes and "$" not in (text or ""):
+        return True
     if not text:
         return False
     if "(cid:" in text:
+        return True
+    if len(_MISSING_FORMULA_GAP_RE.findall(text[:8000])) >= 3:
         return True
     lines = text.splitlines()[:160]
     short_run = 0

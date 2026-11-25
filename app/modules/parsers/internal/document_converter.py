@@ -184,15 +184,34 @@ def _docx_run_vert_align(r_el: Any) -> str | None:
     return va.get(f"{{{w_ns}}}val")
 
 
-def _extract_docx_omml_fallback_text(xml_element: Any) -> str:
-    """Read paragraph/cell text including OMML `<m:t>` while keeping super/subscript runs as `^{...}`/`_{...}`."""
-    parts: list[str] = []
-    for node in xml_element.iter():
+_SKIP_DOCX_TAGS = frozenset({"Fallback", "del", "instrText", "fldData", "pict"})
+
+
+def _iter_docx_visible_nodes(root: Any):
+    stack = [root]
+    while stack:
+        node = stack.pop()
         tag = node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
-        if tag == "r" and node.tag.startswith(f"{{{_DOCX_TABLE_NS['w']}}}"):
+        if tag in _SKIP_DOCX_TAGS:
+            continue
+        yield node
+        children = list(node)
+        for child in reversed(children):
+            stack.append(child)
+
+
+def _extract_docx_omml_fallback_text(xml_element: Any) -> str:
+    """Read paragraph/cell text including OMML `<m:t>` while keeping super/subscripts and skipping `<mc:Fallback>`."""
+    parts: list[str] = []
+    w_r_tag = f"{{{_DOCX_TABLE_NS['w']}}}r"
+    for node in _iter_docx_visible_nodes(xml_element):
+        tag = node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
+        if tag == "r" and node.tag == w_r_tag:
             va = _docx_run_vert_align(node)
             run_buf: list[str] = []
-            for sub in node.iter():
+            for sub in _iter_docx_visible_nodes(node):
+                if sub is not node and sub.tag == w_r_tag:
+                    continue
                 stag = sub.tag.rsplit("}", 1)[-1] if isinstance(sub.tag, str) else ""
                 if stag in ("t", "delText") and sub.text:
                     run_buf.append(sub.text)
@@ -224,12 +243,12 @@ def _extract_docx_omml_fallback_text(xml_element: Any) -> str:
         elif tag in ("t", "delText") and node.text:
             # Skip <w:t> already handled by its parent <w:r>
             parent = node.getparent()
-            if parent is not None and parent.tag == f"{{{_DOCX_TABLE_NS['w']}}}r":
+            if parent is not None and parent.tag == w_r_tag:
                 continue
             parts.append(node.text)
         elif tag == "br":
             parent = node.getparent()
-            if parent is not None and parent.tag == f"{{{_DOCX_TABLE_NS['w']}}}r":
+            if parent is not None and parent.tag == w_r_tag:
                 continue
             parts.append("\n")
     return "".join(parts)

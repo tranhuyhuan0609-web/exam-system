@@ -14,6 +14,16 @@ from app.modules.quality.internal.audit_jobs import (
     run_job1_healer,
     run_job2_double_blind,
 )
+from app.modules.quality.internal.content_gate import (
+    AUTO_PUBLISH_RIGHTS as CONTENT_GATE_AUTO_PUBLISH_RIGHTS,
+)
+from app.modules.quality.internal.content_gate import (
+    ContentGateBatchReport,
+    ContentGateOutcome,
+    evaluate_and_publish_content,
+    evaluate_content_draft,
+    run_content_gate_batch,
+)
 from app.modules.quality.internal.draft_normalizer import (
     DragDropBuildResult,
     build_drag_drop_payload,
@@ -64,6 +74,12 @@ from app.modules.quality.internal.sympy_sandbox_worker import ALLOWED_SYMPY_NAME
 from app.modules.quality.internal.vision_media_gate import VisionMediaGate, crop_image_box_1000
 
 __all__ = [
+    "CONTENT_GATE_AUTO_PUBLISH_RIGHTS",
+    "ContentGateBatchReport",
+    "ContentGateOutcome",
+    "evaluate_and_publish_content",
+    "evaluate_content_draft",
+    "run_content_gate_batch",
     "DragDropBuildResult",
     "FLOW2_REPAIR_SYSTEM_PROMPT",
     "Flow2RepairOutcome",

@@ -115,6 +115,14 @@ def match_dang_sections(sections: Sequence[DangStudySection], children: Sequence
     return out
 
 
+def match_file_dang_hint(dang_title: str, children: Sequence[TaxonomyHint]) -> TaxonomyHint | None:
+    """Resolve a single-Dạng filename title against existing SKILL children by semantic title first."""
+    digits = re.search(r"dạng\s*(\d+)", dang_title, re.I)
+    idx = int(digits.group(1)) if digits else 1
+    matches = match_dang_sections([DangStudySection(dang_index=idx, dang_title=dang_title, blocks=())], children)
+    return matches[0].skill if matches else None
+
+
 def rebuild_study_text(blocks: Iterable[Mapping[str, Any]]) -> str:
     """The text of stored blocks put back together with their headings, so it can be split again (backfill)."""
     parts: list[str] = []

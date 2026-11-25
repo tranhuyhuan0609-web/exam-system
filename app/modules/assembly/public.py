@@ -1,5 +1,6 @@
 """Public facade for the assembly module (C04)."""
 
+from app.modules.assembly.internal.answer_guard import assessment_versions_using
 from app.modules.assembly.internal.matrix_pool import (
     LEARNER_ITEM_TYPES,
     PoolCellCount,
@@ -47,6 +48,7 @@ from app.modules.assembly.internal.service import (
 )
 
 __all__ = [
+    "assessment_versions_using",
     "AssemblyShortageError",
     "AssemblyShortageFailed",
     "AssessmentConflictError",

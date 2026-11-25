@@ -159,17 +159,26 @@ class PublicDriveClient:
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(1, max_retries)
 
-    async def _get_with_retry(self, url: str, *, params: dict[str, str] | None = None) -> httpx.Response:
+    async def _get_with_retry(
+        self,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> httpx.Response:
         last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             try:
-                async with httpx.AsyncClient(
-                    transport=self.transport,
-                    timeout=self.timeout_seconds,
-                    follow_redirects=True,
-                    headers={"User-Agent": _USER_AGENT},
-                ) as client:
+                if client is not None:
                     resp = await client.get(url, params=params)
+                else:
+                    async with httpx.AsyncClient(
+                        transport=self.transport,
+                        timeout=self.timeout_seconds,
+                        follow_redirects=True,
+                        headers={"User-Agent": _USER_AGENT},
+                    ) as owned:
+                        resp = await owned.get(url, params=params)
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < self.max_retries:
                     await asyncio.sleep(0.8 * (2**attempt))
                     continue
@@ -191,34 +200,61 @@ class PublicDriveClient:
     ) -> list[PublicDriveEntry]:
         """List files in a public folder, optionally descending into subfolders up to `max_depth`."""
         files: list[PublicDriveEntry] = []
-        queue: list[tuple[str, str, int]] = [(folder_id, folder_path.rstrip("/") or "/", 0)]
+        wave: list[tuple[str, str, int]] = [(folder_id, folder_path.rstrip("/") or "/", 0)]
         visited_folders: set[str] = set()
+        sem = asyncio.Semaphore(8)
 
-        while queue and len(files) < limit:
-            cur_id, cur_path, depth = queue.pop(0)
-            if cur_id in visited_folders:
-                continue
-            visited_folders.add(cur_id)
+        async with httpx.AsyncClient(
+            transport=self.transport,
+            timeout=self.timeout_seconds,
+            follow_redirects=True,
+            headers={"User-Agent": _USER_AGENT},
+        ) as client:
 
-            resp = await self._get_with_retry(EMBEDDED_FOLDER_URL.format(folder_id=cur_id))
-            if resp.status_code != 200:
-                if cur_id == folder_id:
-                    raise PublicDriveError(
-                        "PUBLIC_DRIVE_LIST_FAILED",
-                        f"Public Drive folder {cur_id} returned HTTP {resp.status_code}",
+            async def _fetch(cur_id: str) -> httpx.Response:
+                async with sem:
+                    return await self._get_with_retry(
+                        EMBEDDED_FOLDER_URL.format(folder_id=cur_id),
+                        client=client,
                     )
-                continue
 
-            entries = parse_embedded_folder_html(resp.text, folder_path=cur_path)
-            for entry in entries:
-                if entry.is_folder:
-                    if recursive and depth < max_depth:
-                        sub_path = f"{cur_path}/{entry.name}" if cur_path != "/" else f"/{entry.name}"
-                        queue.append((entry.id, sub_path, depth + 1))
-                else:
-                    files.append(entry)
+            while wave and len(files) < limit:
+                batch: list[tuple[str, str, int]] = []
+                for cur_id, cur_path, depth in wave:
+                    if cur_id in visited_folders:
+                        continue
+                    visited_folders.add(cur_id)
+                    batch.append((cur_id, cur_path, depth))
+                wave = []
+                if not batch:
+                    break
+
+                responses = await asyncio.gather(*(_fetch(fid) for fid, _, _ in batch), return_exceptions=True)
+                for (cur_id, cur_path, depth), resp in zip(batch, responses, strict=True):
                     if len(files) >= limit:
                         break
+                    if isinstance(resp, Exception):
+                        if cur_id == folder_id:
+                            raise resp
+                        continue
+                    if resp.status_code != 200:
+                        if cur_id == folder_id:
+                            raise PublicDriveError(
+                                "PUBLIC_DRIVE_LIST_FAILED",
+                                f"Public Drive folder {cur_id} returned HTTP {resp.status_code}",
+                            )
+                        continue
+
+                    entries = parse_embedded_folder_html(resp.text, folder_path=cur_path)
+                    for entry in entries:
+                        if entry.is_folder:
+                            if recursive and depth < max_depth:
+                                sub_path = f"{cur_path}/{entry.name}" if cur_path != "/" else f"/{entry.name}"
+                                wave.append((entry.id, sub_path, depth + 1))
+                        else:
+                            files.append(entry)
+                            if len(files) >= limit:
+                                break
         return files
 
     async def download(self, file_id: str, *, max_bytes: int = _DEFAULT_MAX_BYTES) -> bytes:

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StudioHeader } from "@/components/studio/StudioHeader";
 import { DragDropQuestionWidget, resolveDragDropSpec } from "@/components/workspace/DragDropQuestionWidget";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
@@ -354,6 +354,11 @@ export function QuestionBankShell({
 
   const [apiError, setApiError] = useState<string | null>(null);
   const [apiErrorStatus, setApiErrorStatus] = useState<number | null>(null);
+  const detailPanelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    detailPanelRef.current?.scrollTo?.({ top: 0 });
+  }, [detail?.question.id]);
 
   const roleSet = useMemo(
     () => new Set((session?.roles ?? []).map((r) => r.toUpperCase())),
@@ -1443,7 +1448,7 @@ export function QuestionBankShell({
             {selectedIds.size > 0 && (
               <div
                 data-testid="qb-bulk-bar"
-                className="sticky top-20 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-300 bg-indigo-50/95 px-4 py-3 text-xs shadow-sm backdrop-blur"
+                className="sticky top-36 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-300 bg-indigo-50/95 px-4 py-3 text-xs shadow-sm backdrop-blur"
               >
                 <div className="font-bold text-indigo-950">
                   Đã chọn <span data-testid="qb-bulk-count">{selectedIds.size}</span> câu hỏi
@@ -1689,7 +1694,10 @@ export function QuestionBankShell({
           </section>
 
           <aside className="lg:col-span-5" aria-label="Chi tiết câu hỏi & Phiên bản">
-            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div
+              ref={detailPanelRef}
+              className="lg:sticky lg:top-36 lg:max-h-[calc(100vh-9.5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+            >
               {!selectedQuestionId ? (
                 <div className="text-xs text-slate-600">
                   <p className="font-bold text-slate-800">Chi tiết & Lịch sử Phiên bản</p>

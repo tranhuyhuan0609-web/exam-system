@@ -69,6 +69,23 @@ from app.modules.questions.internal.machine_ingest import (
     store_prepared,
     stored_key_review,
 )
+from app.modules.questions.internal.promotion import (
+    PROMOTION_PREFIX,
+    PromotedQuestionCopy,
+    PublicAnswer,
+    QuestionPromotionSource,
+    StagedQuestion,
+    archive_promoted_question,
+    get_public_answer,
+    guard_question_version_ids,
+    ineligible_source_codes,
+    list_promoted_question_copies,
+    list_question_promotion_sources,
+    promoted_code,
+    public_answer_of,
+    stage_promoted_question,
+    system_question_codes,
+)
 from app.modules.questions.internal.service import (
     IngestedQuestion,
     OptionInput,
@@ -104,6 +121,21 @@ from app.modules.questions.internal.service import (
 )
 
 __all__ = [
+    "PROMOTION_PREFIX",
+    "PromotedQuestionCopy",
+    "PublicAnswer",
+    "QuestionPromotionSource",
+    "StagedQuestion",
+    "archive_promoted_question",
+    "get_public_answer",
+    "guard_question_version_ids",
+    "ineligible_source_codes",
+    "list_promoted_question_copies",
+    "list_question_promotion_sources",
+    "promoted_code",
+    "public_answer_of",
+    "stage_promoted_question",
+    "system_question_codes",
     "ALSO_ESSAY",
     "DRAG_DROP_TAG",
     "FORBIDDEN_MEDIA_KINDS",

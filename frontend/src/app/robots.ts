@@ -1,11 +1,5 @@
 import type { MetadataRoute } from "next";
-
-function resolveSiteUrl(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "https://h2edu.vn").replace(
-    /\/+$/,
-    "",
-  );
-}
+import { resolveSiteUrl } from "@/lib/public-seo";
 
 export default function robots(): MetadataRoute.Robots {
   const siteUrl = resolveSiteUrl();
@@ -15,7 +9,19 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: "*",
         allow: ["/", "/hoc-lieu/", "/cau-hoi/"],
-        disallow: ["/studio/", "/admin/", "/api/"],
+        disallow: [
+          "/studio/",
+          "/admin/",
+          "/api/",
+          // signed-in workspaces and per-learner pages: nothing to index, and no crawl budget to spend there
+          "/phong-thi/",
+          "/ket-qua/",
+          "/luyen-de/",
+          "/so-tay-cau-sai/",
+          "/teacher/",
+          "/dang-nhap",
+          "/lop-hoc/",
+        ],
       },
     ],
     sitemap: `${siteUrl}/sitemap.xml`,

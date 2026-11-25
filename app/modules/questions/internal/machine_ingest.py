@@ -625,12 +625,20 @@ async def store_prepared(
         else []
     )
     if (
-        not figure_ids
-        and not options
-        and prepared.item_type in ("ESSAY", "SHORT_NUMERIC")
-        and len(stem) < 180
-        and stem.rstrip().endswith(":")
-        and not re.search(r"(?:^|\n)\s*[a-d1-9][\.)]", stem)
+        (
+            not figure_ids
+            and not options
+            and prepared.item_type in ("ESSAY", "SHORT_NUMERIC")
+            and len(stem) < 180
+            and stem.rstrip().endswith(":")
+            and not re.search(r"(?:^|\n)\s*[a-d1-9][\.)]", stem)
+        )
+        or re.search(
+            r"chưa có nội dung cụ thể|chưa có nội dung trong ảnh|"
+            r"không có nội dung trong ảnh|thiếu nội dung (?:câu hỏi|trong ảnh)",
+            stem,
+            re.IGNORECASE,
+        )
     ):
         return MachineIngestOutcome(prepared.raw, result, None, "TEXT_UNREADABLE")
     if figure_ids:
@@ -657,31 +665,39 @@ async def store_prepared(
         if result.taxonomy_node_id is not None
         else None
     ) or curriculum_node_id
-    try:
-        ingested = await ingest_question(
-            session,
-            tenant_id=tenant_id,
-            created_by=created_by,
-            stable_code=stable_code,
-            item_type=prepared.item_type,
-            stem_text=stem,
-            answer_schema=result.answer_schema,
-            options=options,
-            difficulty_level=result.difficulty_level,
-            rationale=rationale,
-            primary_taxonomy_node_id=result.taxonomy_node_id,
-            curriculum_node_id=resolved_curriculum_id,
-            exam_framework_tags=exam_framework_tags,
-            rights_status=rights_status,
-            figure_asset_ids=figure_ids,
-            stem_media=media_for(figure_ids),
-            source_stem_text=source_stem,
-            source_option_texts=source_options,
-            source_asset_id=_asset_id_of(provenance),
-        )
-    except QuestionValidationFailedError as exc:
-        return MachineIngestOutcome(prepared.raw, result, None, f"INVALID_QUESTION:{exc.code}")
-    return MachineIngestOutcome(prepared.raw, result, ingested, None)
+    last_conflict = "STABLE_CODE_TAKEN"
+    for attempt_code in (stable_code, f"{stable_code[:80]}-{uuid.uuid4().hex[:6].upper()}"):
+        try:
+            ingested = await ingest_question(
+                session,
+                tenant_id=tenant_id,
+                created_by=created_by,
+                stable_code=attempt_code,
+                item_type=prepared.item_type,
+                stem_text=stem,
+                answer_schema=result.answer_schema,
+                options=options,
+                difficulty_level=result.difficulty_level,
+                rationale=rationale,
+                primary_taxonomy_node_id=result.taxonomy_node_id,
+                curriculum_node_id=resolved_curriculum_id,
+                exam_framework_tags=exam_framework_tags,
+                rights_status=rights_status,
+                figure_asset_ids=figure_ids,
+                stem_media=media_for(figure_ids),
+                source_stem_text=source_stem,
+                source_option_texts=source_options,
+                source_asset_id=_asset_id_of(provenance),
+            )
+            return MachineIngestOutcome(prepared.raw, result, ingested, None)
+        except QuestionValidationFailedError as exc:
+            return MachineIngestOutcome(prepared.raw, result, None, f"INVALID_QUESTION:{exc.code}")
+        except QuestionConflictError as exc:
+            if exc.code == "STABLE_CODE_TAKEN":
+                last_conflict = exc.code
+                continue
+            return MachineIngestOutcome(prepared.raw, result, None, f"CONFLICT:{exc.code}")
+    return MachineIngestOutcome(prepared.raw, result, None, f"CONFLICT:{last_conflict}")
 
 
 async def solve_and_ingest(

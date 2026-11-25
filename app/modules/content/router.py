@@ -438,6 +438,9 @@ class PublishedContentEntry(BaseModel):
     content_type: str
     access_tier: str
     created_at: datetime
+    # the topic nodes (public system ids) a page needs to file the lesson under its chapter / lesson / Dạng
+    curriculum_node_id: uuid.UUID | None = None
+    primary_taxonomy_node_id: uuid.UUID | None = None
 
 
 class PublishedContentPage(BaseModel):
@@ -456,9 +459,9 @@ async def get_published_content(
     cursor: Annotated[str | None, Query(max_length=2048)] = None,
     content_type: Annotated[str | None, Query(max_length=40, pattern=r"^[A-Z_]+$")] = None,
 ) -> Any:
-    """Every SYSTEM_PUBLIC item that is PUBLISHED, oldest first, as slug + title only (no blocks, no asset, no
-    answer): what the Next.js sitemap and Server Components need. No login: it runs in the system tenant's RLS
-    context, and the query asks for the system tenant's published public rows on top of that."""
+    """Every SYSTEM_PUBLIC item that is PUBLISHED, oldest first, as slug + title + topic node ids only (no blocks,
+    no asset, no answer): what the Next.js sitemap and Server Components need. No login: it runs in the system
+    tenant's RLS context, and the query asks for the system tenant's published public rows on top of that."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
     secret = get_settings().secret_key
     system = str(SYSTEM_PUBLIC_TENANT_ID)
@@ -520,6 +523,8 @@ async def get_published_content(
                 content_type=item.content_type,
                 access_tier=item.access_tier,
                 created_at=item.created_at,
+                curriculum_node_id=item.curriculum_node_id,
+                primary_taxonomy_node_id=item.primary_taxonomy_node_id,
             )
             for item, title in rows
         ],

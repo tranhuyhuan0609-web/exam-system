@@ -211,7 +211,8 @@ def test_the_published_listing_is_public_and_shows_only_published_system_materia
     ids = [uuid.UUID(i["id"]) for i in seen]
     assert ids == sorted(ids), "keyset order: ascending id (UUIDv7 = creation order) across pages"
     assert {i["title"] for i in seen if i["slug"] in public} == {f"Bài {s}" for s in public}
-    assert set(seen[0]) == {"id", "slug", "title", "content_type", "access_tier", "created_at"}
+    assert set(seen[0]) == {"id", "slug", "title", "content_type", "access_tier", "created_at", "curriculum_node_id",
+                            "primary_taxonomy_node_id"}  # fmt: skip
 
 
 def test_the_published_listing_refuses_a_forged_cursor(client):

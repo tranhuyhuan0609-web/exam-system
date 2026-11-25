@@ -13,6 +13,7 @@ import { createDemoStudyDocument, DEFAULT_ERROR_NOTES } from "@/components/study
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("Workspace 1: Learner Study & Practice Hub (TASK-25)", () => {
@@ -184,7 +185,23 @@ describe("Workspace 1: Learner Study & Practice Hub (TASK-25)", () => {
     expect(screen.getByTestId("error-note-status-en-bayes-02").textContent).toContain("RESOLVED · 2/2");
 
     cleanup();
-    // Route pages resolve cleanly
+    // Route pages resolve cleanly (the lesson page reads a real published lesson: no backend, no page)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input?: RequestInfo | URL) =>
+        String(input).includes("/api/v1/content/by-slug/")
+          ? new Response(
+              JSON.stringify({
+                item: { id: "c-bayes", slug: "cong-thuc-bayes", content_type: "LESSON", access_tier: "FREE" },
+                version: {
+                  title: "Công thức Bayes",
+                  blocks: [{ block_order: 0, block_type: "THEORY_SUMMARY", payload_json: { text: "Lý thuyết" } }],
+                },
+              }),
+            )
+          : new Response("{}", { status: 404 }),
+      ),
+    );
     const studyEl = await StudyDocumentPage({
       params: Promise.resolve({ slug: "cong-thuc-bayes" }),
       searchParams: Promise.resolve({}),

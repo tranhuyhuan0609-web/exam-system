@@ -1,14 +1,32 @@
 import type { Metadata } from "next";
-import React from "react";
+import { notFound } from "next/navigation";
+import React, { cache } from "react";
 import { StudyHubShell } from "@/components/study-hub/StudyHubShell";
+import type { StudyBlock, StudyBlockKind, StudyDocumentPayload } from "@/components/study-hub/types";
 import {
-  createDemoStudyDocument,
-  type CurriculumTreeNode,
-  type StudyBlock,
-  type StudyBlockKind,
-  type StudyDocumentPayload,
-} from "@/components/study-hub/types";
-import { getBackendBaseUrl } from "@/lib/backend-proxy";
+  bookSeriesOf,
+  buildStudyTree,
+  buildSubjectOutline,
+  contentNodeId,
+  fetchCurriculumVersions,
+  fetchFreeLessons,
+  fetchPublishedQuestions,
+  findVersionOfNode,
+  jsonLdScript,
+  lessonBreadcrumbJsonLd,
+  lessonNeighbors,
+  lessonSequence,
+  type LessonNeighbors,
+  PublicBackendUnavailableError,
+  type PublicCurriculumVersion,
+  type PublishedContentEntry,
+  type PublishedQuestionEntry,
+  readPublicJson,
+  resolveSiteUrl,
+  subjectHref,
+  subjectLabelOf,
+  toPlainSnippet,
+} from "@/lib/public-seo";
 import type { UserTier } from "@/lib/ui-state-machine";
 
 export interface StudyDocumentPageProps {
@@ -22,7 +40,7 @@ interface BackendContentBlock {
   readonly payload_json?: Record<string, unknown>;
 }
 
-interface BackendContentBySlugResponse {
+export interface BackendContentBySlugResponse {
   readonly item?: {
     readonly id?: string;
     readonly slug?: string;
@@ -46,33 +64,13 @@ const STUDY_BLOCK_KINDS = new Set<StudyBlockKind>([
   "TIP_WARNING",
   "WORKED_EXAMPLE",
 ]);
-
-function resolveSiteUrl(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "https://h2edu.vn").replace(
-    /\/+$/,
-    "",
-  );
-}
+const PRACTICE_QUESTIONS = 10;
 
 function parseTier(raw?: string): UserTier {
   if (raw === "STUDENT_PRO" || raw === "TEACHER_PRO" || raw === "SCHOOL_ENTERPRISE") {
     return raw;
   }
   return "FREE";
-}
-
-function findMatchingNodeId(
-  nodes: readonly CurriculumTreeNode[],
-  slug: string,
-): string | null {
-  for (const node of nodes) {
-    if (node.slug === slug) return node.id;
-    if (node.children?.length) {
-      const hit = findMatchingNodeId(node.children, slug);
-      if (hit) return hit;
-    }
-  }
-  return null;
 }
 
 function mapServerBlocks(
@@ -126,195 +124,148 @@ function mapServerBlocks(
   return mapped;
 }
 
-async function fetchContentBySlugServer(
-  slug: string,
-): Promise<BackendContentBySlugResponse | null> {
-  const endpoint = `${getBackendBaseUrl()}/api/v1/content/by-slug/${encodeURIComponent(slug)}`;
-  try {
-    const res = await fetch(endpoint, {
-      next: { revalidate: 300 },
-      headers: { Accept: "application/json" },
-      ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? { signal: AbortSignal.timeout(2500) }
-        : {}),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as BackendContentBySlugResponse;
-    if (!data?.item?.id || !data?.version) return null;
-    return data;
-  } catch {
-    return null;
-  }
+export interface LessonPageData {
+  readonly content: BackendContentBySlugResponse;
+  readonly document: StudyDocumentPayload;
+  readonly summaryMd: string | null;
+  readonly version: PublicCurriculumVersion | null;
+  readonly neighbors: LessonNeighbors;
+  readonly practiceQuestions: readonly PublishedQuestionEntry[];
 }
 
-function mapBackendContentToStudyDocument(
-  slug: string,
-  data: BackendContentBySlugResponse,
-): StudyDocumentPayload {
-  const base = createDemoStudyDocument(slug);
-  const item = data.item!;
-  const version = data.version!;
+async function practiceQuestionsFor(item: NonNullable<BackendContentBySlugResponse["item"]>) {
+  // the lesson's own Dạng first (its taxonomy node), else the SGK lesson it is filed under
+  for (const filter of [
+    item.primary_taxonomy_node_id ? { taxonomyNodeId: item.primary_taxonomy_node_id } : null,
+    item.curriculum_node_id ? { curriculumNodeId: item.curriculum_node_id } : null,
+  ]) {
+    if (!filter) continue;
+    const read = await fetchPublishedQuestions({ limit: PRACTICE_QUESTIONS, ...filter });
+    if (read.status === "ok" && read.data.items.length > 0) return read.data.items;
+  }
+  return [];
+}
+
+/** Everything the page renders, read once per request (`cache`): the lesson (404 -> `notFound()`, a failure -> 5xx),
+ * the real SGK tree of its subject, its neighbours in that tree and the public questions of its topic. */
+const loadLessonPage = cache(async (slug: string): Promise<LessonPageData> => {
+  const read = await readPublicJson<BackendContentBySlugResponse>(
+    `/api/v1/content/by-slug/${encodeURIComponent(slug)}`,
+  );
+  if (read.status === "not_found") notFound();
+  if (read.status === "error") throw new PublicBackendUnavailableError(`/hoc-lieu/${slug}`, read.httpStatus);
+  const content = read.data;
+  const item = content.item;
+  const itemId = item?.id;
+  const version = content.version;
+  if (!item || !itemId || !version) notFound();
+
+  // the tree and the questions are a page's extras: a failure there leaves the lesson itself readable
+  const [versionsRead, lessonsRead, practiceQuestions] = await Promise.all([
+    fetchCurriculumVersions(),
+    fetchFreeLessons(),
+    practiceQuestionsFor(item),
+  ]);
+  const versions = versionsRead.status === "ok" ? versionsRead.data : [];
+  const lessons: readonly PublishedContentEntry[] = lessonsRead.status === "ok" ? lessonsRead.data : [];
+  const subject = findVersionOfNode(versions, item.curriculum_node_id);
+  const outline = subject ? buildSubjectOutline(subject, lessons) : [];
   const resolvedSlug = item.slug || slug;
   const resolvedTitle = (version.title || resolvedSlug).trim();
-  const mappedBlocks = mapServerBlocks(version.blocks, resolvedTitle);
+  const summaryMd = typeof version.summary_md === "string" && version.summary_md.trim() ? version.summary_md : null;
 
-  const summaryMd = typeof version.summary_md === "string" ? version.summary_md.trim() : "";
-  const finalBlocks: StudyBlock[] = [...mappedBlocks];
-  if (summaryMd && !finalBlocks.some((b) => b.kind === "THEORY_SUMMARY")) {
-    finalBlocks.unshift({
-      id: "ssr-blk-summary",
-      kind: "THEORY_SUMMARY",
-      title: "Tóm tắt lý thuyết",
-      content: summaryMd,
-    });
+  const blocks = mapServerBlocks(version.blocks, resolvedTitle);
+  if (summaryMd && !blocks.some((b) => b.kind === "THEORY_SUMMARY")) {
+    blocks.unshift({ id: "ssr-blk-summary", kind: "THEORY_SUMMARY", title: "Tóm tắt lý thuyết", content: summaryMd });
   }
-
-  const matchedNode = findMatchingNodeId(base.tree, resolvedSlug);
-
-  return {
-    ...base,
-    contentItemId: item.id!,
+  const labels = subject ? subjectLabelOf(subject) : null;
+  const document: StudyDocumentPayload = {
+    contentItemId: itemId,
     slug: resolvedSlug,
     title: resolvedTitle,
-    requiresProAsset:
-      item.access_tier !== undefined ? item.access_tier !== "FREE" : base.requiresProAsset,
-    previewPdfUrl: data.has_pdf
-      ? `/api/v1/content/${encodeURIComponent(item.id!)}/preview.pdf`
-      : null,
-    // Fail-closed: never expose raw storage links in SSR DOM payloads
-    rawAssetUrl: null,
-    activeNodeId: matchedNode ?? base.activeNodeId,
-    ...(finalBlocks.length > 0 ? { blocks: finalBlocks } : {}),
+    subjectLabel: labels?.subject ?? "Học liệu",
+    gradeLabel: labels?.grade ?? "",
+    bookSeries: subject ? bookSeriesOf(subject) : "SGK",
+    requiresProAsset: item.access_tier !== undefined && item.access_tier !== "FREE",
+    previewPdfUrl: content.has_pdf ? `/api/v1/content/${encodeURIComponent(itemId)}/preview.pdf` : null,
+    rawAssetUrl: null, // fail-closed: never a raw storage link in the SSR DOM
+    activeNodeId: contentNodeId({ id: itemId }),
+    tree: buildStudyTree(outline),
+    blocks,
+    practiceItems: [],
+    errorNotes: [],
   };
-}
+  return {
+    content,
+    document,
+    summaryMd,
+    version: subject,
+    neighbors: lessonNeighbors(lessonSequence(outline), resolvedSlug),
+    practiceQuestions,
+  };
+});
 
-function buildSeoDescription(
-  doc: StudyDocumentPayload,
-  summaryMd?: string | null,
-): string {
+function buildSeoDescription(doc: StudyDocumentPayload, summaryMd: string | null): string {
   const raw =
-    (typeof summaryMd === "string" && summaryMd.trim()) ||
+    summaryMd?.trim() ||
     doc.blocks.find((b) => b.content.trim().length > 0)?.content ||
     `${doc.title} — ${doc.subjectLabel} ${doc.gradeLabel} (${doc.bookSeries}) kèm công thức, phương pháp giải và bài tập trắc nghiệm H2Edu.`;
-  const cleaned = raw
-    .replace(/\\href\{[^}]*\}\{([^}]*)\}/gi, "$1")
-    .replace(/javascript\s*:|data\s*:/gi, "")
-    .replace(/[#*`>_]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 165 ? `${cleaned.slice(0, 162)}...` : cleaned;
+  return toPlainSnippet(raw, 165);
 }
 
-export async function generateMetadata({
-  params,
-}: StudyDocumentPageProps): Promise<Metadata> {
+export async function generateMetadata({ params }: StudyDocumentPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const backendData = await fetchContentBySlugServer(slug);
-  const doc = backendData
-    ? mapBackendContentToStudyDocument(slug, backendData)
-    : createDemoStudyDocument(slug);
-  const description = buildSeoDescription(doc, backendData?.version?.summary_md);
+  const { document: doc, summaryMd } = await loadLessonPage(slug);
+  const description = buildSeoDescription(doc, summaryMd);
   const pageTitle = `${doc.title} | H2Edu`;
-  const canonicalPath = `/hoc-lieu/${encodeURIComponent(doc.slug)}`;
 
   return {
     title: pageTitle,
     description,
-    alternates: {
-      canonical: canonicalPath,
-    },
-    openGraph: {
-      title: pageTitle,
-      description,
-      type: "article",
-      locale: "vi_VN",
-      siteName: "H2Edu",
-    },
+    alternates: { canonical: `/hoc-lieu/${encodeURIComponent(doc.slug)}` },
+    openGraph: { title: pageTitle, description, type: "article", locale: "vi_VN", siteName: "H2Edu" },
   };
 }
 
-export default async function StudyDocumentPage({
-  params,
-  searchParams,
-}: StudyDocumentPageProps) {
+export default async function StudyDocumentPage({ params, searchParams }: StudyDocumentPageProps) {
   const { slug } = await params;
   const resolvedSearch = searchParams ? await searchParams : {};
-  const initialUserTier = parseTier(resolvedSearch.tier);
-
-  const backendData = await fetchContentBySlugServer(slug);
-  const initialDocument = backendData
-    ? mapBackendContentToStudyDocument(slug, backendData)
-    : undefined;
-
-  const seoDoc = initialDocument ?? createDemoStudyDocument(slug);
-  const summaryMd = backendData?.version?.summary_md ?? null;
-  const description = buildSeoDescription(seoDoc, summaryMd);
+  const data = await loadLessonPage(slug);
+  const { document: doc, summaryMd, version } = data;
   const siteUrl = resolveSiteUrl();
-  const canonicalUrl = `${siteUrl}/hoc-lieu/${encodeURIComponent(seoDoc.slug)}`;
+  const canonicalUrl = `${siteUrl}/hoc-lieu/${encodeURIComponent(doc.slug)}`;
+  const labels = version ? subjectLabelOf(version) : null;
 
   const jsonLd = {
     "@context": "https://schema.org",
     "@graph": [
       {
         "@type": "Article",
-        headline: seoDoc.title,
-        description,
+        headline: doc.title,
+        description: buildSeoDescription(doc, summaryMd),
         inLanguage: "vi",
         url: canonicalUrl,
         mainEntityOfPage: canonicalUrl,
-        author: {
-          "@type": "Organization",
-          name: "H2Edu",
-        },
-        publisher: {
-          "@type": "Organization",
-          name: "H2Edu",
-        },
-        about: {
-          "@type": "Thing",
-          name: `${seoDoc.subjectLabel} ${seoDoc.gradeLabel} - ${seoDoc.bookSeries}`,
-        },
+        author: { "@type": "Organization", name: "H2Edu" },
+        publisher: { "@type": "Organization", name: "H2Edu" },
+        ...(labels ? { about: { "@type": "Thing", name: `${labels.short} - ${doc.bookSeries}` } } : {}),
       },
-      {
-        "@type": "BreadcrumbList",
-        itemListElement: [
-          {
-            "@type": "ListItem",
-            position: 1,
-            name: "Trang chủ",
-            item: `${siteUrl}/`,
-          },
-          {
-            "@type": "ListItem",
-            position: 2,
-            name: seoDoc.subjectLabel,
-            item: `${siteUrl}/hoc-lieu/cong-thuc-bayes`,
-          },
-          {
-            "@type": "ListItem",
-            position: 3,
-            name: seoDoc.title,
-            item: canonicalUrl,
-          },
-        ],
-      },
+      lessonBreadcrumbJsonLd(siteUrl, doc, version),
     ],
   };
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
-        }}
-      />
+      <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
       <StudyHubShell
         slug={slug}
-        initialDocument={initialDocument}
+        initialDocument={doc}
         initialSummaryMd={summaryMd}
-        initialUserTier={initialUserTier}
+        initialUserTier={parseTier(resolvedSearch.tier)}
         activeExamAttemptId={resolvedSearch.activeAttempt ?? null}
+        practiceQuestions={data.practiceQuestions}
+        lessonNeighbors={data.neighbors}
+        subjectLink={version ? { href: subjectHref(version), label: labels!.short } : null}
       />
     </>
   );

@@ -11,6 +11,7 @@ import {
   OfflineRetryBanner,
   SequenceConflictModal,
 } from "@/components/workspace/WorkspaceStateViews";
+import type { LessonNeighbors, PublishedQuestionEntry } from "@/lib/public-seo";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
 import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
 import { AiTutorErrorDrawer } from "./AiTutorErrorDrawer";
@@ -91,6 +92,12 @@ export interface StudyHubShellProps {
   activeExamAttemptId?: string | null;
   fetchFn?: typeof fetch;
   apiBase?: string;
+  /** Real public questions of this lesson's topic (SSR): crawlable links to /cau-hoi/[id] in the practice column. */
+  practiceQuestions?: readonly PublishedQuestionEntry[];
+  /** The previous / next published lesson in the SGK order of the subject. */
+  lessonNeighbors?: LessonNeighbors | null;
+  /** The subject page of this lesson (/hoc-lieu/mon/{code}). */
+  subjectLink?: { readonly href: string; readonly label: string } | null;
 }
 
 export function StudyHubShell({
@@ -102,6 +109,9 @@ export function StudyHubShell({
   activeExamAttemptId = null,
   fetchFn,
   apiBase = "",
+  practiceQuestions,
+  lessonNeighbors = null,
+  subjectLink = null,
 }: StudyHubShellProps) {
   const [userTier, setUserTier] = useState<UserTier>(initialUserTier);
   const [doc, setDoc] = useState<StudyDocumentPayload>(() => initialDocument ?? createDemoStudyDocument(slug));
@@ -257,13 +267,9 @@ export function StudyHubShell({
     });
   }, [doc, userTier, initialUiOverrides, conflictDismissed]);
 
+  // tree items are real links (/hoc-lieu/{slug}): selecting one only marks it while the next page loads
   const handleSelectNode = (node: CurriculumTreeNode) => {
     setActiveNodeId(node.id);
-    if (node.slug !== doc.slug) {
-      const next = createDemoStudyDocument(node.slug);
-      setDoc(next);
-      setErrorNotes(next.errorNotes);
-    }
   };
 
   const handleRecordIncorrect = (item: StudyPracticeItem) => {
@@ -401,11 +407,9 @@ export function StudyHubShell({
           <EmptyState
             title="Chưa có học liệu trong mục này"
             description="Chương hoặc bài học bạn chọn hiện chưa có khối lý thuyết và bài tập nào được xuất bản."
-            actionLabel="Quay lại Công thức Bayes"
+            actionLabel="Về Kho học liệu"
             onAction={() => {
-              const fallback = createDemoStudyDocument("cong-thuc-bayes");
-              setDoc(fallback);
-              setErrorNotes(fallback.errorNotes);
+              if (typeof window !== "undefined") window.location.assign(subjectLink?.href ?? "/hoc-lieu");
             }}
           />
         ) : (
@@ -430,6 +434,9 @@ export function StudyHubShell({
               fetchFn={fetchFn}
               apiBase={apiBase}
               onRecordIncorrect={handleRecordIncorrect}
+              practiceQuestions={practiceQuestions}
+              lessonNeighbors={lessonNeighbors}
+              subjectLink={subjectLink}
             />
 
             <AiTutorErrorDrawer

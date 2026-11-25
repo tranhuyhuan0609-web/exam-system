@@ -7,6 +7,7 @@ before it is stored; answers are written to `question_version_answers` and never
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -17,7 +18,9 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.modules.assembly.public import assessment_versions_using
 from app.modules.assets.public import AssetNotFoundError, fetch_asset_bytes, locate_asset
+from app.modules.assignments.public import any_open_assignment
 from app.modules.parsers.public import (
     BULK_IMPORT_MAX_QUESTIONS,
     BULK_IMPORT_TEMPLATE_MEDIA_TYPES,
@@ -31,6 +34,7 @@ from app.modules.questions.internal.bulk_import import (
     confirm_bulk_import,
     preview_bulk_import,
 )
+from app.modules.questions.internal.promotion import get_public_answer, guard_question_version_ids
 from app.modules.questions.internal.service import (
     OptionInput,
     PublishGateBlockedError,
@@ -65,8 +69,9 @@ from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.pagination import CursorError, decode_cursor, encode_cursor, resolve_correlation_id
-from app.platform.tenancy import DbRole, tenant_transaction
+from app.platform.tenancy import DbRole, SystemJob, system_job_transaction, tenant_transaction
 
+log = logging.getLogger("app.modules.questions.router")
 router = APIRouter(prefix="/api/v1", tags=["questions"])
 
 # The question bank is strictly restricted to administrators and internal bank editors/reviewers;
@@ -431,6 +436,8 @@ async def get_questions(
 PUBLIC_QUESTIONS_ROUTE = "/api/v1/questions/published"
 _PUBLIC_SORT = "id"
 _PUBLIC_CACHE = {"Cache-Control": "public, max-age=300"}
+# a page that shows an answer is cached briefly: an assignment opened meanwhile must hide it again soon
+_PUBLIC_ANSWER_CACHE = {"Cache-Control": "public, max-age=60"}
 
 
 class PublicQuestionEntryResponse(BaseModel):
@@ -441,6 +448,9 @@ class PublicQuestionEntryResponse(BaseModel):
     item_type: str
     difficulty_level: str
     created_at: datetime
+    stem_excerpt: str = ""
+    primary_taxonomy_node_id: uuid.UUID | None = None
+    curriculum_node_id: uuid.UUID | None = None
 
 
 class PublicQuestionListResponse(BaseModel):
@@ -465,6 +475,8 @@ class PublicQuestion(BaseModel):
     publication_status: str
     visibility_scope: str
     created_at: datetime
+    primary_taxonomy_node_id: uuid.UUID | None = None
+    curriculum_node_id: uuid.UUID | None = None
 
 
 class PublicQuestionVersion(BaseModel):
@@ -496,6 +508,9 @@ class PublicQuestionDetailResponse(BaseModel):
     question: PublicQuestion
     shown_version: PublicQuestionVersion
     stimulus: PublicStimulusResponse | None = None
+    # FREE system questions only, and only while no school has the question in an assignment open now
+    correct_answer: dict[str, Any] | None = None
+    solution_summary: str | None = None
 
 
 @router.get("/questions/published", response_model=PublicQuestionListResponse)
@@ -503,8 +518,14 @@ async def get_public_questions(
     request: Request,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     cursor: Annotated[str | None, Query(max_length=2048)] = None,
+    taxonomy_node_id: Annotated[uuid.UUID | None, Query()] = None,
+    curriculum_node_id: Annotated[uuid.UUID | None, Query()] = None,
+    item_type: Annotated[str | None, Query(max_length=40, pattern=r"^[A-Z_]+$")] = None,
+    difficulty_level: Annotated[Literal["NB", "TH", "VD", "VDC"] | None, Query()] = None,
 ) -> Any:
-    """The system tenant's PUBLISHED, SYSTEM_PUBLIC, free questions, oldest first, as identity only (for a sitemap).
+    """The system tenant's PUBLISHED, SYSTEM_PUBLIC, free questions, oldest first, with the start of their stem (for a
+    sitemap, the question list, a lesson's practice column: `taxonomy_node_id` / `curriculum_node_id` /
+    `item_type` / `difficulty_level` narrow it).
     No login and no credential is read: every caller gets the same cacheable answer. A cursor that was not issued by
     this route, was altered or has expired is a 422."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
@@ -528,7 +549,10 @@ async def get_public_questions(
                 PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422
             )
     async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
-        entries, has_more = await list_public_questions(session, after_id=after, limit=limit)
+        entries, has_more = await list_public_questions(
+            session, after_id=after, limit=limit, taxonomy_node_id=taxonomy_node_id,
+            curriculum_node_id=curriculum_node_id, item_type=item_type, difficulty_level=difficulty_level,
+        )  # fmt: skip
     next_cursor = (
         encode_cursor(
             sort_field=_PUBLIC_SORT,
@@ -557,21 +581,39 @@ def vars_of_entry(entry: Any) -> dict[str, Any]:
     return {name: getattr(entry, name) for name in entry.__dataclass_fields__}
 
 
+async def _in_open_assignment(stable_code: str) -> bool:
+    """Is this public question (or the school question it was promoted from) in an assignment open now, in any
+    tenant? Read as the `public_answer_guard` system job (join keys only). Any failure counts as yes: fail closed."""
+    try:
+        async with system_job_transaction(SystemJob.PUBLIC_ANSWER_GUARD) as session:
+            versions = await guard_question_version_ids(session, stable_code=stable_code)
+            return await any_open_assignment(session, await assessment_versions_using(session, versions))
+    except Exception:  # noqa: BLE001 - the answer stays hidden, the page itself is still served
+        log.exception("public answer guard failed for %s", stable_code)
+        return True
+
+
 @router.get("/questions/published/{question_id}", response_model=PublicQuestionDetailResponse)
 async def get_public_question_by_id(question_id: uuid.UUID, request: Request) -> Any:
-    """One published free system question for a visitor: its stem and options, never an answer or a rationale.
+    """One published free system question for a visitor: its stem and options and, for SEO, its answer key and the
+    steps of its solution (`correct_answer`, `solution_summary`) unless a school has the question in an assignment
+    open now (then both are null, with nothing saying why). Never the rationale's provenance, votes or an author.
     A draft, a private question, another school's, a paid one and an unknown id are all the same 404. No login."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
     async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
         found = await get_public_question(session, question_id)
+        answer = None if found is None else await get_public_answer(session, found.version.id)
     if found is None:
         return _problem(PlatformErrorCode.NOT_FOUND, "question not found", request, correlation_id)
     q, v = found.question, found.version
+    if answer is not None and await _in_open_assignment(q.stable_code):
+        answer = None
     body = PublicQuestionDetailResponse(
         question=PublicQuestion(
             id=q.id, stable_code=q.stable_code, item_type=q.item_type, difficulty_level=q.difficulty_level,
             exam_framework_tags=list(q.exam_framework_tags), publication_status=q.publication_status,
             visibility_scope=q.visibility_scope, created_at=q.created_at,
+            primary_taxonomy_node_id=q.primary_taxonomy_node_id, curriculum_node_id=q.curriculum_node_id,
         ),
         shown_version=PublicQuestionVersion(
             id=v.id, version_no=v.version_no, stimulus_id=v.stimulus_id, stem=dict(v.stem),
@@ -582,10 +624,11 @@ async def get_public_question_by_id(question_id: uuid.UUID, request: Request) ->
         else PublicStimulusResponse(
             id=found.stimulus.id, stimulus_type=found.stimulus.stimulus_type, body=found.stimulus.body
         ),
+        correct_answer=None if answer is None else answer.correct_answer,
+        solution_summary=None if answer is None else answer.solution_summary,
     )  # fmt: skip
-    return JSONResponse(
-        content=body.model_dump(mode="json"), headers={**_PUBLIC_CACHE, "X-Correlation-Id": correlation_id}
-    )
+    cache = _PUBLIC_CACHE if answer is None else _PUBLIC_ANSWER_CACHE
+    return JSONResponse(content=body.model_dump(mode="json"), headers={**cache, "X-Correlation-Id": correlation_id})
 
 
 PUBLIC_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})  # never SVG (scripts) or PDF

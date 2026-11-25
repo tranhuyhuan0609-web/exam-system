@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { resolveSiteUrl } from "@/lib/public-seo";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  // absolute canonical / Open Graph URLs for every page (a relative `alternates.canonical` resolves against it)
+  metadataBase: new URL(resolveSiteUrl()),
   title: "H2Edu — Học thông minh - Thi bứt phá",
   description: "Nền tảng luyện thi THPTQG 2025 chuẩn hóa — Học liệu 4 cấp & Không gian phòng thi trực tuyến H2Edu.",
   icons: {

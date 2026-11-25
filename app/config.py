@@ -185,6 +185,10 @@ class Settings(BaseSettings):
     # Calls per provider and day (0 = no limit of ours; the provider still has its own).
     ai_daily_limits: str = "gemini:55,groq:900,openrouter:45"  # Gemini free tier: ~20/day per model
 
+    # Telegram run-report notifications (optional; used by scheduled harvest & ops scripts).
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
     # Questions per AI call: Groq's free tier allows ~8K tokens a minute, so its batches are small.
     ai_batch_sizes: str = "gemini:12,groq:3,openrouter:6"
 

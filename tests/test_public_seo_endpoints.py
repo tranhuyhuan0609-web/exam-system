@@ -200,7 +200,10 @@ def test_the_public_list_shows_only_published_free_system_questions(client, bank
 
     mine = _walk(client, 2, bank["tag"])
     assert {i["stable_code"].rsplit("-", 1)[1] for i in mine} == {"PUB0", "PUB1", "PUB2"}, mine
-    assert all(set(i) == {"id", "stable_code", "item_type", "difficulty_level", "created_at"} for i in mine)
+    listed_keys = {"id", "stable_code", "item_type", "difficulty_level", "created_at", "stem_excerpt",
+                   "primary_taxonomy_node_id", "curriculum_node_id"}  # fmt: skip
+    assert all(set(i) == listed_keys for i in mine)
+    assert {i["stem_excerpt"] for i in mine} == {"SECRET-STEM-0", "SECRET-STEM-1", "SECRET-STEM-2"}, "the stem only"
     ids = [uuid.UUID(i["id"]) for i in mine]
     assert ids == sorted(ids), "ascending id across the pages"
     assert len(_walk(client, 500, bank["tag"])) == 3, "one big page and many small ones agree"
@@ -214,7 +217,10 @@ def test_the_public_detail_has_the_stem_and_options_and_never_an_answer(client, 
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "public, max-age=300"
     body = response.json()
-    assert set(body) == {"question", "shown_version", "stimulus"} and body["stimulus"] is None
+    assert set(body) == {"question", "shown_version", "stimulus", "correct_answer", "solution_summary"}
+    assert body["stimulus"] is None
+    # an essay's rubric is how a teacher grades, not an answer: nothing of it is public (no key, no solution steps)
+    assert body["correct_answer"] is None and body["solution_summary"] is None
     assert body["question"]["id"] == str(qid) and body["question"]["stable_code"] == f"SEO-{bank['tag']}-PUB1"
     assert body["shown_version"]["stem"]["text"] == "SECRET-STEM-1", "the stem is the point of the page"
     assert body["shown_version"]["version_no"] == 1 and body["shown_version"]["options"] == []
@@ -235,22 +241,29 @@ def test_a_visitor_gets_a_404_for_a_question_that_is_not_public_free_and_publish
     assert not listed & {"DRAFT", "SPRIV", "SCHOOL", "PAID"}, "the list and the detail apply the same filter"
 
 
-def test_the_public_reads_never_touch_the_answer_table(client, bank):
-    statements: list[str] = []
+def test_the_public_list_never_touches_the_answer_table(client, bank):
+    def spied(url: str) -> tuple[list[str], str]:
+        statements: list[str] = []
 
-    def spy(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
-        statements.append(statement)
+        def spy(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+            statements.append(statement)
 
-    event.listen(engine.sync_engine, "before_cursor_execute", spy)
-    try:
-        listed = client.get("/api/v1/questions/published", params={"limit": 50})
-        detail = client.get(f"/api/v1/questions/published/{bank['public0']}")
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", spy)
-    assert listed.status_code == 200 and detail.status_code == 200
-    assert any("FROM questions" in s for s in statements), "the spy saw the queries"
-    assert not [s for s in statements if "question_version_answers" in s], "no query reads an answer"
-    for body in (listed.text, detail.text):
+        event.listen(engine.sync_engine, "before_cursor_execute", spy)
+        try:
+            response = client.get(url)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", spy)
+        assert response.status_code == 200, response.text
+        return statements, response.text
+
+    listed, listed_body = spied("/api/v1/questions/published?limit=50")
+    assert any("FROM questions" in s for s in listed), "the spy saw the queries"
+    assert not [s for s in listed if "question_version_answers" in s], "the list reads no answer"
+    # the detail reads the system version's answer (the SEO answer of a FREE question), and shows whitelisted
+    # fields only: an essay's rubric is never one of them
+    detail, detail_body = spied(f"/api/v1/questions/published/{bank['public0']}")
+    assert [s for s in detail if "question_version_answers" in s]
+    for body in (listed_body, detail_body):
         for word in ANSWER_WORDS[:5]:
             assert word not in body, word
 
@@ -364,8 +377,10 @@ def test_a_cluster_question_comes_with_its_stimulus_and_a_plain_one_has_none(cli
     assert set(stimulus) == {"id", "stimulus_type", "body"}, "no tenant, no author"
     assert stimulus["stimulus_type"] == "READING_PASSAGE" and body["shown_version"]["stimulus_id"] == stimulus["id"]
     assert stimulus["body"] == {"text": passage["text"], "sections": [{"title": "Phần 1", "keep": "giữ"}]}
-    for word in ("SECRET-LEAK", "SECRET-RATIONALE", "tenant_id", "created_by"):
+    for word in ("SECRET-LEAK", "tenant_id", "created_by"):
         assert word not in response.text, word
+    # the solution steps of a FREE system question are its SEO solution: in that field, and nowhere else
+    assert body["solution_summary"] == "SECRET-RATIONALE" and response.text.count("SECRET-RATIONALE") == 1
 
     plain = client.get(f"/api/v1/questions/published/{bank['public0']}").json()  # noqa: F811
     assert plain["stimulus"] is None and plain["shown_version"]["stimulus_id"] is None
@@ -973,12 +988,14 @@ def test_system_public_gets_only_what_h2edu_wrote_and_its_lessons(client, world)
     assert sorted(states) == [f"SYS-DEMO-{tag}-{n}" for n in range(3)], "only the H2Edu-written, published, free ones"
     assert set(states.values()) == {("PUBLISHED", "SYSTEM_PUBLIC", "OWNED", "VERIFIED", "FREE")}
 
-    # a visitor reads them: in the list, in the detail, with no answer
+    # a visitor reads them: in the list, in the detail; the detail has the public answer of a FREE question (key and
+    # solution steps, in their own fields) and nothing else of the answer record
     listed = {i["stable_code"]: i["id"] for i in _walk(client, 500, tag)}
     assert sorted(listed) == sorted(states)
     detail = client.get(f"/api/v1/questions/published/{listed[f'SYS-DEMO-{tag}-0']}")
     assert detail.status_code == 200 and "Tính đạo hàm số 0" in detail.json()["shown_version"]["stem"]["text"]
-    for word in (*ANSWER_WORDS[:5], "SECRET-RATIONALE"):
+    assert detail.json()["correct_answer"] is not None
+    for word in ("answer_schema", "rationale", "SECRET-RUBRIC", "provenance"):
         assert word not in detail.text, word
     assert sources and run(_states(world["a"], tag))[f"DEMO-{tag}-0"][0] == "PUBLISHED", "the source stays as it was"
 

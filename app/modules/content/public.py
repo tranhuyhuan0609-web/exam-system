@@ -4,8 +4,22 @@ from app.modules.content.internal.bank import (
     ContentBankEntry,
     ContentBankPage,
     list_content_bank,
+    list_content_gate_candidates,
+    mark_content_verified,
     set_content_rights_status,
     set_content_topic,
+)
+from app.modules.content.internal.promotion import (
+    ContentPromotionSource,
+    PromotedContentCopy,
+    StagedContent,
+    archive_promoted_content,
+    ineligible_source_slugs,
+    is_ai_rewritten,
+    list_content_promotion_sources,
+    list_promoted_content_copies,
+    promotion_marker,
+    stage_promoted_content,
 )
 from app.modules.content.internal.service import (
     CONTENT_PUBLISHED_EVENT,
@@ -52,6 +66,16 @@ from app.modules.content.internal.versioning import (
 )
 
 __all__ = [
+    "ContentPromotionSource",
+    "PromotedContentCopy",
+    "StagedContent",
+    "archive_promoted_content",
+    "ineligible_source_slugs",
+    "is_ai_rewritten",
+    "list_content_promotion_sources",
+    "list_promoted_content_copies",
+    "promotion_marker",
+    "stage_promoted_content",
     "CONTENT_PUBLISHED_EVENT",
     "AssetCatalogEntry",
     "ContentBankEntry",
@@ -86,7 +110,9 @@ __all__ = [
     "get_content_item",
     "get_content_version",
     "list_content_bank",
+    "list_content_gate_candidates",
     "list_content_versions",
+    "mark_content_verified",
     "publish_content_version",
     "publish_version",
     "set_content_rights_status",

@@ -78,7 +78,7 @@ function detail(): ContentBankDetail {
       id: VERSION_ID, content_item_id: ITEM_ID, version_no: 1, title: li.title, summary_md: null, status: "DRAFT",
       is_immutable: false, created_at: li.item.created_at,
       blocks: [
-        { block_order: 0, block_type: "METHOD_STEPS", payload_json: { text: "Đưa về chính tắc" } },
+        { block_order: 0, block_type: "METHOD_STEPS", payload_json: { text: "### 1. Phương pháp\n\nĐưa về **chính tắc**" } },
         {
           block_order: 1, block_type: "WORKED_EXAMPLE",
           payload_json: { heading: "Ví dụ 1", text: "Tìm tiêu cự.", solution_md: "$2c = 10$", source: { drive_file_id: "f" } },
@@ -162,7 +162,12 @@ describe("ContentBankShell (/studio/content)", () => {
 
     fireEvent.click(screen.getByTestId(`cb-card-${ITEM_ID}`));
     await waitFor(() => expect(screen.getByTestId("cb-inspector")).toBeTruthy());
+    const inspector = screen.getByTestId("cb-inspector");
+    expect(inspector.className).toContain("overflow-y-auto");
+    expect(inspector.className).toContain("top-36");
     expect(screen.getByTestId("cb-block-1-solution").textContent).toContain("Lời giải");
+    expect(screen.getByTestId("cb-block-0").querySelector("h3")?.textContent).toContain("Phương pháp");
+    expect(screen.getByTestId("cb-block-0").querySelector("strong")?.textContent).toBe("chính tắc");
     expect(screen.getByTestId("cb-open-studio-link").getAttribute("href")).toBe(`/studio/content/${ITEM_ID}`);
     expect(screen.getByTestId("cb-student-view-link").getAttribute("href")).toBe("/hoc-lieu/hypebol-dang-1");
 

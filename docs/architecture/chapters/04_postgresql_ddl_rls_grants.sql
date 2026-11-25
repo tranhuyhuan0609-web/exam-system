@@ -29,7 +29,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ulp_analytics_ro') THEN
         CREATE ROLE ulp_analytics_ro NOLOGIN NOBYPASSRLS;
     END IF;
-    -- Role chuyên trách các tác vụ nền xuyên Tenant (outbox_relay, attempt_expiry, metric_rollup, idempotency_cleanup) dùng policy hẹp theo app.system_job (Khắc phục P0-2)
+    -- Role chuyên trách các tác vụ nền xuyên Tenant (outbox_relay, attempt_expiry, metric_rollup, idempotency_cleanup, public_answer_guard) dùng policy hẹp theo app.system_job (Khắc phục P0-2)
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ulp_system_scheduler') THEN
         CREATE ROLE ulp_system_scheduler NOLOGIN NOBYPASSRLS;
     END IF;
@@ -2178,6 +2178,20 @@ CREATE POLICY sys_rollup_write ON daily_metric_rollups FOR ALL TO ulp_system_sch
     USING ((SELECT app_system_job()) = 'metric_rollup')
     WITH CHECK ((SELECT app_system_job()) = 'metric_rollup');
 
+-- SEO Giai đoạn 0: job public_answer_guard (chỉ đọc) — đáp án câu FREE công khai bị ẩn khi câu (hoặc câu gốc của trường
+-- mà nó được promote từ đó) nằm trong bài được giao đang mở ở BẤT KỲ tenant nào. Chỉ cột khóa nối, không stem/đáp án.
+CREATE POLICY sys_answer_guard_assignments ON assessment_assignments FOR SELECT TO ulp_system_scheduler
+    USING ((SELECT app_system_job()) = 'public_answer_guard' AND available_from <= NOW() AND (due_at IS NULL OR due_at > NOW()));
+
+CREATE POLICY sys_answer_guard_items ON assessment_items FOR SELECT TO ulp_system_scheduler
+    USING ((SELECT app_system_job()) = 'public_answer_guard');
+
+CREATE POLICY sys_answer_guard_versions ON question_versions FOR SELECT TO ulp_system_scheduler
+    USING ((SELECT app_system_job()) = 'public_answer_guard');
+
+CREATE POLICY sys_answer_guard_questions ON questions FOR SELECT TO ulp_system_scheduler
+    USING ((SELECT app_system_job()) = 'public_answer_guard');
+
 -- 2d. Đăng nhập (F04): một truy vấn tìm membership ACTIVE của người dùng, thay vòng lặp từng tenant (memberships là strict RLS).
 -- SECURITY DEFINER, chủ sở hữu ulp_migrator (policy f04_owner_policy), search_path ghim cứng, chỉ ulp_app_rw được EXECUTE (Decision #7).
 CREATE OR REPLACE FUNCTION f04_login_memberships(p_user_id uuid, p_tenant_slug varchar DEFAULT NULL)
@@ -2383,6 +2397,12 @@ GRANT INSERT ON outbox_events TO ulp_system_scheduler;                          
 GRANT SELECT (recorded_at), DELETE ON autosave_idempotency_registry TO ulp_system_scheduler;  -- WAVE-8 B2: job idempotency_cleanup
 GRANT SELECT ON analytics_events TO ulp_system_scheduler;
 GRANT SELECT, INSERT, UPDATE ON daily_metric_rollups TO ulp_system_scheduler;
+GRANT SELECT (id, tenant_id, assessment_version_id, available_from, due_at) ON assessment_assignments TO ulp_system_scheduler;  -- SEO P0: job public_answer_guard
+GRANT SELECT (tenant_id, assessment_version_id, question_version_id) ON assessment_items TO ulp_system_scheduler;             -- SEO P0: job public_answer_guard
+GRANT SELECT (id, tenant_id, question_id, visibility_scope, is_immutable) ON question_versions TO ulp_system_scheduler;      -- SEO P0: job public_answer_guard
+GRANT SELECT (id, tenant_id, stable_code, visibility_scope, publication_status, rights_status) ON questions TO ulp_system_scheduler;  -- SEO P0: job public_answer_guard
+GRANT SELECT (id, tenant_id, assessment_id, is_immutable) ON assessment_versions TO ulp_system_scheduler;  -- SEO P0: cột mà EXISTS của hybrid_read_policy đọc
+GRANT SELECT (id, tenant_id, visibility_scope, publication_status, rights_status) ON assessments TO ulp_system_scheduler;  -- SEO P0: idem
 
 -- 5f. Role Phân Tích Chỉ Đọc (ulp_analytics_ro)
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ulp_analytics_ro;

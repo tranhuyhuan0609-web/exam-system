@@ -10,6 +10,8 @@ An e-mail that already has an account gets the membership and keeps its password
 
     python -m app.cli run-nightly-harvest [--apply] [--steps drive,crawl,dedup] [--tenant h2edu-demo] [--limit 50]
     python -m app.cli pilot-preflight [--tenant h2edu-demo] [--json-out preflight.json]
+    python -m app.cli run-content-gate [--tenant h2edu-demo] [--limit 500] [--apply] [--json-out gate.json]
+    python -m app.cli promote-public [--source-tenant h2edu-demo] [--apply --audit-reason "..."] [--clear-for-public X]
 
 `run-nightly-harvest` runs the drive, crawl and dedup steps into the DRAFT bank (a dry run unless `--apply`); it never
 publishes. `pilot-preflight` is the health check before the pilot teachers are invited (exit 0 ok, 1 warnings).
@@ -51,11 +53,18 @@ from app.modules.privacy.public import (
     enroll_member,
     key_service,
 )
-from app.modules.quality.public import run_flow2_batch_from_db, run_flow2_kafka_once, verify_numeric_answer
+from app.modules.quality.public import (
+    run_content_gate_batch,
+    run_flow2_batch_from_db,
+    run_flow2_kafka_once,
+    verify_numeric_answer,
+)
 from app.modules.questions.public import default_numeric_checker
+from app.ops.telegram_notify import send_telegram_message
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.passwords import hash_password, normalize_email, password_problem
 from app.platform.tenancy import DbRole, tenant_transaction
+from app.public_promotion import run_public_promotion
 
 
 class _NeedsPassword(Exception):
@@ -482,10 +491,49 @@ def _add_ops_parsers(sub: Any) -> None:
     t.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
     t.add_argument("--apply", action="store_true", help="write to the database (default: dry-run)")
     t.add_argument("--max-units", type=int, help="limit planned file units per subject")
+    t.add_argument("--max-new-units", type=int, help="limit newly processed (non-already-ingested) units per subject")
     t.add_argument("--max-questions", type=int, help="limit questions extracted per file")
+    t.add_argument("--max-depth", type=int, default=6, help="Drive folder recursion depth (default: 6)")
     t.add_argument("--doc-roles", help="optional comma filter: THEORY,QUESTIONS,HYBRID,ANSWER_KEY")
+    t.add_argument("--stop-on-429", action="store_true", help="stop a subject early if 2 consecutive files fail all AI")
+    t.add_argument("--notify-telegram", action="store_true", help="send summary report via Telegram Bot API")
     t.add_argument("--operator-user-id", type=uuid.UUID)
     t.add_argument("--json-out")
+
+    cg = sub.add_parser(
+        "run-content-gate",
+        help="Content Gatekeeper: check DRAFT OWNED/ALLOWED_DERIVATIVE lessons and auto-publish (dry-run by default)",
+    )
+    cg.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
+    cg.add_argument("--actor-id", type=uuid.UUID, help="member recorded as approver (default: GATEKEEPER_ACTOR_ID, "
+                    "else the school's admin)")  # fmt: skip
+    cg.add_argument("--limit", type=int, default=100, help="DRAFT items to evaluate (oldest first)")
+    cg.add_argument("--apply", action="store_true", help="publish what passes (default: dry-run, writes nothing)")
+    cg.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    cg.add_argument(
+        "--visibility-scope", default="auto", choices=("auto", "SYSTEM_PUBLIC", "TENANT_PRIVATE"),
+        help="auto: SYSTEM_PUBLIC for the system tenant, TENANT_PRIVATE for a school (RLS shares nothing else)",
+    )  # fmt: skip
+    cg.add_argument("--access-tier", default="FREE", choices=("FREE", "STUDENT_PRO", "TEACHER_PRO"))
+    cg.add_argument("--json-out")
+
+    pp = sub.add_parser(
+        "promote-public",
+        help="SEO Phase 0: copy clean published lessons (and cleared questions) to system-public (dry-run default)",
+    )
+    pp.add_argument("--source-tenant", default=DEFAULT_PILOT_TENANT, help="slug of the school the material comes from")
+    pp.add_argument("--apply", action="store_true", help="write to the database (default: dry-run, writes nothing)")
+    pp.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    pp.add_argument("--limit", type=int, help="sources evaluated per entity (default: all)")
+    pp.add_argument("--entities", default="content,questions", help="comma list of: content, questions")
+    pp.add_argument(
+        "--clear-for-public", action="append", default=[], metavar="PREFIX",
+        help="rights decision: promote questions (and non-rewritten ALLOWED_DERIVATIVE lessons) whose stable code, "
+        "slug or Drive folder starts with PREFIX (repeatable); nothing is cleared by default",
+    )  # fmt: skip
+    pp.add_argument("--audit-reason", help="why the cleared material may be public (required with --apply)")
+    pp.add_argument("--actor-id", type=uuid.UUID, help="member recorded as approver (default: GATEKEEPER_ACTOR_ID)")
+    pp.add_argument("--json-out")
 
     f2 = sub.add_parser(
         "run-flow2-repair",
@@ -498,9 +546,72 @@ def _add_ops_parsers(sub: Any) -> None:
     f2.add_argument("--json-out")
 
 
+async def _run_content_gate(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    if args.limit < 1:
+        print("Error: --limit must be at least 1.", file=sys.stderr)
+        return 2
+    tenant_id = await _tenant_id_by_slug(args.tenant)
+    if tenant_id is None:
+        print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
+        return 2
+    configured = get_settings().gatekeeper_actor_id
+    explicit = args.actor_id or (uuid.UUID(configured) if configured else None)
+    actor = await _operator_user(tenant_id, explicit)
+    if actor is None and args.apply:
+        print(f"Error: NO_OPERATOR_USER in tenant {args.tenant!r} (actor {explicit})", file=sys.stderr)
+        return 2
+    report = await run_content_gate_batch(
+        tenant_id, actor_id=actor or uuid.UUID(int=0), limit=args.limit, dry_run=not args.apply,
+        visibility_scope=None if args.visibility_scope == "auto" else args.visibility_scope,
+        access_tier=args.access_tier,
+    )  # fmt: skip
+    body = {"tenant": args.tenant, "actor_id": None if actor is None else str(actor), **report.as_dict()}
+    _emit(body, args.json_out)
+    return 0 if report.errors == 0 else 1
+
+
+async def _run_promote_public(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    if args.limit is not None and args.limit < 1:
+        print("Error: --limit must be at least 1.", file=sys.stderr)
+        return 2
+    entities = [e.strip() for e in args.entities.split(",") if e.strip()]
+    tenant_id = await _tenant_id_by_slug(args.source_tenant)
+    if tenant_id is None or tenant_id == SYSTEM_PUBLIC_TENANT_ID:
+        print(f"Error: NO_SUCH_SCHOOL: {args.source_tenant!r}", file=sys.stderr)
+        return 2
+    configured = get_settings().gatekeeper_actor_id
+    explicit = args.actor_id or (uuid.UUID(configured) if configured else None)
+    actor = await _operator_user(tenant_id, explicit)
+    if actor is None and args.apply:
+        print(f"Error: NO_OPERATOR_USER in tenant {args.source_tenant!r} (actor {explicit})", file=sys.stderr)
+        return 2
+    try:
+        report = await run_public_promotion(
+            tenant_id, actor_id=actor or uuid.UUID(int=0), dry_run=not args.apply, limit=args.limit,
+            entities=entities, clear_for_public=args.clear_for_public, audit_reason=args.audit_reason,
+        )  # fmt: skip
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    body = {"source_tenant": args.source_tenant, "actor_id": None if actor is None else str(actor), **report.as_dict()}
+    _emit(body, args.json_out)
+    errors = report.content.actions["ERROR"] + report.questions.actions["ERROR"]
+    return 0 if errors == 0 else 1
+
+
 def _run_ops(args: argparse.Namespace) -> int:
     async def run() -> int:
         try:
+            if args.command == "run-content-gate":
+                return await _run_content_gate(args)
+            if args.command == "promote-public":
+                return await _run_promote_public(args)
             if args.command == "run-flow2-repair":
                 solver = AiSolver(numeric_checker=default_numeric_checker())
                 if args.mode == "kafka":
@@ -561,14 +672,20 @@ def _run_ops(args: argparse.Namespace) -> int:
                         created_by=operator,
                         solver=solver,
                         max_units=args.max_units,
+                        max_new_units=args.max_new_units,
                         max_questions_per_file=args.max_questions,
+                        max_depth=args.max_depth,
                         dry_run=not args.apply,
                         doc_roles=roles,
+                        stop_on_quota_exhaustion=args.stop_on_429,
                     )
                     summary["subjects"][subj] = {
                         "listed_files": rep.listed_files,
                         "planned_units": rep.planned_units,
                         "skipped_duplicates_or_assets": rep.skipped_duplicates_or_assets,
+                        "skipped_already_ingested": rep.skipped_already_ingested,
+                        "partial_or_failed_units": rep.partial_or_failed_units,
+                        "stopped_reason": rep.stopped_reason,
                         "created_questions": rep.created_questions_total,
                         "content_items": rep.content_items_total,
                         "outcomes": [
@@ -588,6 +705,23 @@ def _run_ops(args: argparse.Namespace) -> int:
                             for o in rep.outcomes
                         ],
                     }
+                if args.notify_telegram:
+                    cfg = get_settings()
+                    lines = [f"<b>H2Edu ingest-thpt ({summary['mode']})</b>"]
+                    for subj_k, s_data in summary["subjects"].items():
+                        lines.append(
+                            f"• <b>{subj_k}</b>: +{s_data['created_questions']} câu, "
+                            f"học liệu={s_data['content_items']}, "
+                            f"đã xong={s_data['skipped_already_ingested']}/{s_data['planned_units']}, "
+                            f"thiếu/lỗi={s_data['partial_or_failed_units']}"
+                            + (f" [{s_data['stopped_reason']}]" if s_data["stopped_reason"] else "")
+                        )
+                    await send_telegram_message(
+                        "\n".join(lines),
+                        bot_token=cfg.telegram_bot_token,
+                        chat_id=cfg.telegram_chat_id,
+                        parse_mode="HTML",
+                    )
                 _emit(summary, args.json_out)
                 return 0
             if args.command == "pilot-preflight":
@@ -638,7 +772,10 @@ def main(argv: list[str] | None = None) -> int:
     _add_ops_parsers(sub)
 
     args = parser.parse_args(argv)
-    if args.command in ("run-nightly-harvest", "pilot-preflight", "ingest-thpt", "run-flow2-repair"):
+    if args.command in (
+        "run-nightly-harvest", "pilot-preflight", "ingest-thpt", "run-flow2-repair", "run-content-gate",
+        "promote-public",
+    ):  # fmt: skip
         return _run_ops(args)
     password = args.password
     if password is None and sys.stdin.isatty():

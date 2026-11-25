@@ -1,12 +1,6 @@
 import type { MetadataRoute } from "next";
 import { getBackendBaseUrl } from "@/lib/backend-proxy";
 
-const FALLBACK_STUDY_SLUGS: readonly string[] = [
-  "cong-thuc-bayes",
-  "xac-suat-co-dieu-kien",
-  "cong-thuc-xac-suat-toan-phan",
-];
-
 const FALLBACK_SUBJECT_CODES: readonly string[] = [
   "toan-12",
   "toan-11",
@@ -16,7 +10,6 @@ const FALLBACK_SUBJECT_CODES: readonly string[] = [
   "vat-li-10",
 ];
 
-const FALLBACK_QUESTION_IDS: readonly string[] = ["demo-q-bayes-1"];
 
 interface PublicCurriculumVersionSitemapItem {
   readonly code?: string;
@@ -195,31 +188,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.7,
   });
 
-  // Always include core fallback slugs so offline builds emit valid SEO URLs
-  for (const slug of FALLBACK_STUDY_SLUGS) {
-    register({
-      url: `${siteUrl}/hoc-lieu/${encodeURIComponent(slug)}`,
-      lastModified: now,
-      changeFrequency: "weekly",
-      priority: 0.9,
-    });
-  }
-
+  // the six SGK subject pages exist whatever the backend says; lessons and questions only when it lists them
+  // (a made-up URL would be a 404 in the sitemap)
   for (const code of FALLBACK_SUBJECT_CODES) {
     register({
       url: `${siteUrl}/hoc-lieu/mon/${encodeURIComponent(code)}`,
       lastModified: now,
       changeFrequency: "weekly",
       priority: 0.9,
-    });
-  }
-
-  for (const qId of FALLBACK_QUESTION_IDS) {
-    register({
-      url: `${siteUrl}/cau-hoi/${encodeURIComponent(qId)}`,
-      lastModified: now,
-      changeFrequency: "weekly",
-      priority: 0.8,
     });
   }
 

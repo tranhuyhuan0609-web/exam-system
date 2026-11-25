@@ -35,11 +35,12 @@ from app.modules.content.public import (
     set_content_topic,
     set_draft_version_blocks,
 )
-from app.modules.drive_sync.internal.public_drive import PDF_MIME
+from app.modules.drive_sync.internal.public_drive import DOCX_MIME, PDF_MIME
 from app.modules.drive_sync.internal.study_dang import (
     block_drafts,
     is_skill_node,
     match_dang_sections,
+    match_file_dang_hint,
     rebuild_study_text,
     skill_children,
 )
@@ -47,7 +48,7 @@ from app.modules.drive_sync.internal.thpt_ingest import (
     _doc_text,
     _ensure_skill_hints,
     _load_scope_maps,
-    render_study_guide_pages_for_ai,
+    extract_study_guide_text_for_ai,
 )
 from app.modules.drive_sync.internal.thpt_manifest import extract_dang_spec
 from app.modules.parsers.public import (
@@ -153,18 +154,15 @@ async def _reextract_from_asset(
     if not raw_bytes:
         return None
     extracted = (await asyncio.to_thread(_doc_text, raw_bytes, loc.mime_type)).strip()
-    if (
-        solver is not None
-        and solver.has_vision
-        and loc.mime_type == PDF_MIME
-        and has_broken_study_math(extracted)
-    ):
-        pages = await asyncio.to_thread(render_study_guide_pages_for_ai, raw_bytes)
-        if pages:
-            ai_md = await solver.read_study_guide_pages(pages, title=title, text_hint=extracted)
-            if ai_md:
-                return ai_md
-    return extracted or None
+    ext = ".pdf" if loc.mime_type == PDF_MIME else (".docx" if loc.mime_type == DOCX_MIME else "")
+    recovered = await extract_study_guide_text_for_ai(
+        raw_bytes,
+        loc.mime_type,
+        filename=f"{title or 'study-guide'}{ext}",
+        doc_text=extracted,
+        solver=solver,
+    )
+    return recovered.strip() or None
 
 
 async def _plan(
@@ -194,7 +192,10 @@ async def _plan(
     text = stored_text
     did_reextract = False
     if prefetched_text and (
-        len(prefetched_text) > len(stored_text) + 120 or ("$" in prefetched_text and "$" not in stored_text)
+        has_broken_study_math(stored_text)
+        or len(prefetched_text) > len(stored_text) + 120
+        or prefetched_text.count("$") >= stored_text.count("$") + 4
+        or ("$" in prefetched_text and "$" not in stored_text)
     ):
         text = prefetched_text
         did_reextract = True
@@ -205,16 +206,18 @@ async def _plan(
 
     file_dang = extract_dang_spec(entry.version.title) or extract_dang_spec(entry.item.slug)
     if lesson is not None and not is_skill_node(lesson) and file_dang is not None:
-        if not dry_run:
-            created = await _ensure_skill_hints(
-                maps, parent_tax_id=lesson.id, parent_curr_id=entry.item.curriculum_node_id, dang_specs=[file_dang]
-            )
-            skill = created.get(file_dang[0])
-        else:
-            cpath = f"{lesson.code_path or lesson.code}.{file_dang[0]}"
-            skill = maps.hint_by_id.get(
-                maps.taxonomy_by_code.get(cpath) or maps.taxonomy_by_code.get(f"{lesson.code}.{file_dang[0]}")
-            )
+        skill = match_file_dang_hint(file_dang[1], skill_children(maps.hint_by_id.values(), lesson))
+        if skill is None:
+            if not dry_run:
+                created = await _ensure_skill_hints(
+                    maps, parent_tax_id=lesson.id, parent_curr_id=entry.item.curriculum_node_id, dang_specs=[file_dang]
+                )
+                skill = created.get(file_dang[0])
+            else:
+                cpath = f"{lesson.code_path or lesson.code}.{file_dang[0]}"
+                skill = maps.hint_by_id.get(
+                    maps.taxonomy_by_code.get(cpath) or maps.taxonomy_by_code.get(f"{lesson.code}.{file_dang[0]}")
+                )
         if skill is not None and skill.id != entry.item.primary_taxonomy_node_id:
             target_tax_id = skill.id
     elif lesson is not None and not is_skill_node(lesson):

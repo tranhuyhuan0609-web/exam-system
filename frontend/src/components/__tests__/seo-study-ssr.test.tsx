@@ -139,24 +139,20 @@ describe("SSR & SEO Study Hub (/hoc-lieu/[slug])", () => {
     expect(types).toContain("BreadcrumbList");
   });
 
-  it("falls back cleanly to demo content when backend returns 404 or is offline, without crashing", async () => {
-    const offlineFetch = vi.fn(async () => {
+  it("answers a real HTTP 404 (notFound) for an unknown lesson and a 5xx for an outage, never the Bayes demo", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error_code: "NOT_FOUND" }), { status: 404 })));
+    const props = { params: Promise.resolve({ slug: "khong-ton-tai" }), searchParams: Promise.resolve({}) };
+    await expect(StudyDocumentPage(props)).rejects.toMatchObject({ digest: expect.stringContaining("404") });
+    await expect(generateStudyMetadata({ params: Promise.resolve({ slug: "khong-ton-tai" }) })).rejects.toMatchObject({
+      digest: expect.stringContaining("404"),
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("ECONNREFUSED");
-    });
-    vi.stubGlobal("fetch", offlineFetch);
-
-    const meta = await generateStudyMetadata({
-      params: Promise.resolve({ slug: "cong-thuc-bayes" }),
-    });
-    expect(String(meta.title)).toContain("Công thức xác suất toàn phần và Công thức Bayes");
-
-    const element = await StudyDocumentPage({
-      params: Promise.resolve({ slug: "cong-thuc-bayes" }),
-      searchParams: Promise.resolve({}),
-    });
-    render(element);
-    expect(screen.getByTestId("workspace1-three-column-layout")).toBeTruthy();
-    expect(screen.queryByTestId("workspace-loading-skeleton")).toBeNull();
+    }));
+    const outage = StudyDocumentPage({ params: Promise.resolve({ slug: "cong-thuc-bayes" }), searchParams: Promise.resolve({}) });
+    await expect(outage).rejects.toThrow(/public backend unavailable/);
+    await expect(outage).rejects.not.toMatchObject({ digest: expect.stringContaining("404") });
   });
 
   it("renders StudyHubShell immediately from initialDocument without loading skeleton while syncing logged-in user progress & error notes", async () => {
@@ -218,100 +214,185 @@ describe("SSR & SEO Study Hub (/hoc-lieu/[slug])", () => {
   });
 });
 
+/** A fetch that answers by URL (first matching fragment wins); anything else is a 404. */
+function routedFetch(routes: ReadonlyArray<readonly [string, unknown]>) {
+  return vi.fn(async (input?: RequestInfo | URL, _init?: RequestInit) => {
+    const url = String(input);
+    const hit = routes.find(([fragment]) => url.includes(fragment));
+    if (!hit) return new Response(JSON.stringify({ error_code: "NOT_FOUND" }), { status: 404 });
+    return new Response(JSON.stringify(hit[1]), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+}
+
+const TREE_TOAN_12 = {
+  versions: [
+    {
+      id: "ver-toan-12",
+      code: "kntt-toan-12",
+      title: "Toán 12 — Kết nối tri thức",
+      subject_code: "MATH",
+      grade_level: 12,
+      nodes: [
+        { id: "ch-6", code: "c6", title: "Chương 6: Xác suất có điều kiện", parent_id: null, sort_order: 6 },
+        { id: "les-19", code: "c6.b19", title: "Bài 19: Công thức Bayes", parent_id: "ch-6", sort_order: 2 },
+        { id: "les-18", code: "c6.b18", title: "Bài 18: Xác suất có điều kiện", parent_id: "ch-6", sort_order: 1 },
+        { id: "ch-7", code: "c7", title: "Chương 7: Tích phân", parent_id: null, sort_order: 7 },
+      ],
+    },
+    { id: "ver-li-10", code: "kntt-vat-li-10", title: "Vật lí 10", subject_code: "PHYSICS", grade_level: 10, nodes: [] },
+  ],
+};
+
+const LESSONS = {
+  items: [
+    {
+      id: "c-1", slug: "bayes-dang-1", title: "Dạng 1: Xét nghiệm y sinh", content_type: "LESSON", access_tier: "FREE",
+      curriculum_node_id: "les-19", primary_taxonomy_node_id: "tax-bayes-1",
+    },
+    {
+      id: "c-2", slug: "bayes-dang-2", title: "Dạng 2: Dây chuyền sản xuất", content_type: "LESSON", access_tier: "FREE",
+      curriculum_node_id: "les-19", primary_taxonomy_node_id: "tax-bayes-2",
+    },
+    {
+      id: "c-0", slug: "xac-suat-dk", title: "Xác suất có điều kiện cơ bản", content_type: "LESSON", access_tier: "FREE",
+      curriculum_node_id: "les-18", primary_taxonomy_node_id: "tax-dk",
+    },
+    {
+      id: "c-pro", slug: "bayes-pro", title: "Chuyên đề PRO", content_type: "LESSON", access_tier: "STUDENT_PRO",
+      curriculum_node_id: "les-19", primary_taxonomy_node_id: "tax-bayes-1",
+    },
+  ],
+  next_cursor: null,
+  has_more: false,
+};
+
+function questionPayload(qId: string, answer: { correct_answer: unknown; solution_summary: string | null }) {
+  return {
+    question: {
+      id: qId,
+      stable_code: "SYS-SEED-88",
+      item_type: "SINGLE_CHOICE",
+      difficulty_level: "VD",
+      exam_framework_tags: ["THPTQG_2025"],
+      publication_status: "PUBLISHED",
+      visibility_scope: "SYSTEM_PUBLIC",
+      curriculum_node_id: "les-19",
+      primary_taxonomy_node_id: "tax-bayes-2",
+    },
+    shown_version: {
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccc88",
+      version_no: 1,
+      stem: { text: "Tính $P(A \\mid B)$ biết $\\href{javascript:alert(1)}{x}$ và $P(A)=0.4$." },
+      options: [
+        { key: "A", text: "$\\frac{7}{10}$" },
+        { key: "B", text: "$\\frac{1}{2}$" },
+        { key: "C", text: "$\\frac{3}{5}$" },
+        { key: "D", text: "$\\frac{2}{5}$" },
+      ],
+    },
+    stimulus: null,
+    ...answer,
+  };
+}
+
 describe("Programmatic SEO Question Page (/cau-hoi/[id])", () => {
-  it("renders public question with XSS-safe KaTeX, QAPage JSON-LD, conversion CTA to /hoc-lieu, and Zero Answer Leak", async () => {
-    const qId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa88";
-    const fetchMock = vi.fn(async (_input?: RequestInfo | URL, _init?: RequestInit) => {
-      return new Response(
-        JSON.stringify({
-          question: {
-            id: qId,
-            stable_code: "THPT_BAYES_SEO_88",
-            item_type: "SINGLE_CHOICE",
-            difficulty_level: "VD",
-            exam_framework_tags: ["THPTQG_2025", "CONG_THUC_BAYES"],
-            publication_status: "PUBLISHED",
-            visibility_scope: "SYSTEM_PUBLIC",
-          },
-          shown_version: {
-            id: "cccccccc-cccc-4ccc-8ccc-cccccccccc88",
-            version_no: 1,
-            stem: {
-              text: "Tính $P(A \\mid B)$ biết $\\href{javascript:alert(1)}{x}$ và $P(A)=0.4$.",
-            },
-            options: [
-              { key: "A", text: "$\\frac{7}{10}$" },
-              { key: "B", text: "$\\frac{1}{2}$" },
-              { key: "C", text: "$\\frac{3}{5}$" },
-              { key: "D", text: "$\\frac{2}{5}$" },
-            ],
-          },
-          topic_slug: "cong-thuc-bayes",
-          topic_name: "Công thức Bayes (Toán 12)",
+  it("renders the FREE answer box, QAPage acceptedAnswer, a BreadcrumbList and the real lesson of the topic", async () => {
+    const qId = "dddddddd-dddd-4ddd-8ddd-dddddddddd88";
+    const fetchMock = routedFetch([
+      [
+        `/api/v1/questions/published/${qId}`,
+        questionPayload(qId, {
+          correct_answer: { correct_option: "B" },
+          solution_summary: "Ta có $P(B) = 0{,}38$.\nVậy $P(A \\mid B) = \\frac{1}{2}$.",
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    });
+      ],
+      ["/api/v1/content/published", LESSONS],
+      ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     const meta = await generateQuestionMetadata({ params: Promise.resolve({ id: qId }) });
-    expect(String(meta.title)).toContain("THPT_BAYES_SEO_88");
+    expect(String(meta.title)).toContain("Đáp án & lời giải");
+    expect(String(meta.description)).toContain("Tính $P(A");
 
-    const element = await PublicQuestionPage({ params: Promise.resolve({ id: qId }) });
-    const { container } = render(element);
-
+    const { container } = render(await PublicQuestionPage({ params: Promise.resolve({ id: qId }) }));
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining(`/api/v1/questions/published/${qId}`),
       expect.objectContaining({ next: { revalidate: 300 } }),
     );
-    const firstQuestionCallInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    const questionHeaders = (firstQuestionCallInit?.headers ?? {}) as Record<string, string>;
-    expect(questionHeaders.Authorization ?? questionHeaders.authorization).toBeUndefined();
+    for (const call of fetchMock.mock.calls) {
+      const headers = ((call[1] as RequestInit | undefined)?.headers ?? {}) as Record<string, string>;
+      expect(headers.Authorization ?? headers.authorization).toBeUndefined();
+    }
 
-    expect(screen.getByTestId("cau-hoi-seo-main").textContent).toContain("THPT_BAYES_SEO_88");
     expect(screen.getByTestId("cau-hoi-option-A")).toBeTruthy();
-    expect(screen.getByTestId("cau-hoi-option-D")).toBeTruthy();
-    expect(screen.getByTestId("cau-hoi-cta-hoc-lieu").getAttribute("href")).toBe(
-      "/hoc-lieu/cong-thuc-bayes",
-    );
-    expect(screen.getByTestId("cau-hoi-cta-hoc-lieu").textContent).toContain(
-      "Làm ngay đề luyện tập cùng chuyên đề này",
-    );
+    expect(screen.getByTestId("cau-hoi-answer-box")).toBeTruthy();
+    expect(screen.getByTestId("cau-hoi-correct-answer").textContent).toContain("B");
+    expect(screen.getByTestId("cau-hoi-solution").textContent).toContain("Ta có");
+    // the lesson of the question's own Dạng (taxonomy node), not a guessed Bayes page
+    expect(screen.getByTestId("cau-hoi-cta-hoc-lieu").getAttribute("href")).toBe("/hoc-lieu/bayes-dang-2");
+    expect(screen.getByTestId("cau-hoi-topic-link").textContent).toBe("Dạng 2: Dây chuyền sản xuất");
+    expect(container.innerHTML).not.toContain("/hoc-lieu/cong-thuc-bayes");
 
     // XSS blocked inside SafeKatexText
     expect(container.querySelector('[data-katex-blocked="true"]')).toBeTruthy();
     expect(container.innerHTML).not.toContain("javascript:alert(1)");
 
-    // QAPage JSON-LD
-    const ldScript = container.querySelector('script[type="application/ld+json"]');
-    const qaLd = JSON.parse(ldScript!.textContent || "{}") as {
-      "@type": string;
-      mainEntity: { "@type": string; answerCount: number };
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
+      "@graph": Array<Record<string, unknown>>;
     };
-    expect(qaLd["@type"]).toBe("QAPage");
-    expect(qaLd.mainEntity["@type"]).toBe("Question");
-    expect(qaLd.mainEntity.answerCount).toBe(0);
+    const qa = ld["@graph"].find((g) => g["@type"] === "QAPage") as {
+      mainEntity: { answerCount: number; acceptedAnswer?: { "@type": string; text: string } };
+    };
+    expect(qa.mainEntity.answerCount).toBe(1);
+    expect(qa.mainEntity.acceptedAnswer?.["@type"]).toBe("Answer");
+    expect(qa.mainEntity.acceptedAnswer?.text).toContain("Đáp án: B.");
+    const crumbs = ld["@graph"].find((g) => g["@type"] === "BreadcrumbList") as {
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    expect(crumbs.itemListElement.map((i) => i.item.replace(/^https?:\/\/[^/]+/, ""))).toEqual([
+      "/",
+      "/cau-hoi",
+      "/hoc-lieu/bayes-dang-2",
+      `/cau-hoi/${qId}`,
+    ]);
   });
 
-  it("renders friendly empty/404 fallback state when question is not found", async () => {
+  it("shows no answer box and answerCount 0 while the answer is locked (in an open exam)", async () => {
+    const qId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01";
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ detail: "not found" }), { status: 404 })),
+      routedFetch([
+        [`/api/v1/questions/published/${qId}`, questionPayload(qId, { correct_answer: null, solution_summary: null })],
+        ["/api/v1/content/published", LESSONS],
+        ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
+      ]),
     );
+    const { container } = render(await PublicQuestionPage({ params: Promise.resolve({ id: qId }) }));
+    expect(screen.queryByTestId("cau-hoi-answer-box")).toBeNull();
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
+      "@graph": Array<{ "@type": string; mainEntity?: { answerCount: number; acceptedAnswer?: unknown } }>;
+    };
+    const qa = ld["@graph"].find((g) => g["@type"] === "QAPage")!;
+    expect(qa.mainEntity?.answerCount).toBe(0);
+    expect(qa.mainEntity?.acceptedAnswer).toBeUndefined();
+  });
 
-    const meta = await generateQuestionMetadata({
-      params: Promise.resolve({ id: "missing-question-404" }),
+  it("answers a real HTTP 404 (notFound) for an unknown question, a 5xx for an outage, and no Bayes demo", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "not found" }), { status: 404 })));
+    await expect(PublicQuestionPage({ params: Promise.resolve({ id: "demo-q-bayes-1" }) })).rejects.toMatchObject({
+      digest: expect.stringContaining("404"),
     });
-    expect(String(meta.title)).toContain("Không tìm thấy");
-
-    const element = await PublicQuestionPage({
-      params: Promise.resolve({ id: "missing-question-404" }),
+    await expect(generateQuestionMetadata({ params: Promise.resolve({ id: "missing" }) })).rejects.toMatchObject({
+      digest: expect.stringContaining("404"),
     });
-    render(element);
-    expect(screen.getByTestId("cau-hoi-not-found")).toBeTruthy();
-    expect(screen.getByTestId("cau-hoi-fallback-study-link").getAttribute("href")).toBe(
-      "/hoc-lieu/cong-thuc-bayes",
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("ECONNREFUSED");
+      }),
     );
+    await expect(PublicQuestionPage({ params: Promise.resolve({ id: "any" }) })).rejects.toThrow(/unavailable/);
   });
 });
 
@@ -443,7 +524,8 @@ describe("robots.ts & sitemap.ts", () => {
     expect(urls.some((u) => u.endsWith("/cau-hoi"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/mon/toan-12"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/mon/hoa-hoc-12"))).toBe(true);
-    expect(urls.some((u) => u.endsWith("/hoc-lieu/cong-thuc-bayes"))).toBe(true);
+    // no made-up URL: a lesson or question is listed only when the backend lists it (a fake one would be a 404)
+    expect(urls.some((u) => u.endsWith("/hoc-lieu/cong-thuc-bayes"))).toBe(false);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/ham-so-bac-ba-luyen-thi"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/tich-phan-co-ban-toan-12"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/bo-de-pro-tra-phi"))).toBe(false);
@@ -494,9 +576,9 @@ describe("robots.ts & sitemap.ts", () => {
     const partialEntries = await sitemap();
     const partialUrls = partialEntries.map((e) => e.url);
     expect(partialUrls.some((u) => u.endsWith("/hoc-lieu/dao-ham-toan-11"))).toBe(true);
-    expect(partialUrls.some((u) => u.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(true);
+    expect(partialUrls.some((u) => u.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(false);
 
-    // Full offline fallback still emits core SEO slugs without throwing
+    // Full outage: the indexes and the six SGK subject pages, nothing invented, and no throw
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -504,8 +586,9 @@ describe("robots.ts & sitemap.ts", () => {
       }),
     );
     const offlineEntries = await sitemap();
-    expect(offlineEntries.some((e) => e.url.endsWith("/hoc-lieu/cong-thuc-bayes"))).toBe(true);
-    expect(offlineEntries.some((e) => e.url.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(true);
+    expect(offlineEntries.some((e) => e.url.endsWith("/hoc-lieu/mon/toan-12"))).toBe(true);
+    expect(offlineEntries.some((e) => e.url.endsWith("/hoc-lieu/cong-thuc-bayes"))).toBe(false);
+    expect(offlineEntries.some((e) => e.url.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(false);
   });
 });
 
@@ -578,56 +661,89 @@ describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Fig
     expect(ld["@graph"].some((n) => n["@type"] === "CollectionPage")).toBe(true);
   });
 
-  it("renders /cau-hoi SSR directory with type/difficulty filters, CollectionPage JSON-LD, and offline fallback", async () => {
-    const fetchMock = vi.fn(async (_input?: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(
-        JSON.stringify({
-          items: [
-            {
-              id: "q-1",
-              stable_code: "MATH12_VD_01",
-              item_type: "SINGLE_CHOICE",
-              difficulty_level: "VD",
-              created_at: "2026-11-18T00:00:00Z",
-            },
-            {
-              id: "q-2",
-              stable_code: "MATH12_TH_02",
-              item_type: "CLUSTER_TRUE_FALSE",
-              difficulty_level: "TH",
-              created_at: "2026-11-19T00:00:00Z",
-            },
-          ],
-          next_cursor: null,
-          has_more: false,
-          limit: 500,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+  it("renders /cau-hoi with backend filters, stem excerpts, topic labels, CollectionPage JSON-LD and cursor pages", async () => {
+    const page1 = {
+      items: [
+        {
+          id: "q-1", stable_code: "SYS-SEED-1", item_type: "SINGLE_CHOICE", difficulty_level: "VD",
+          stem_excerpt: "Cho hàm số $y = x^3 - 3x$. Số điểm cực trị là", curriculum_node_id: "les-19",
+          primary_taxonomy_node_id: "tax-bayes-1",
+        },
+      ],
+      next_cursor: "CUR2.sig",
+      has_more: true,
+      limit: 30,
+    };
+    const fetchMock = vi.fn(async (input?: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/curriculum/public/tree")) return new Response(JSON.stringify(TREE_TOAN_12));
+      if (url.includes("/api/v1/questions/published")) return new Response(JSON.stringify(page1));
+      return new Response("{}", { status: 404 });
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const meta = await generateQuestionDirectoryMetadata();
     expect(String(meta.title)).toContain("Ngân hàng câu hỏi");
-
-    const element = await PublicQuestionDirectoryPage({
-      searchParams: Promise.resolve({ type: "SINGLE_CHOICE", difficulty: "VD" }),
+    expect(meta.robots).toBeUndefined();
+    const filteredMeta = await generateQuestionDirectoryMetadata({
+      searchParams: Promise.resolve({ type: "SINGLE_CHOICE" }),
     });
-    const { container } = render(element);
+    expect(filteredMeta.robots).toEqual({ index: false, follow: true });
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/api/v1/questions/published?limit=500"),
-      expect.objectContaining({ next: { revalidate: 300 } }),
+    const { container } = render(
+      await PublicQuestionDirectoryPage({ searchParams: Promise.resolve({ type: "SINGLE_CHOICE", difficulty: "VD" }) }),
     );
-    expect(screen.getByTestId("cau-hoi-card-q-1")).toBeTruthy();
-    expect(screen.queryByTestId("cau-hoi-card-q-2")).toBeNull();
-    expect(screen.getByTestId("cau-hoi-count").textContent).toBe("1");
+    // the filters run in the backend (whole bank), not on one page
+    const questionCall = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes("/questions/published"))!;
+    expect(questionCall).toContain("item_type=SINGLE_CHOICE");
+    expect(questionCall).toContain("difficulty_level=VD");
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/v1/questions/published?"),
+      expect.objectContaining({ next: { revalidate: 300 } }));  // prettier-ignore
 
-    const ldScript = container.querySelector('script[type="application/ld+json"]');
-    const ld = JSON.parse(ldScript!.textContent || "{}") as {
+    expect(screen.getByTestId("cau-hoi-card-q-1").textContent).toContain("Số điểm cực trị");
+    expect(screen.getByTestId("cau-hoi-topic-q-1").textContent).toBe("Toán 12 · Bài 19: Công thức Bayes");
+    const next = screen.getByTestId("cau-hoi-page-next").getAttribute("href")!;
+    expect(next).toContain("cursor=CUR2.sig");
+    expect(next).toContain("type=SINGLE_CHOICE");
+    expect(screen.queryByTestId("cau-hoi-page-previous")).toBeNull();
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
       "@graph": Array<{ "@type": string }>;
     };
     expect(ld["@graph"].some((n) => n["@type"] === "CollectionPage")).toBe(true);
+    expect(ld["@graph"].some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
+    cleanup();
+
+    // page 3 reached through page 2: "Trang trước" goes back to page 2, then page 2 back to page 1
+    render(await PublicQuestionDirectoryPage({ searchParams: Promise.resolve({ cursor: "CUR3.sig", trail: "CUR2.sig" }) }));
+    const previous = new URL(screen.getByTestId("cau-hoi-page-previous").getAttribute("href")!, "https://x.test");
+    expect(previous.searchParams.get("cursor")).toBe("CUR2.sig");
+    expect(previous.searchParams.get("trail")).toBeNull();
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("cursor=CUR3.sig"))).toBe(true);
+  });
+
+  it("falls back to the first page for an expired cursor (422) and answers 5xx for an outage", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input?: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("cursor=")) return new Response("{}", { status: 422 });
+        if (url.includes("/questions/published")) {
+          return new Response(JSON.stringify({ items: [], next_cursor: null, has_more: false }));
+        }
+        return new Response(JSON.stringify({ versions: [] }));
+      }),
+    );
+    render(await PublicQuestionDirectoryPage({ searchParams: Promise.resolve({ cursor: "OLD.sig" }) }));
+    expect(screen.getByTestId("cau-hoi-directory-empty")).toBeTruthy();
+    expect(screen.queryByTestId("cau-hoi-page-previous")).toBeNull();
+    cleanup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("down");
+      }),
+    );
+    await expect(PublicQuestionDirectoryPage({})).rejects.toThrow(/unavailable/);
   });
 
   it("renders GROUP_STEM stimulus and SSR public figure <img> pointing to /api/v1/questions/published/{id}/assets/{assetId}", async () => {
@@ -687,102 +803,109 @@ describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Fig
     ).toBe(false);
   });
 
-  it("renders /hoc-lieu/mon/[code] SSR subject landing page from public curriculum tree + FREE content without auth", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes("/api/v1/curriculum/public/tree")) {
-        return new Response(
-          JSON.stringify({
-            versions: [
-              {
-                id: "ver-math-12",
-                code: "KNTT_MATH_12",
-                title: "Toán 12 — SGK Kết nối tri thức (Live)",
-                subject_code: "MATH",
-                grade_level: 12,
-                nodes: [
-                  { id: "ch1", code: "C01", title: "Chương I. Đạo hàm & Khảo sát hàm số", parent_id: null, sort_order: 1 },
-                  { id: "b1", code: "C01_B01", title: "Bài 1. Tính đơn điệu của hàm số", parent_id: "ch1", sort_order: 1 },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (url.includes("/api/v1/content/published")) {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: "c1",
-                slug: "ham-so-toan-12",
-                title: "Khảo sát hàm số Toán 12",
-                content_type: "LESSON",
-                access_tier: "FREE",
-              },
-              {
-                id: "c-pro",
-                slug: "de-vip-toan-12",
-                title: "Đề VIP Toán 12",
-                content_type: "EXAM_SET",
-                access_tier: "PRO",
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response("{}", { status: 404 });
-    });
+  it("renders /hoc-lieu/mon/[code] from the real SGK tree with crawlable lesson links and no other subject's lessons", async () => {
+    const fetchMock = routedFetch([
+      ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
+      ["/api/v1/content/published", {
+        ...LESSONS,
+        items: [
+          ...LESSONS.items,
+          // a lesson of another subject (its node is not in Toán 12): never shown here, whatever its title says
+          { id: "c-li", slug: "toan-12-dong-luc-hoc", title: "Toán 12 động lực học", content_type: "LESSON",
+            access_tier: "FREE", curriculum_node_id: "node-of-vat-li", primary_taxonomy_node_id: null },
+        ],
+      }],
+    ]);  // prettier-ignore
     vi.stubGlobal("fetch", fetchMock);
 
-    const meta = await generateSubjectCurriculumMetadata({
-      params: Promise.resolve({ code: "toan-12" }),
-    });
+    const meta = await generateSubjectCurriculumMetadata({ params: Promise.resolve({ code: "toan-12" }) });
     expect(String(meta.title)).toContain("Toán 12");
+    expect(meta.alternates?.canonical).toBe("/hoc-lieu/mon/toan-12");
 
-    const element = await SubjectCurriculumSeoPage({
-      params: Promise.resolve({ code: "toan-12" }),
-    });
-    const { container } = render(element);
-
-    expect(screen.getByTestId("mon-seo-main").textContent).toContain("Toán 12 — SGK Kết nối tri thức (Live)");
-    expect(screen.getByTestId("mon-chapter-C01").textContent).toContain("Bài 1. Tính đơn điệu của hàm số");
-    expect(screen.getByTestId("mon-content-card-ham-so-toan-12")).toBeTruthy();
-    expect(screen.queryByTestId("mon-content-card-de-vip-toan-12")).toBeNull();
+    const { container } = render(await SubjectCurriculumSeoPage({ params: Promise.resolve({ code: "toan-12" }) }));
+    expect(screen.getByTestId("mon-seo-main").textContent).toContain("Toán 12 — Kết nối tri thức");
+    // Bài 19 links to its first lesson and lists each Dạng; Bài 18 to its own; the chapter without lessons says so
+    const bai19 = screen.getByTestId("mon-lesson-les-19");
+    const hrefs = Array.from(bai19.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/hoc-lieu/bayes-dang-1", "/hoc-lieu/bayes-dang-1", "/hoc-lieu/bayes-dang-2"]);
+    expect(screen.getByTestId("mon-lesson-les-18").querySelector("a")?.getAttribute("href")).toBe("/hoc-lieu/xac-suat-dk");
+    expect(screen.getByTestId("mon-chapter-c7").textContent).toContain("Đang cập nhật");
+    expect(container.innerHTML).not.toContain("bayes-pro");
+    expect(container.innerHTML).not.toContain("toan-12-dong-luc-hoc");
+    // Bài 18 comes before Bài 19 (sort_order), whatever order the tree lists them in
+    const lessonOrder = Array.from(container.querySelectorAll('[data-testid^="mon-lesson-"]')).map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    expect(lessonOrder).toEqual(["mon-lesson-les-18", "mon-lesson-les-19"]);
 
     for (const [, init] of fetchMock.mock.calls) {
       const headers = ((init as RequestInit | undefined)?.headers ?? {}) as Record<string, string>;
       expect(headers.Authorization ?? headers.authorization).toBeUndefined();
     }
-
-    const ldScript = container.querySelector('script[type="application/ld+json"]');
-    const ld = JSON.parse(ldScript!.textContent || "{}") as {
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
       "@graph": Array<{ "@type": string }>;
     };
     expect(ld["@graph"].some((n) => n["@type"] === "CollectionPage")).toBe(true);
   });
 
-  it("handles offline fallback for /hoc-lieu/mon/vat-li-12 and friendly 404 for unknown subject code", async () => {
+  it("answers a real 404 (notFound) for an unknown subject and a 5xx when the tree cannot be read", async () => {
+    vi.stubGlobal("fetch", routedFetch([["/api/v1/curriculum/public/tree", TREE_TOAN_12], ["/api/v1/content/published", LESSONS]]));
+    await expect(SubjectCurriculumSeoPage({ params: Promise.resolve({ code: "mon-khong-ton-tai" }) })).rejects.toMatchObject({
+      digest: expect.stringContaining("404"),
+    });  // prettier-ignore
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
         throw new Error("backend down");
       }),
     );
+    await expect(SubjectCurriculumSeoPage({ params: Promise.resolve({ code: "vat-li-12" }) })).rejects.toThrow(/unavailable/);
+  });
 
-    const fallbackEl = await SubjectCurriculumSeoPage({
-      params: Promise.resolve({ code: "vat-li-12" }),
-    });
-    render(fallbackEl);
-    expect(screen.getByTestId("mon-seo-main").textContent).toContain("Vật lí 12");
-    cleanup();
+  it("builds the lesson page from the real SGK tree: sidebar links, Bài trước / Bài sau, practice questions, breadcrumb", async () => {
+    const fetchMock = routedFetch([
+      ["/api/v1/content/by-slug/bayes-dang-1", {
+        item: { id: "c-1", slug: "bayes-dang-1", content_type: "LESSON", access_tier: "FREE",
+                curriculum_node_id: "les-19", primary_taxonomy_node_id: "tax-bayes-1" },
+        version: { title: "Dạng 1: Xét nghiệm y sinh", summary_md: "Xác suất hậu nghiệm $P(A \\mid B)$.",
+                   blocks: [{ block_order: 0, block_type: "THEORY_SUMMARY", payload_json: { text: "Lý thuyết Bayes" } }] },
+        has_pdf: false,
+      }],
+      ["taxonomy_node_id=tax-bayes-1", {
+        items: [{ id: "q-77", stable_code: "SYS-SEED-77", item_type: "SINGLE_CHOICE", difficulty_level: "TH",
+                  stem_excerpt: "Một xét nghiệm có độ nhạy $0{,}9$" }],
+        next_cursor: null, has_more: false,
+      }],
+      ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
+      ["/api/v1/content/published", LESSONS],
+    ]);  // prettier-ignore
+    vi.stubGlobal("fetch", fetchMock);
 
-    const notFoundEl = await SubjectCurriculumSeoPage({
-      params: Promise.resolve({ code: "mon-khong-ton-tai" }),
-    });
-    render(notFoundEl);
-    expect(screen.getByTestId("mon-not-found")).toBeTruthy();
+    const { container } = render(
+      await StudyDocumentPage({ params: Promise.resolve({ slug: "bayes-dang-1" }), searchParams: Promise.resolve({}) }),
+    );
+    // the sidebar is the subject's own tree, every published lesson a real link; no Bayes demo tree
+    const sidebar = screen.getByTestId("workspace1-curriculum-sidebar");
+    expect(sidebar.textContent).toContain("Chương 6: Xác suất có điều kiện");
+    expect(sidebar.textContent).not.toContain("Phân xưởng sản xuất nhiều dây chuyền");
+    expect(screen.getByTestId("study-tree-link-content-c-2").getAttribute("href")).toBe("/hoc-lieu/bayes-dang-2");
+    expect(screen.getByTestId("study-tree-link-content-c-1").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("study-tree-empty-ch-7").textContent).toContain("Chưa có nội dung");
+    // Bài trước / Bài sau in SGK order (Bài 18 before Bài 19), and the subject page
+    expect(screen.getByTestId("lesson-nav-previous").getAttribute("href")).toBe("/hoc-lieu/xac-suat-dk");
+    expect(screen.getByTestId("lesson-nav-next").getAttribute("href")).toBe("/hoc-lieu/bayes-dang-2");
+    expect(screen.getByTestId("lesson-nav-subject").getAttribute("href")).toBe("/hoc-lieu/mon/toan-12");
+    // the practice column holds the real questions of the Dạng, linked to their pages, not the 4 Bayes samples
+    expect(screen.getByTestId("lesson-question-q-77").querySelector("a")?.getAttribute("href")).toBe("/cau-hoi/q-77");
+    expect(screen.queryByTestId("workspace1-practice-tabs")).toBeNull();
+    expect(container.textContent).not.toContain("Câu trắc nghiệm 1");
+    // BreadcrumbList position 2 is the subject page, never /hoc-lieu/cong-thuc-bayes
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
+      "@graph": Array<{ "@type": string; itemListElement?: Array<{ position: number; item: string; name: string }> }>;
+    };
+    const crumbs = ld["@graph"].find((g) => g["@type"] === "BreadcrumbList")!.itemListElement!;
+    expect(crumbs[1]?.item).toMatch(/\/hoc-lieu\/mon\/toan-12$/);
+    expect(crumbs[1]?.name).toBe("Toán 12");
+    expect(JSON.stringify(ld)).not.toContain("cong-thuc-bayes");
   });
 });
