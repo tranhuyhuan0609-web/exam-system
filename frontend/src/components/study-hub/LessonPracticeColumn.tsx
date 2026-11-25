@@ -2,7 +2,6 @@
 
 import React, { useMemo, useState } from "react";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
-import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { evaluateClusterTrueFalseState, validateShortNumericInput } from "@/lib/exam-input-policy";
 import type { LessonNeighbors, PublishedQuestionEntry } from "@/lib/public-seo";
 import { buildInteractivePracticeTabs, type PracticeTabType } from "@/lib/workspace1-study-hub";
@@ -253,14 +252,14 @@ export function LessonPracticeColumn({
               </div>
               <h2 className="mt-2 text-base font-bold text-slate-900">{block.title}</h2>
               <div className="mt-2 text-sm leading-relaxed text-slate-800">
-                <SafeKatexText text={block.content} />
+                <QuestionContent text={block.content} kind="explanation" />
               </div>
 
               {block.steps && block.steps.length > 0 && (
                 <ol className="mt-3 space-y-1.5 pl-1 text-sm text-slate-800">
                   {block.steps.map((step, idx) => (
                     <li key={idx} className="rounded-lg bg-white/80 px-3 py-2 ring-1 ring-indigo-100">
-                      <SafeKatexText text={step} />
+                      <QuestionContent text={step} kind="explanation" />
                     </li>
                   ))}
                 </ol>
@@ -283,7 +282,7 @@ export function LessonPracticeColumn({
                       data-testid={`worked-solution-${block.id}`}
                       className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 text-sm text-slate-800"
                     >
-                      <SafeKatexText text={block.solutionContent} />
+                      <QuestionContent text={block.solutionContent} kind="explanation" />
                     </div>
                   )}
                 </div>

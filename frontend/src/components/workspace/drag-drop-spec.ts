@@ -28,3 +28,4 @@ export function resolveDragDropSpec(stem: unknown): DragDropSpec | null {
   if (bank.length === 0 || slots.length === 0) return null;
   return { kind, bank, slots };
 }
+

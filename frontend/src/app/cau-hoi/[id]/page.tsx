@@ -180,7 +180,8 @@ export async function generateMetadata({ params }: PublicQuestionPageProps): Pro
   const { id } = await params;
   const { payload } = await loadQuestionPage(id);
   const stemText = payload.shown_version.stem?.text ?? "";
-  const snippet = toPlainSnippet(stemText, 110, "Câu hỏi luyện thi THPTQG");
+  const rawSnippet = toPlainSnippet(stemText, 110, "Câu hỏi luyện thi THPTQG");
+  const snippet = rawSnippet.replace(/\$\$|\\\[|\\\]|\\\(|\\\)|(?<!\\)\$/g, "");
   const hasAnswer = Boolean(payload.correct_answer || payload.solution_summary);
   const title = `${snippet}${hasAnswer ? " — Đáp án & lời giải" : ""} | H2Edu`;
   const description = toPlainSnippet(stemText, 165, "Câu hỏi luyện thi chuẩn THPTQG 2025 trên H2Edu.");

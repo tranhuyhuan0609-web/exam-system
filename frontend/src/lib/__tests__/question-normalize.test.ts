@@ -47,8 +47,11 @@ describe("question-normalize", () => {
     );
   });
 
-  it("handles empty input and combined legacy quirks cleanly", () => {
+  it("handles empty input, inline markdown headings, and combined legacy quirks cleanly", () => {
     expect(normalizeQuestionText("")).toBe("");
+    expect(normalizeQuestionStem("Lặp lại phép cộng. ### Quy tắc nhân")).toBe(
+      "Lặp lại phép cộng.\n\n### Quy tắc nhân",
+    );
     expect(
       normalizeQuestionStem("Câu 1: [[FIG_P1_0]] Cho $x \\neq 0$.\\r\\nTìm $\\lim_{x \\to 0}$.[[FIG_P1_1]]"),
     ).toBe("Câu 1: Cho $x \\neq 0$.\nTìm $\\lim_{x \\to 0}$.");

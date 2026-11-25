@@ -23,6 +23,7 @@ export function normalizeQuestionText(raw: string): string {
     .replace(FIGURE_TAG_PATTERN, (_match, before: string, after: string) =>
       before.length > 0 && after.length > 0 ? " " : "",
     )
+    .replace(/([.!?:\n])\s*(#{2,4}\s+)/g, "$1\n\n$2")
     .replace(EXCESS_BLANK_LINES_PATTERN, "\n\n")
     .trim();
 }
