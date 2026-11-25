@@ -31,10 +31,13 @@ export interface EnterExamByCodeShellProps {
   readonly fetchFn?: typeof fetch;
   readonly apiBase?: string;
   readonly onOpenAttempt?: (attemptId: string) => void;
+  /** Where sign-in brings the learner back (default `/de-thi/<code>`); a public paper passes its "Làm bài" URL. */
+  readonly returnPath?: string;
 }
 
 export function EnterExamByCodeShell({
   code,
+  returnPath,
   fetchFn,
   apiBase = "",
   onOpenAttempt,
@@ -128,7 +131,7 @@ export function EnterExamByCodeShell({
               Mã đề / liên kết: <code className="rounded bg-slate-100 px-2 py-0.5 font-mono">{code}</code>
             </p>
             <Link
-              href={`/dang-nhap?next=${encodeURIComponent(`/de-thi/${code}`)}`}
+              href={`/dang-nhap?next=${encodeURIComponent(returnPath ?? `/de-thi/${code}`)}`}
               className="mt-4 inline-block rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-800"
             >
               Đăng nhập ngay

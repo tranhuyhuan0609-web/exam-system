@@ -59,7 +59,7 @@ class ContentBlock(Base):
     __table_args__ = (
         CheckConstraint(
             "block_type IN ('THEORY_SUMMARY', 'FORMULA_BOX', 'METHOD_STEPS', 'TIP_WARNING', "
-            "'WORKED_EXAMPLE', 'INTERACTIVE_QUESTION_EMBED', 'HTML_TABLE')",
+            "'WORKED_EXAMPLE', 'INTERACTIVE_QUESTION_EMBED', 'HTML_TABLE', 'TEXTBOOK_EXERCISE_QA')",
             name="ck_content_blocks_block_type",
         ),
         UniqueConstraint("content_version_id", "block_order", name="uq_content_blocks_content_version_id_block_order"),

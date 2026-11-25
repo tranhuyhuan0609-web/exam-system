@@ -4,7 +4,9 @@
 (ulp_app_rw: the gate must read the answer), and ends in exactly one of:
 
 * PUBLISHED   every rule passed: the question is VERIFIED / ALLOWED_DERIVATIVE and published (the publish itself
-              writes `question.version.published` to the outbox);
+              writes `question.version.published` to the outbox). A PENDING_REVIEW question of crawled or
+              self-declared origin (CRW-, PDF-, SIM-, LEG-) is VERIFIED only and goes to REVIEW with
+              RIGHTS_PENDING_REVIEW: the gate never grants such rights;
 * REVIEW      a teacher must look (answer conflict, unavailable sandbox, fixable defect): `question.review.required`;
 * QUARANTINED the question is discarded (duplicate of a published one, pure drawing task): `question.quarantined`;
 * SKIPPED     nothing to do (unknown version, already published or frozen).
@@ -56,6 +58,7 @@ from app.modules.questions.public import (
 )
 
 PUBLISHED = "PUBLISHED"
+RIGHTS_PENDING_REVIEW = "RIGHTS_PENDING_REVIEW"  # verified, held for a rights decision
 QUARANTINED = "QUARANTINED"
 REVIEW_REQUIRED = "REVIEW"
 SKIPPED = "SKIPPED"
@@ -243,6 +246,17 @@ async def run_gate(
     )
     if failures:
         return await _decide(session, snapshot, verdict=REVIEW_REQUIRED, codes=failures,
+                             correlation_id=correlation_id, causation_id=causation_id)  # fmt: skip
+
+    if snapshot.rights_held:
+        # every quality check passed, but the rights of a crawled / self-declared question are a person's decision:
+        # VERIFIED, rights left PENDING_REVIEW, not published, and a review task says why
+        report = await validate_question_version(session, snapshot.version_id)
+        if not report.valid:
+            return await _decide(session, snapshot, verdict=REVIEW_REQUIRED, codes=(f"INVALID:{report.code}",),
+                                 correlation_id=correlation_id, causation_id=causation_id)  # fmt: skip
+        await mark_verified(session, snapshot.question_id, clear_rights=False)
+        return await _decide(session, snapshot, verdict=REVIEW_REQUIRED, codes=(RIGHTS_PENDING_REVIEW,),
                              correlation_id=correlation_id, causation_id=causation_id)  # fmt: skip
 
     try:

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PublicQuestionDirectoryPage, {
@@ -19,10 +19,11 @@ import StudyDocumentPage, {
   generateMetadata as generateStudyMetadata,
 } from "@/app/hoc-lieu/[slug]/page";
 import robots from "@/app/robots";
-import sitemap from "@/app/sitemap";
+import sitemap, { generateSitemaps } from "@/app/sitemap";
 import { StudyHubShell } from "@/components/study-hub/StudyHubShell";
 import { createDemoStudyDocument } from "@/components/study-hub/types";
 import { buildSessionFromRawToken, clearAuthSession, setAuthSession } from "@/lib/auth-client";
+import { questionHref } from "@/lib/public-seo-links";
 
 function encodeFakeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
@@ -224,6 +225,20 @@ function routedFetch(routes: ReadonlyArray<readonly [string, unknown]>) {
   });
 }
 
+/** Every entry of every sitemap shard (what a crawler reads through robots.txt). */
+async function allSitemapEntries() {
+  const ids = await generateSitemaps();
+  const shards = await Promise.all(ids.map(({ id }) => sitemap({ id })));
+  return shards.flat();
+}
+
+/** The [id] route param of a question's canonical URL (/cau-hoi/<slug>-<uuid>). */
+function questionParam(id: string, stem: string): string {
+  return decodeURIComponent(questionHref(id, stem).slice("/cau-hoi/".length));
+}
+
+const QUESTION_STEM = "Tính $P(A \\mid B)$ biết $\\href{javascript:alert(1)}{x}$ và $P(A)=0.4$.";
+
 const TREE_TOAN_12 = {
   versions: [
     {
@@ -282,7 +297,7 @@ function questionPayload(qId: string, answer: { correct_answer: unknown; solutio
     shown_version: {
       id: "cccccccc-cccc-4ccc-8ccc-cccccccccc88",
       version_no: 1,
-      stem: { text: "Tính $P(A \\mid B)$ biết $\\href{javascript:alert(1)}{x}$ và $P(A)=0.4$." },
+      stem: { text: QUESTION_STEM },
       options: [
         { key: "A", text: "$\\frac{7}{10}$" },
         { key: "B", text: "$\\frac{1}{2}$" },
@@ -311,11 +326,19 @@ describe("Programmatic SEO Question Page (/cau-hoi/[id])", () => {
     ]);
     vi.stubGlobal("fetch", fetchMock);
 
-    const meta = await generateQuestionMetadata({ params: Promise.resolve({ id: qId }) });
+    const param = questionParam(qId, QUESTION_STEM);
+    expect(param).toMatch(new RegExp(`^tinh-p-a-.*-${qId}$`));
+    const meta = await generateQuestionMetadata({ params: Promise.resolve({ id: param }) });
     expect(String(meta.title)).toContain("Đáp án & lời giải");
     expect(String(meta.description)).toContain("Tính $P(A");
+    expect(meta.alternates?.canonical).toBe(`/cau-hoi/${param}`);
 
-    const { container } = render(await PublicQuestionPage({ params: Promise.resolve({ id: qId }) }));
+    // an old /cau-hoi/<uuid> link is a permanent (308) redirect to the readable URL
+    await expect(PublicQuestionPage({ params: Promise.resolve({ id: qId }) })).rejects.toMatchObject({
+      digest: expect.stringMatching(new RegExp(`/cau-hoi/${param};308`)),
+    });
+
+    const { container } = render(await PublicQuestionPage({ params: Promise.resolve({ id: param }) }));
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining(`/api/v1/questions/published/${qId}`),
       expect.objectContaining({ next: { revalidate: 300 } }),
@@ -354,7 +377,7 @@ describe("Programmatic SEO Question Page (/cau-hoi/[id])", () => {
       "/",
       "/cau-hoi",
       "/hoc-lieu/bayes-dang-2",
-      `/cau-hoi/${qId}`,
+      `/cau-hoi/${param}`,
     ]);
   });
 
@@ -368,7 +391,9 @@ describe("Programmatic SEO Question Page (/cau-hoi/[id])", () => {
         ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
       ]),
     );
-    const { container } = render(await PublicQuestionPage({ params: Promise.resolve({ id: qId }) }));
+    const { container } = render(
+      await PublicQuestionPage({ params: Promise.resolve({ id: questionParam(qId, QUESTION_STEM) }) }),
+    );
     expect(screen.queryByTestId("cau-hoi-answer-box")).toBeNull();
     const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
       "@graph": Array<{ "@type": string; mainEntity?: { answerCount: number; acceptedAnswer?: unknown } }>;
@@ -392,17 +417,32 @@ describe("Programmatic SEO Question Page (/cau-hoi/[id])", () => {
         throw new Error("ECONNREFUSED");
       }),
     );
-    await expect(PublicQuestionPage({ params: Promise.resolve({ id: "any" }) })).rejects.toThrow(/unavailable/);
+    await expect(
+      PublicQuestionPage({ params: Promise.resolve({ id: "cau-hoi-bat-ky-ffffffff-ffff-4fff-8fff-ffffffffff01" }) }),
+    ).rejects.toThrow(/unavailable/);
   });
 });
 
 describe("robots.ts & sitemap.ts", () => {
-  it("generates robots.txt rules allowing public SEO paths and blocking studio/admin/api", () => {
-    const config = robots();
+  it("generates robots.txt rules allowing public SEO paths, blocking studio/admin/api/search and listing every sitemap shard", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("network down");
+      }),
+    );
+    const config = await robots();
     const rules = Array.isArray(config.rules) ? config.rules : [config.rules];
-    expect(rules[0]?.allow).toEqual(expect.arrayContaining(["/", "/hoc-lieu/", "/cau-hoi/"]));
-    expect(rules[0]?.disallow).toEqual(expect.arrayContaining(["/studio/", "/admin/", "/api/"]));
-    expect(String(config.sitemap)).toMatch(/\/sitemap\.xml$/);
+    expect(rules[0]?.allow).toEqual(expect.arrayContaining(["/", "/hoc-lieu/", "/cau-hoi/", "/de-thi"]));
+    expect(rules[0]?.disallow).toEqual(expect.arrayContaining(["/studio/", "/admin/", "/api/", "/tim-kiem"]));
+    const maps = (Array.isArray(config.sitemap) ? config.sitemap : [config.sitemap]).map(String);
+    // generateSitemaps writes no index file: robots.txt names each shard (core, papers, lessons 100+k, questions 1000+k)
+    expect(maps.map((u) => u.replace(/^https?:\/\/[^/]+/, ""))).toEqual([
+      "/sitemap/0.xml",
+      "/sitemap/1.xml",
+      "/sitemap/100.xml",
+      "/sitemap/1000.xml",
+    ]);
   });
 
   it("generates dynamic sitemap.xml via cursor-paginated public content & question endpoints without auth headers", async () => {
@@ -467,6 +507,7 @@ describe("robots.ts & sitemap.ts", () => {
                 {
                   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa99",
                   stable_code: "Q_001",
+                  stem_excerpt: "Hàm số đồng biến trên khoảng nào?",
                   item_type: "SINGLE_CHOICE",
                   difficulty_level: "TH",
                   created_at: "2026-11-18T12:00:00Z",
@@ -500,6 +541,19 @@ describe("robots.ts & sitemap.ts", () => {
         }
       }
 
+      if (url.pathname === "/api/v1/assessments/published") {
+        // the real endpoint's bound: a larger page is a 422
+        if (Number(url.searchParams.get("limit")) > 200) return new Response("{}", { status: 422 });
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "p1", slug: "de-thi-thu-toan-12-de-1", created_at: "2026-11-20T00:00:00Z" }],
+            next_cursor: null,
+            has_more: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       if (url.pathname === "/api/v1/curriculum/public/tree") {
         return new Response(
           JSON.stringify({
@@ -516,7 +570,7 @@ describe("robots.ts & sitemap.ts", () => {
 
     vi.stubGlobal("fetch", fetchMock);
 
-    const entries = await sitemap();
+    const entries = await allSitemapEntries();
     const urls = entries.map((e) => e.url);
 
     // Core fallback + directory indexes + subject pages + both pages of FREE published content and questions (PRO content excluded)
@@ -530,7 +584,11 @@ describe("robots.ts & sitemap.ts", () => {
     expect(urls.some((u) => u.endsWith("/hoc-lieu/tich-phan-co-ban-toan-12"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/bo-de-pro-tra-phi"))).toBe(false);
     expect(urls.some((u) => u.endsWith("/hoc-lieu/bo-de-thptqg-2025-pro"))).toBe(false);
-    expect(urls.some((u) => u.endsWith("/cau-hoi/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa99"))).toBe(true);
+    expect(urls.some((u) => u.endsWith("/cau-hoi/ham-so-dong-bien-tren-khoang-nao-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa99"))).toBe(true);
+    expect(urls.some((u) => u.endsWith("/de-thi"))).toBe(true);
+    expect(urls.some((u) => u.endsWith("/de-thi/de-thi-thu-toan-12-de-1"))).toBe(true);
+    // no URL twice across shards
+    expect(new Set(urls).size).toBe(urls.length);
     expect(urls.some((u) => u.endsWith("/cau-hoi/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02"))).toBe(true);
 
     // Followed pagination on both public endpoints and never sent Authorization header
@@ -573,7 +631,7 @@ describe("robots.ts & sitemap.ts", () => {
       }),
     );
 
-    const partialEntries = await sitemap();
+    const partialEntries = await allSitemapEntries();
     const partialUrls = partialEntries.map((e) => e.url);
     expect(partialUrls.some((u) => u.endsWith("/hoc-lieu/dao-ham-toan-11"))).toBe(true);
     expect(partialUrls.some((u) => u.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(false);
@@ -585,7 +643,7 @@ describe("robots.ts & sitemap.ts", () => {
         throw new Error("network down");
       }),
     );
-    const offlineEntries = await sitemap();
+    const offlineEntries = await allSitemapEntries();
     expect(offlineEntries.some((e) => e.url.endsWith("/hoc-lieu/mon/toan-12"))).toBe(true);
     expect(offlineEntries.some((e) => e.url.endsWith("/hoc-lieu/cong-thuc-bayes"))).toBe(false);
     expect(offlineEntries.some((e) => e.url.endsWith("/cau-hoi/demo-q-bayes-1"))).toBe(false);
@@ -593,72 +651,62 @@ describe("robots.ts & sitemap.ts", () => {
 });
 
 describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Figures", () => {
-  it("renders /hoc-lieu SSR directory with FREE items only, CollectionPage JSON-LD, type filter, and no auth header", async () => {
-    const fetchMock = vi.fn(async (_input?: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(
-        JSON.stringify({
-          items: [
-            {
-              id: "c1",
-              slug: "cong-thuc-bayes",
-              title: "Công thức Bayes Toán 12",
-              content_type: "LESSON",
-              access_tier: "FREE",
-              created_at: "2026-11-18T00:00:00Z",
-            },
-            {
-              id: "c2",
-              slug: "de-thi-thu-thptqg-2025",
-              title: "Đề thi thử THPTQG 2025 PDF",
-              content_type: "DOCUMENT",
-              access_tier: "FREE",
-              created_at: "2026-11-19T00:00:00Z",
-            },
-            {
-              id: "c-pro",
-              slug: "bo-de-vip-pro",
-              title: "Bộ đề VIP PRO",
-              content_type: "EXAM_SET",
-              access_tier: "PRO",
-              created_at: "2026-11-19T00:00:00Z",
-            },
-          ],
-          next_cursor: null,
-          has_more: false,
-          limit: 500,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+  it("renders /hoc-lieu SSR directory: book series, subjects by grade, FREE items only, clean titles, CollectionPage JSON-LD, no auth header", async () => {
+    const fetchMock = routedFetch([
+      ["/api/v1/curriculum/public/tree", TREE_TOAN_12],
+      ["/api/v1/content/published", {
+        items: [
+          { id: "c1", slug: "cong-thuc-bayes", title: "TO 24-ĐỢT 1-Công thức Bayes Toán 12.docx", content_type: "LESSON",
+            access_tier: "FREE", created_at: "2026-11-18T00:00:00Z" },
+          { id: "c2", slug: "de-thi-thu-thptqg-2025", title: "Đề thi thử THPTQG 2025 PDF", content_type: "DOCUMENT",
+            access_tier: "FREE", created_at: "2026-11-19T00:00:00Z" },
+          { id: "c-pro", slug: "bo-de-vip-pro", title: "Bộ đề VIP PRO", content_type: "EXAM_SET",
+            access_tier: "PRO", created_at: "2026-11-19T00:00:00Z" },
+        ],
+        next_cursor: null, has_more: false, limit: 500,
+      }],
+    ]);  // prettier-ignore
     vi.stubGlobal("fetch", fetchMock);
 
-    const meta = await generateStudyDirectoryMetadata();
+    const meta = await generateStudyDirectoryMetadata({});
     expect(String(meta.title)).toContain("Kho học liệu");
+    expect(meta.robots).toBeUndefined();
+    const filteredMeta = await generateStudyDirectoryMetadata({ searchParams: Promise.resolve({ bo: "ctst" }) });
+    expect(filteredMeta.robots).toEqual({ index: false, follow: true });
 
-    const element = await StudyLibraryDirectoryPage({
-      searchParams: Promise.resolve({ type: "LESSON" }),
-    });
-    const { container } = render(element);
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/api/v1/content/published?limit=500"),
-      expect.objectContaining({ next: { revalidate: 300 } }),
-    );
-    const callInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    const headers = (callInit?.headers ?? {}) as Record<string, string>;
-    expect(headers.Authorization ?? headers.authorization).toBeUndefined();
-
-    expect(screen.getByTestId("hoc-lieu-subject-strip").textContent).toContain("Toán 12");
-    expect(screen.getByTestId("hoc-lieu-card-cong-thuc-bayes")).toBeTruthy();
+    const { container } = render(await StudyLibraryDirectoryPage({ searchParams: Promise.resolve({ type: "LESSON" }) }));
+    for (const [, init] of fetchMock.mock.calls) {
+      const headers = ((init as RequestInit | undefined)?.headers ?? {}) as Record<string, string>;
+      expect(headers.Authorization ?? headers.authorization).toBeUndefined();
+    }
+    // KNTT is published; the other two series have no published tree yet
+    expect(screen.getByTestId("hoc-lieu-series").textContent).toContain("Kết nối tri thức");
+    expect(screen.getByTestId("hoc-lieu-series-pending-ctst")).toBeTruthy();
+    expect(screen.getByTestId("hoc-lieu-series-pending-canh-dieu")).toBeTruthy();
+    const subjects = screen.getByTestId("hoc-lieu-subjects");
+    expect(subjects.textContent).toContain("Lớp 12");
+    expect(subjects.querySelector('a[href="/hoc-lieu/mon/toan-12"]')).toBeTruthy();
+    // FREE lessons only, filtered by type, and the Drive batch code / file extension stripped from the title
+    const card = screen.getByTestId("hoc-lieu-card-cong-thuc-bayes");
+    expect(card.textContent).toContain("Công thức Bayes Toán 12");
+    expect(card.textContent).not.toContain("TO 24");
+    expect(card.textContent).not.toContain(".docx");
     expect(screen.queryByTestId("hoc-lieu-card-de-thi-thu-thptqg-2025")).toBeNull();
     expect(screen.queryByTestId("hoc-lieu-card-bo-de-vip-pro")).toBeNull();
-    expect(screen.getByTestId("hoc-lieu-count").textContent).toBe("1");
 
-    const ldScript = container.querySelector('script[type="application/ld+json"]');
-    const ld = JSON.parse(ldScript!.textContent || "{}") as {
+    const ld = JSON.parse(container.querySelector('script[type="application/ld+json"]')!.textContent || "{}") as {
       "@graph": Array<{ "@type": string }>;
     };
     expect(ld["@graph"].some((n) => n["@type"] === "CollectionPage")).toBe(true);
+
+    // a backend outage is a 5xx, never an empty directory
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("backend down");
+      }),
+    );
+    await expect(StudyLibraryDirectoryPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/unavailable/);
   });
 
   it("renders /cau-hoi with backend filters, stem excerpts, topic labels, CollectionPage JSON-LD and cursor pages", async () => {
@@ -786,7 +834,9 @@ describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Fig
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const element = await PublicQuestionPage({ params: Promise.resolve({ id: qId }) });
+    const element = await PublicQuestionPage({
+      params: Promise.resolve({ id: questionParam(qId, "Quan sát đồ thị hàm số $y = f(x)$ ở hình bên.") }),
+    });
     render(element);
 
     expect(screen.getByTestId("cau-hoi-stimulus").textContent).toContain(
@@ -890,13 +940,18 @@ describe("Public SEO Directories (/hoc-lieu, /cau-hoi) & GROUP_STEM / Public Fig
     expect(sidebar.textContent).not.toContain("Phân xưởng sản xuất nhiều dây chuyền");
     expect(screen.getByTestId("study-tree-link-content-c-2").getAttribute("href")).toBe("/hoc-lieu/bayes-dang-2");
     expect(screen.getByTestId("study-tree-link-content-c-1").getAttribute("aria-current")).toBe("page");
+    // compact by default: a chapter without any published lesson is hidden until the reader asks for the full TOC
+    expect(screen.queryByTestId("study-tree-empty-ch-7")).toBeNull();
+    fireEvent.click(screen.getByTestId("tree-only-with-content"));
     expect(screen.getByTestId("study-tree-empty-ch-7").textContent).toContain("Chưa có nội dung");
     // Bài trước / Bài sau in SGK order (Bài 18 before Bài 19), and the subject page
     expect(screen.getByTestId("lesson-nav-previous").getAttribute("href")).toBe("/hoc-lieu/xac-suat-dk");
     expect(screen.getByTestId("lesson-nav-next").getAttribute("href")).toBe("/hoc-lieu/bayes-dang-2");
     expect(screen.getByTestId("lesson-nav-subject").getAttribute("href")).toBe("/hoc-lieu/mon/toan-12");
     // the practice column holds the real questions of the Dạng, linked to their pages, not the 4 Bayes samples
-    expect(screen.getByTestId("lesson-question-q-77").querySelector("a")?.getAttribute("href")).toBe("/cau-hoi/q-77");
+    expect(screen.getByTestId("lesson-question-q-77").querySelector("a")?.getAttribute("href")).toBe(
+      questionHref("q-77", "Một xét nghiệm có độ nhạy $0{,}9$"),
+    );
     expect(screen.queryByTestId("workspace1-practice-tabs")).toBeNull();
     expect(container.textContent).not.toContain("Câu trắc nghiệm 1");
     // BreadcrumbList position 2 is the subject page, never /hoc-lieu/cong-thuc-bayes

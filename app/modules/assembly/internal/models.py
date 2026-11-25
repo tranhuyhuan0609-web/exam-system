@@ -67,6 +67,10 @@ class Assessment(Base):
             name="chk_assessment_publish_gate",
         ),
         UniqueConstraint("id", "tenant_id", name="uq_assessments_id_tenant_id"),
+        # the URL of a public paper (/de-thi/<slug>): unique in its tenant, optional for a school's own papers
+        Index(
+            "uq_assessments_tenant_slug", "tenant_id", "slug", unique=True, postgresql_where=text("slug IS NOT NULL")
+        ),
         ForeignKeyConstraint(
             ["owner_membership_id", "tenant_id"],
             ["memberships.id", "memberships.tenant_id"],
@@ -103,6 +107,7 @@ class Assessment(Base):
     rights_status: Mapped[str] = mapped_column(String(30), nullable=False, server_default="PENDING_REVIEW")
     publication_status: Mapped[str] = mapped_column(String(30), nullable=False, server_default="DRAFT")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=NOW)
+    slug: Mapped[str | None] = mapped_column(String(160), nullable=True)
 
 
 class AssessmentVersion(Base):

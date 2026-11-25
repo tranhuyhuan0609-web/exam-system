@@ -265,6 +265,11 @@ class AssetProbe:
     asset_role: str | None = None
 
 
+# Codes of crawled (CRW-), uploaded-PDF (PDF-), generated (SIM-) and legacy (LEG-) origin: their OWNED or
+# ALLOWED_DERIVATIVE would be a self-declaration, so no machine step ever grants it (gate, public promotion).
+THIRD_PARTY_ORIGIN_PREFIXES = ("CRW-", "PDF-", "SIM-", "LEG-")
+
+
 @dataclass(frozen=True, slots=True)
 class GateSnapshot:
     """One draft version as the gate sees it (read by `questions.internal.gate_hooks`)."""
@@ -286,6 +291,13 @@ class GateSnapshot:
     is_immutable: bool = False
     publication_status: str = "DRAFT"
     taxonomy_code_path: str | None = None
+    rights_status: str = "PENDING_REVIEW"
+
+    @property
+    def rights_held(self) -> bool:
+        """A PENDING_REVIEW question of crawled or self-declared origin: the gate may verify it, never clear its
+        rights (a person decides those) nor publish it."""
+        return self.rights_status == "PENDING_REVIEW" and self.stable_code.startswith(THIRD_PARTY_ORIGIN_PREFIXES)
 
     @property
     def stem_text(self) -> str:

@@ -1,16 +1,27 @@
-"""Idempotent seed command for KNTT Math & Physics Grades 10-12 into SYSTEM_PUBLIC."""
+"""Idempotent seed of the SGK curricula into SYSTEM_PUBLIC.
+
+* `seed_k12_catalog`: the KNTT books of `app/domain/k12_curriculum_data.py` (every subject and grade, or a selection):
+  one canonical taxonomy tree `k12.<subject>.<book>.<chapter>.<lesson>` plus a PUBLISHED curriculum version per book;
+* `seed_other_series`: Chân trời sáng tạo and Cánh diều (`app/domain/k12_other_books_data.py`, DRAFT data): their own
+  curriculum versions (DRAFT: invisible until an editor checks them against the books), whose chapters and lessons are
+  mapped (`taxonomy_mappings`) onto the KNTT taxonomy nodes of the same subject and grade, so the three series share
+  one topic tree, one set of Dạng and one question bank.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.cross_curriculum_mapper import extract_topic_key, map_other_book_to_kntt, match_similarity
 from app.domain.k12_curriculum_data import get_master_k12_catalog
+from app.domain.k12_other_books_data import BOOK_SERIES, get_other_book_catalog
 from app.modules.curriculum.internal.default_dangs import DEFAULT_KNTT_DANGS
 from app.modules.curriculum.internal.models import (
     CurriculumNode,
@@ -47,7 +58,24 @@ TARGET_SUBJECT_SLUGS = frozenset(
 SUBJECT_TITLES = {
     "MATH": "Toán học",
     "PHYSICS": "Vật lí",
+    "CHEMISTRY": "Hóa học",
+    "BIOLOGY": "Sinh học",
+    "ENG": "Tiếng Anh",
+    "LIT": "Ngữ văn",
+    "HIST": "Lịch sử",
+    "GEO": "Địa lí",
+    "HIST_GEO": "Lịch sử và Địa lí",
+    "CIVIC": "Giáo dục công dân / Giáo dục kinh tế và pháp luật",
+    "INFO": "Tin học",
+    "SCI": "Khoa học tự nhiên",
+    "TECH": "Công nghệ",
 }
+# The default of `seed-k12`: THCS and THPT (6-12), the subjects the bank and the exams use. At THCS, Khoa học tự
+# nhiên (SCI) and Lịch sử và Địa lí (HIST_GEO) are where Vật lí / Hóa / Sinh and Lịch sử / Địa lí live.
+DEFAULT_K12_GRADES = frozenset(range(6, 13))
+DEFAULT_K12_SUBJECTS = frozenset(
+    {"MATH", "PHYSICS", "CHEMISTRY", "BIOLOGY", "ENG", "LIT", "HIST", "GEO", "CIVIC", "INFO", "SCI", "HIST_GEO"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +122,8 @@ async def _ensure_curriculum_version(
     name: str,
     subject_code: str,
     grade: int,
+    version_label: str = "KNTT",
+    status: str = "PUBLISHED",
 ) -> tuple[uuid.UUID, int]:
     existing_id = await session.scalar(
         select(CurriculumVersion.id).where(
@@ -110,9 +140,9 @@ async def _ensure_curriculum_version(
         name=name,
         subject_code=subject_code,
         grade_band=f"GRADE_{grade}",
-        version_label="KNTT",
+        version_label=version_label,
         visibility_scope="SYSTEM_PUBLIC",
-        status="PUBLISHED",
+        status=status,
     )
     return created.id, 1
 
@@ -153,6 +183,7 @@ async def _ensure_mapping(
     *,
     curriculum_node_id: uuid.UUID,
     taxonomy_node_id: uuid.UUID,
+    weight: Decimal = Decimal("1.00"),
 ) -> int:
     existing_id = await session.scalar(
         select(TaxonomyMapping.id).where(
@@ -167,7 +198,7 @@ async def _ensure_mapping(
         tenant_id=SYSTEM_PUBLIC_TENANT_ID,
         curriculum_node_id=curriculum_node_id,
         taxonomy_node_id=taxonomy_node_id,
-        mapping_weight=Decimal("1.00"),
+        mapping_weight=weight,
     )
     return 1
 
@@ -244,50 +275,237 @@ async def _seed_subject_book(
     )
 
 
-async def seed_kntt_math_physics(session: AsyncSession) -> SeedKnttResult:
-    """Seed SGK Ket noi tri thuc (KNTT) Math & Physics Grades 10-12 into SYSTEM_PUBLIC."""
-    tax_created = 0
-    cv_created = 0
-    cn_created = 0
-    map_created = 0
+async def _subject_root(
+    session: AsyncSession, subject_code: str, domain_node: TaxonomyNodeRecord
+) -> tuple[TaxonomyNodeRecord, int]:
+    return await _ensure_taxonomy_node(
+        session,
+        code=f"k12.{subject_code.lower()}",
+        node_type="SUBJECT",
+        name=SUBJECT_TITLES.get(subject_code, subject_code),
+        parent=domain_node,
+    )
 
+
+def select_k12_books(
+    *,
+    grades: Iterable[int] | None = None,
+    subject_codes: Iterable[str] | None = None,
+    slugs: Iterable[str] | None = None,
+) -> list[tuple[int, dict]]:
+    """(grade, book) of the KNTT catalog: every book when nothing narrows it."""
+    wanted_grades = None if grades is None else set(grades)
+    wanted_subjects = None if subject_codes is None else {c.upper() for c in subject_codes}
+    wanted_slugs = None if slugs is None else set(slugs)
+    out = []
+    for grade_entry in get_master_k12_catalog():
+        grade = grade_entry.get("grade")
+        if wanted_grades is not None and grade not in wanted_grades:
+            continue
+        for subject in grade_entry.get("subjects", []):
+            if wanted_subjects is not None and subject["subject_code"] not in wanted_subjects:
+                continue
+            if wanted_slugs is not None and subject["slug"] not in wanted_slugs:
+                continue
+            out.append((grade, subject))
+    return out
+
+
+async def seed_k12_catalog(
+    session: AsyncSession,
+    *,
+    grades: Iterable[int] | None = None,
+    subject_codes: Iterable[str] | None = None,
+    slugs: Iterable[str] | None = None,
+) -> SeedKnttResult:
+    """Seed the KNTT books (the canonical taxonomy tree and a PUBLISHED curriculum version per book) into
+    SYSTEM_PUBLIC; `grades` / `subject_codes` / `slugs` narrow the catalog (None: everything, grades 1-12)."""
+    tax_created = cv_created = cn_created = map_created = 0
     domain_node, added = await _ensure_taxonomy_node(
         session, code="k12", node_type="DOMAIN", name="GDPT 2018 - K12", parent=None
     )
     tax_created += added
-
-    subject_nodes: dict[str, TaxonomyNodeRecord] = {}
-    for subject_code, subject_name in SUBJECT_TITLES.items():
-        sub_node, added = await _ensure_taxonomy_node(
-            session, code=f"k12.{subject_code.lower()}", node_type="SUBJECT", name=subject_name, parent=domain_node
-        )
-        tax_created += added
-        subject_nodes[subject_code] = sub_node
-
-    for grade_entry in get_master_k12_catalog():
-        grade = grade_entry.get("grade")
-        if grade not in TARGET_GRADES:
-            continue
-        for subject in grade_entry.get("subjects", []):
-            if subject["slug"] not in TARGET_SUBJECT_SLUGS:
-                continue
-            res = await _seed_subject_book(
-                session,
-                grade=grade,
-                subject=subject,
-                subject_root=subject_nodes[subject["subject_code"]],
-            )
-            tax_created += res.taxonomy_nodes_created
-            cv_created += res.curriculum_versions_created
-            cn_created += res.curriculum_nodes_created
-            map_created += res.mappings_created
-
+    roots: dict[str, TaxonomyNodeRecord] = {}
+    for grade, subject in select_k12_books(grades=grades, subject_codes=subject_codes, slugs=slugs):
+        code = subject["subject_code"]
+        if code not in roots:
+            roots[code], added = await _subject_root(session, code, domain_node)
+            tax_created += added
+        res = await _seed_subject_book(session, grade=grade, subject=subject, subject_root=roots[code])
+        tax_created += res.taxonomy_nodes_created
+        cv_created += res.curriculum_versions_created
+        cn_created += res.curriculum_nodes_created
+        map_created += res.mappings_created
     return SeedKnttResult(
         taxonomy_nodes_created=tax_created,
         curriculum_versions_created=cv_created,
         curriculum_nodes_created=cn_created,
         mappings_created=map_created,
     )
+
+
+async def seed_kntt_math_physics(session: AsyncSession) -> SeedKnttResult:
+    """Seed SGK Ket noi tri thuc (KNTT) Math & Physics Grades 10-12 into SYSTEM_PUBLIC."""
+    return await seed_k12_catalog(session, grades=TARGET_GRADES, slugs=TARGET_SUBJECT_SLUGS)
+
+
+# --- the other series: Chân trời sáng tạo, Cánh diều ---------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LessonMapping:
+    series: str
+    book_code: str
+    node_code: str
+    title: str
+    kntt_code: str | None
+    kntt_title: str | None
+    score: float
+    level: str  # LESSON | CHAPTER_ONLY | UNMATCHED
+
+
+@dataclass(slots=True)
+class SeedOtherSeriesResult:
+    curriculum_versions_created: int = 0
+    curriculum_nodes_created: int = 0
+    mappings_created: int = 0
+    missing_kntt_books: list[str] = field(default_factory=list)
+    lessons: list[LessonMapping] = field(default_factory=list)
+
+    def summary(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for m in self.lessons:
+            counts[m.level] = counts.get(m.level, 0) + 1
+        return counts
+
+
+def _kntt_candidates(kntt_book: dict) -> tuple[list[dict], list[dict]]:
+    """(chapters, lessons) of a KNTT book with the taxonomy codes the seed gave them."""
+    slug = kntt_book["slug"]
+    chapters, lessons = [], []
+    for chapter in kntt_book.get("chapters", []):
+        ch_code = f"{slug}.{chapter['id']}"
+        chapters.append({"title": chapter["title"], "code": ch_code})
+        for lesson in chapter.get("lessons", []):
+            lessons.append({"title": lesson["title"], "code": f"{ch_code}.{lesson['id']}"})
+    return chapters, lessons
+
+
+def best_kntt_match(title: str, candidates: list[dict]) -> dict | None:
+    """The KNTT chapter / lesson a title of another series maps to: among the candidates of the same topic key, the
+    one whose title is the most similar (the mapper alone takes the first of them, so every trigonometry lesson
+    would land on the first trigonometry lesson); with no topic-key match, the mapper's similarity fallback."""
+    key = extract_topic_key(title)
+    same_key = [c for c in candidates if extract_topic_key(c.get("title") or "") == key]
+    if same_key:
+        return max(same_key, key=lambda c: match_similarity(title, c.get("title") or ""))
+    return map_other_book_to_kntt(title, candidates)
+
+
+def _weight(source: str, target: str) -> Decimal:
+    """The mapping weight: the title similarity, at least 0.50 (a topic-key match may share few words)."""
+    return Decimal(str(max(round(match_similarity(source, target), 2), 0.5)))
+
+
+async def seed_other_series(
+    session: AsyncSession,
+    *,
+    series: Iterable[str] = ("ctst", "canh-dieu"),
+    slugs: Iterable[str] | None = None,
+) -> SeedOtherSeriesResult:
+    """Seed the CTST / Cánh diều books as DRAFT curriculum versions mapped onto the KNTT taxonomy of the same book
+    (which must be seeded first: a book whose KNTT counterpart is missing is skipped and reported).
+
+    A lesson maps to the KNTT lesson its title matches (`cross_curriculum_mapper`); failing that, to the KNTT chapter
+    its own chapter matched (weight 0.50, reported CHAPTER_ONLY); failing both, it is left unmapped (UNMATCHED)."""
+    wanted = None if slugs is None else set(slugs)
+    kntt_books = {b["slug"]: b for _, b in select_k12_books()}
+    result = SeedOtherSeriesResult()
+    catalog = get_other_book_catalog()
+    for key in series:
+        meta = BOOK_SERIES[key]
+        for book in catalog.get(key, []):
+            if wanted is not None and book["slug"] not in wanted:
+                continue
+            book_code = f"{meta['code_prefix']}-{book['slug']}"
+            kntt_book = kntt_books.get(book["slug"])
+            kntt_root = await get_node_by_code(session, code=book["slug"], tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+            if kntt_book is None or kntt_root is None:
+                result.missing_kntt_books.append(book_code)
+                continue
+            cv_id, added = await _ensure_curriculum_version(
+                session,
+                code=book_code,
+                name=f"{book['name']} - {meta['name']}",
+                subject_code=book["subject_code"],
+                grade=book["grade"],
+                version_label=meta["label"],
+                status="DRAFT",
+            )
+            result.curriculum_versions_created += added
+            kntt_chapters, kntt_lessons = _kntt_candidates(kntt_book)
+            for ch_idx, chapter in enumerate(book["chapters"], start=1):
+                ch_cn_id, added = await _ensure_curriculum_node(
+                    session,
+                    curriculum_version_id=cv_id,
+                    node_level="CHAPTER",
+                    code=chapter["id"],
+                    title=chapter["title"],
+                    parent_id=None,
+                    sequence_order=ch_idx,
+                )
+                result.curriculum_nodes_created += added
+                ch_match = best_kntt_match(chapter["title"], kntt_chapters)
+                ch_tax = None
+                if ch_match is not None:
+                    ch_tax = await get_node_by_code(session, code=ch_match["code"], tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+                if ch_tax is not None and ch_match is not None:
+                    result.mappings_created += await _ensure_mapping(
+                        session,
+                        curriculum_node_id=ch_cn_id,
+                        taxonomy_node_id=ch_tax.id,
+                        weight=_weight(chapter["title"], ch_match["title"]),
+                    )
+                for l_idx, lesson in enumerate(chapter["lessons"], start=1):
+                    node_code = f"{chapter['id']}.{lesson['id']}"
+                    l_cn_id, added = await _ensure_curriculum_node(
+                        session,
+                        curriculum_version_id=cv_id,
+                        node_level="LESSON",
+                        code=node_code,
+                        title=lesson["title"],
+                        parent_id=ch_cn_id,
+                        sequence_order=l_idx,
+                    )
+                    result.curriculum_nodes_created += added
+                    match = best_kntt_match(lesson["title"], kntt_lessons)
+                    target = None
+                    if match is not None:
+                        target = await get_node_by_code(session, code=match["code"], tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+                    if target is not None and match is not None:
+                        weight = _weight(lesson["title"], match["title"])
+                        result.mappings_created += await _ensure_mapping(
+                            session, curriculum_node_id=l_cn_id, taxonomy_node_id=target.id, weight=weight
+                        )
+                        result.lessons.append(
+                            LessonMapping(
+                                key, book_code, node_code, lesson["title"], match["code"], match["title"],
+                                float(weight), "LESSON",
+                            )
+                        )  # fmt: skip
+                    elif ch_tax is not None:
+                        result.mappings_created += await _ensure_mapping(
+                            session, curriculum_node_id=l_cn_id, taxonomy_node_id=ch_tax.id, weight=Decimal("0.50")
+                        )
+                        result.lessons.append(
+                            LessonMapping(key, book_code, node_code, lesson["title"], ch_tax.code, None, 0.5,
+                                          "CHAPTER_ONLY")
+                        )  # fmt: skip
+                    else:
+                        result.lessons.append(
+                            LessonMapping(key, book_code, node_code, lesson["title"], None, None, 0.0, "UNMATCHED")
+                        )
+    return result
 
 
 async def seed_kntt_default_dangs(session: AsyncSession) -> int:

@@ -5,9 +5,16 @@ Other modules import only from here, never from `app.modules.curriculum.internal
 
 from app.modules.curriculum.internal.learner_scope import get_published_curriculum_with_nodes
 from app.modules.curriculum.internal.seed import (
+    DEFAULT_K12_GRADES,
+    DEFAULT_K12_SUBJECTS,
+    LessonMapping,
     SeedKnttResult,
+    SeedOtherSeriesResult,
+    seed_k12_catalog,
     seed_kntt_default_dangs,
     seed_kntt_math_physics,
+    seed_other_series,
+    select_k12_books,
 )
 from app.modules.curriculum.internal.service import (
     CognitiveCounts,
@@ -32,6 +39,13 @@ from app.modules.curriculum.internal.service import (
 )
 
 __all__ = [
+    "DEFAULT_K12_GRADES",
+    "DEFAULT_K12_SUBJECTS",
+    "LessonMapping",
+    "SeedOtherSeriesResult",
+    "seed_k12_catalog",
+    "seed_other_series",
+    "select_k12_books",
     "CognitiveCounts",
     "CoverageNodeRecord",
     "CoverageReportRecord",

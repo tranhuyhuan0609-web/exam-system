@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.modules.search.internal.indexer import content_slugs
 from app.modules.search.internal.service import (
     CollectionItemView,
     CollectionNotFoundError,
@@ -30,6 +31,7 @@ from app.platform.auth_context import (
 )
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
+from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.pagination import resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
 
@@ -179,6 +181,85 @@ def _serialize_collection(col: CollectionView) -> CollectionResponse:
         title=col.title,
         created_at=col.created_at,
         items=[_serialize_item(it) for it in col.items],
+    )
+
+
+# `subject` of the visitor's search -> the canonical taxonomy branch (seed-k12 roots `k12.<subject code>`)
+PUBLIC_SUBJECT_PATHS = {
+    "toan": "k12.math", "vat-li": "k12.physics", "hoa-hoc": "k12.chemistry", "sinh-hoc": "k12.biology",
+    "tieng-anh": "k12.eng", "ngu-van": "k12.lit", "lich-su": "k12.hist", "dia-li": "k12.geo",
+    "gdkt-pl": "k12.civic", "tin-hoc": "k12.info",
+}  # fmt: skip
+
+
+class PublicSearchHit(BaseModel):
+    """A visitor's hit: what to show and where it links (`slug` for a lesson, the id for a question)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    doc_type: str
+    entity_id: uuid.UUID
+    title: str
+    snippet: str
+    slug: str | None
+    score: float
+
+
+class PublicSearchResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicSearchHit]
+    total_count: int
+    limit: int
+    offset: int
+    normalized_query: str
+
+
+@router.get("/search/public", response_model=PublicSearchResponse)
+async def public_search_endpoint(
+    request: Request,
+    q: str = Query(default="", max_length=200),
+    doc_type: str | None = Query(default=None, pattern=r"^(CONTENT|QUESTION)$"),
+    subject: str | None = Query(default=None, pattern=r"^[a-z-]{2,20}$"),
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=1000),
+) -> JSONResponse:
+    """The visitor's search (no login, no credential read): lessons and questions of the system tenant that are
+    PUBLISHED, SYSTEM_PUBLIC and FREE (the only documents the indexer marks SYSTEM_PUBLIC). Cacheable."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    try:
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            if subject is not None and subject not in PUBLIC_SUBJECT_PATHS:
+                raise SearchValidationError(f"unknown subject {subject!r}")
+            result = await search_documents_fts(
+                session, query_text=q, doc_type=doc_type, limit=limit, offset=offset, public_only=True,
+                subject_path=PUBLIC_SUBJECT_PATHS.get(subject or ""),
+            )  # fmt: skip
+            slugs = await content_slugs(session, [h.entity_id for h in result.items if h.doc_type == "CONTENT"])
+    except SearchValidationError as exc:
+        return _problem_response(
+            code=PlatformErrorCode.VALIDATION_ERROR,
+            detail=str(exc),
+            status_code=422,
+            instance=str(request.url.path),
+            correlation_id=correlation_id,
+        )
+    items = [
+        PublicSearchHit(
+            doc_type=h.doc_type, entity_id=h.entity_id, title=h.title, snippet=h.snippet,
+            slug=slugs.get(h.entity_id), score=h.score,
+        )  # fmt: skip
+        for h in result.items
+        if h.doc_type != "CONTENT" or h.entity_id in slugs  # a lesson with no public slug is not linkable
+    ]
+    body = PublicSearchResponse(
+        items=items, total_count=result.total_count, limit=result.limit, offset=result.offset,
+        normalized_query=result.normalized_query,
+    )  # fmt: skip
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content=jsonable_encoder(body),
+        headers={"Cache-Control": "public, max-age=120", "X-Correlation-ID": correlation_id},
     )
 
 

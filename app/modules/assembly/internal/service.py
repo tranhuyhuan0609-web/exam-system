@@ -349,7 +349,8 @@ WHERE q.publication_status = 'PUBLISHED'
   AND EXISTS (
         SELECT 1 FROM taxonomy_nodes qn
         JOIN taxonomy_nodes sn
-          ON sn.node_type = 'SUBJECT' AND upper(sn.code) = :subject AND qn.code_path <@ sn.code_path
+          ON sn.node_type = 'SUBJECT' AND upper(sn.code) IN (:subject, 'K12.' || :subject)
+         AND qn.code_path <@ sn.code_path  -- a school's subject node, or the canonical k12.<subject>
         WHERE qn.id = q.primary_taxonomy_node_id
   )
   AND (
@@ -750,7 +751,7 @@ async def pool_summary(session: AsyncSession, *, subject_code: str) -> tuple[Poo
             "       q.difficulty_level, count(*) AS n "
             "FROM questions q JOIN question_versions v ON v.id = q.current_version_id "
             "JOIN taxonomy_nodes qn ON qn.id = q.primary_taxonomy_node_id "
-            "JOIN taxonomy_nodes sn ON sn.node_type = 'SUBJECT' AND upper(sn.code) = :subject "
+            "JOIN taxonomy_nodes sn ON sn.node_type = 'SUBJECT' AND upper(sn.code) IN (:subject, 'K12.' || :subject) "
             "  AND qn.code_path <@ sn.code_path "
             "WHERE q.publication_status = 'PUBLISHED' AND q.verification_status = 'VERIFIED' "
             "  AND q.rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE') AND v.is_immutable IS TRUE "

@@ -49,6 +49,7 @@ from app.modules.content.public import (
 )
 from app.modules.quality.public import evaluate_and_publish_content
 from app.modules.questions.public import (
+    THIRD_PARTY_ORIGIN_PREFIXES,
     QuestionPromotionSource,
     archive_promoted_question,
     ineligible_source_codes,
@@ -64,7 +65,7 @@ log = logging.getLogger("app.public_promotion")
 
 CORRELATION = "public-promotion"
 REVIEW_QUEUE = "PUBLIC_PROMOTION"
-FORBIDDEN_ORIGIN_PREFIXES = ("PDF-", "SIM-", "CRW-", "LEG-")
+FORBIDDEN_ORIGIN_PREFIXES = THIRD_PARTY_ORIGIN_PREFIXES  # the same codes the gatekeeper never clears
 PAGE = 200
 MIN_AUDIT_REASON = 10
 _EXT = {

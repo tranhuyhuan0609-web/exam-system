@@ -44,6 +44,7 @@ from app.modules.questions.internal.gate_rules import (
     QUARANTINE,
     REVIEW,
     SGK_TAG,
+    THIRD_PARTY_ORIGIN_PREFIXES,
     AssetProbe,
     Classification,
     Fingerprint,
@@ -86,6 +87,12 @@ from app.modules.questions.internal.promotion import (
     stage_promoted_question,
     system_question_codes,
 )
+from app.modules.questions.internal.revive import (
+    REVIVED_MARKER,
+    RevivalReport,
+    crawler_root_to_book_slug,
+    revive_archived_questions,
+)
 from app.modules.questions.internal.service import (
     IngestedQuestion,
     OptionInput,
@@ -121,6 +128,11 @@ from app.modules.questions.internal.service import (
 )
 
 __all__ = [
+    "REVIVED_MARKER",
+    "RevivalReport",
+    "crawler_root_to_book_slug",
+    "revive_archived_questions",
+    "THIRD_PARTY_ORIGIN_PREFIXES",
     "PROMOTION_PREFIX",
     "PromotedQuestionCopy",
     "PublicAnswer",

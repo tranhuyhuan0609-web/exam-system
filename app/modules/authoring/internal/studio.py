@@ -227,6 +227,40 @@ def _collect_text_and_asset_refs(payload: Any) -> _Collected:
     return out
 
 
+TEXTBOOK_SERIES = frozenset({"KNTT", "CTST", "CANH_DIEU"})
+TEXTBOOK_KINDS = frozenset({"SGK", "SBT"})
+
+
+def textbook_exercise_problems(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The shape of a TEXTBOOK_EXERCISE_QA payload: which book (`book_series` KNTT | CTST | CANH_DIEU, `book_kind`
+    SGK | SBT), which exercise (`exercise_label`, optional positive `page`), the statement (`problem`), and a
+    solution (`solution_steps`, a non-empty list of strings, and/or `solution_md`); `answer` is optional."""
+    problems: list[tuple[str, str]] = []
+
+    def text(key: str) -> str:
+        value = payload.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    if payload.get("book_series") not in TEXTBOOK_SERIES:
+        problems.append(("INVALID_TEXTBOOK_SERIES", f"book_series must be one of {', '.join(sorted(TEXTBOOK_SERIES))}"))
+    if payload.get("book_kind") not in TEXTBOOK_KINDS:
+        problems.append(("INVALID_TEXTBOOK_KIND", "book_kind must be SGK or SBT"))
+    if not text("exercise_label"):
+        problems.append(("MISSING_EXERCISE_LABEL", "exercise_label (e.g. 'Bài 1.12') is required"))
+    page = payload.get("page")
+    if page is not None and (isinstance(page, bool) or not isinstance(page, int) or page < 1):
+        problems.append(("INVALID_TEXTBOOK_PAGE", "page must be a positive integer"))
+    if not text("problem"):
+        problems.append(("MISSING_EXERCISE_PROBLEM", "problem (the statement of the exercise) is required"))
+    steps = payload.get("solution_steps")
+    has_steps = isinstance(steps, list) and len(steps) > 0
+    if steps is not None and not (has_steps and all(isinstance(s, str) and s.strip() for s in steps)):
+        problems.append(("INVALID_SOLUTION_STEPS", "solution_steps must be a non-empty list of non-empty strings"))
+    if not has_steps and not text("solution_md"):
+        problems.append(("MISSING_EXERCISE_SOLUTION", "solution_steps or solution_md is required"))
+    return problems
+
+
 def collect_asset_references(blocks: Iterable[ContentBlockDraft]) -> list[str]:
     """Distinct asset ids referenced by the blocks (`asset://<id>` and asset-named fields), in first-seen order."""
     seen: dict[str, None] = {}
@@ -285,6 +319,10 @@ def validate_content_version(
                         "INTERACTIVE_QUESTION_EMBED requires question_id",
                     )
                 )
+
+        if block.block_type == ContentBlockType.TEXTBOOK_EXERCISE_QA:
+            for code, message in textbook_exercise_problems(block.payload_json):
+                issues.append(ContentValidationIssue(order, code, message))
 
         collected = _collect_text_and_asset_refs(block.payload_json)
         for code, message in collected.problems:

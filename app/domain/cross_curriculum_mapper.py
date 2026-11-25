@@ -62,6 +62,7 @@ def clean_title(title: str) -> str:
     """Strip prefixes like 'Chương 1:', 'Chủ đề 2.', 'Bài 3:' and whitespace."""
     t = unicodedata.normalize("NFC", title or "").strip()
     t = re.sub(r"^(?:chương|chủ đề|bài|phần|tiết)\s*[\dIVXLCDMivxlcdm]+[\s:.-]*", "", t, flags=re.I).strip()
+    t = re.sub(r"^§\s*\d+[\s:.-]*", "", t).strip()  # Cánh diều numbers its lessons "§1."
     return t
 
 

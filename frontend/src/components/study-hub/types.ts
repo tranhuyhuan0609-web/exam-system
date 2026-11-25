@@ -24,7 +24,17 @@ export type StudyBlockKind =
   | "FORMULA_BOX"
   | "METHOD_STEPS"
   | "TIP_WARNING"
-  | "WORKED_EXAMPLE";
+  | "WORKED_EXAMPLE"
+  | "TEXTBOOK_EXERCISE_QA";
+
+/** Which textbook exercise a TEXTBOOK_EXERCISE_QA block solves. */
+export interface TextbookExerciseMeta {
+  readonly bookSeries: string; // KNTT | CTST | CANH_DIEU
+  readonly bookKind: string; // SGK | SBT
+  readonly exerciseLabel: string; // "Bài 1.12"
+  readonly page?: number;
+  readonly answer?: string;
+}
 
 export interface StudyBlock {
   readonly id: string;
@@ -33,6 +43,25 @@ export interface StudyBlock {
   readonly content: string;
   readonly steps?: readonly string[];
   readonly solutionContent?: string;
+  readonly exercise?: TextbookExerciseMeta;
+}
+
+/** The reading order of a lesson: remember first (summary, formulas), then how to solve, then worked examples and
+ * traps, then the textbook exercises. Stable within a kind (the author's order). */
+const BLOCK_READING_ORDER: Readonly<Record<StudyBlockKind, number>> = {
+  THEORY_SUMMARY: 0,
+  FORMULA_BOX: 1,
+  METHOD_STEPS: 2,
+  WORKED_EXAMPLE: 3,
+  TIP_WARNING: 4,
+  TEXTBOOK_EXERCISE_QA: 5,
+};
+
+export function orderStudyBlocks(blocks: readonly StudyBlock[]): StudyBlock[] {
+  return blocks
+    .map((block, idx) => ({ block, idx }))
+    .sort((a, b) => BLOCK_READING_ORDER[a.block.kind] - BLOCK_READING_ORDER[b.block.kind] || a.idx - b.idx)
+    .map((x) => x.block);
 }
 
 export interface StudyPracticeItem {

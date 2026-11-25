@@ -1,7 +1,9 @@
+"use client";
+
 import Link from "next/link";
-import React from "react";
+import React, { useState } from "react";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
-import { lessonHref, questionHref, type LessonNeighbors, type PublishedQuestionEntry } from "@/lib/public-seo-links";
+import { lessonHref, questionHref, type LessonNeighbors, type LessonPracticeQuestion } from "@/lib/public-seo-links";
 
 const ITEM_TYPE_LABELS: Readonly<Record<string, string>> = {
   SINGLE_CHOICE: "Trắc nghiệm",
@@ -19,18 +21,124 @@ const DIFFICULTY_LABELS: Readonly<Record<string, string>> = {
 };
 
 export interface LessonPublicPracticeProps {
-  questions: readonly PublishedQuestionEntry[];
+  questions: readonly LessonPracticeQuestion[];
 }
 
-/** The real public questions of a lesson's topic, each a crawlable link to its own page (/cau-hoi/[id]). */
+/** One practice question: with its options and a public key, a learner picks an answer and checks it here (right /
+ * wrong, then the solution); otherwise the start of the stem and a link to its page. Always a crawlable link too. */
+function PracticeQuestion({ q, index }: { q: LessonPracticeQuestion; index: number }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [checked, setChecked] = useState(false);
+  const canCheck = Boolean(q.options && q.options.length > 0 && q.correct_option);
+  const correct = checked && chosen === q.correct_option;
+  const href = questionHref(q.id, q.stem_excerpt);
+
+  return (
+    <li data-testid={`lesson-question-${q.id}`} className="rounded-xl border border-slate-200 p-3">
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+        <span className="text-slate-500">Câu {index + 1}</span>
+        <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-800">
+          {ITEM_TYPE_LABELS[q.item_type] ?? q.item_type}
+        </span>
+        <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-800">
+          {DIFFICULTY_LABELS[q.difficulty_level] ?? q.difficulty_level}
+        </span>
+      </div>
+      <div className="mt-2 text-sm text-slate-800">
+        <QuestionContent text={q.stem_excerpt || `Câu hỏi ${q.stable_code}`} kind="stem" />
+      </div>
+      {canCheck && (
+        <fieldset className="mt-2" aria-label={`Chọn đáp án câu ${index + 1}`}>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {q.options!.map((o) => (
+              <label
+                key={o.key}
+                data-testid={`lesson-option-${q.id}-${o.key}`}
+                className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-sm ${
+                  checked && o.key === q.correct_option
+                    ? "border-emerald-400 bg-emerald-50"
+                    : checked && o.key === chosen
+                      ? "border-rose-300 bg-rose-50"
+                      : chosen === o.key
+                        ? "border-blue-400 bg-blue-50"
+                        : "border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name={`q-${q.id}`}
+                  value={o.key}
+                  checked={chosen === o.key}
+                  disabled={checked}
+                  onChange={() => setChosen(o.key)}
+                  className="mt-1"
+                />
+                <span className="font-bold">{o.key}.</span>
+                <QuestionContent text={o.text} kind="option" />
+              </label>
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {!checked ? (
+              <button
+                type="button"
+                data-testid={`lesson-check-${q.id}`}
+                disabled={!chosen}
+                onClick={() => setChecked(true)}
+                className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                Kiểm tra
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid={`lesson-retry-${q.id}`}
+                onClick={() => {
+                  setChecked(false);
+                  setChosen(null);
+                }}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700"
+              >
+                Làm lại
+              </button>
+            )}
+          </div>
+          {checked && (
+            <div
+              data-testid={`lesson-feedback-${q.id}`}
+              data-correct={correct ? "true" : "false"}
+              className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                correct ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-rose-200 bg-rose-50 text-rose-900"
+              }`}
+            >
+              <div className="font-bold">
+                {correct ? "Chính xác!" : `Chưa đúng: đáp án là ${q.correct_option}.`}
+              </div>
+              {q.solution_summary && (
+                <div className="mt-1 space-y-0.5 text-slate-800">
+                  {q.solution_summary.split(/\r?\n/).map((line, i) => (
+                    <QuestionContent key={i} text={line} kind="explanation" />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </fieldset>
+      )}
+      <Link href={href} className="mt-2 inline-block text-xs font-bold text-blue-700 hover:underline">
+        {canCheck ? "Xem trang câu hỏi đầy đủ →" : "Làm câu này và xem lời giải →"}
+      </Link>
+    </li>
+  );
+}
+
+/** The real public questions of a lesson's topic (inline check when possible), each also a link to its own page. */
 export function LessonPublicPractice({ questions }: LessonPublicPracticeProps) {
   return (
     <div data-testid="lesson-public-practice" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
       <div className="border-b border-slate-200 pb-3">
-        <h2 className="text-base font-bold text-slate-900">Câu hỏi luyện tập cùng bài</h2>
-        <p className="text-xs text-slate-500">
-          Câu hỏi đã kiểm duyệt cùng chuyên đề, mở từng câu để xem đề đầy đủ, đáp án và hướng dẫn giải.
-        </p>
+        <h2 className="text-base font-bold text-slate-900">Làm thử ngay: câu hỏi cùng bài</h2>
+        <p className="text-xs text-slate-500">Chọn đáp án và bấm Kiểm tra để biết đúng sai, kèm hướng dẫn giải.</p>
       </div>
       {questions.length === 0 ? (
         <p
@@ -45,26 +153,7 @@ export function LessonPublicPractice({ questions }: LessonPublicPracticeProps) {
       ) : (
         <ol className="mt-4 space-y-3">
           {questions.map((q, idx) => (
-            <li key={q.id} data-testid={`lesson-question-${q.id}`} className="rounded-xl border border-slate-200 p-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                <span className="text-slate-500">Câu {idx + 1}</span>
-                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-800">
-                  {ITEM_TYPE_LABELS[q.item_type] ?? q.item_type}
-                </span>
-                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-800">
-                  {DIFFICULTY_LABELS[q.difficulty_level] ?? q.difficulty_level}
-                </span>
-              </div>
-              <div className="mt-2 text-sm text-slate-800">
-                <QuestionContent text={q.stem_excerpt || `Câu hỏi ${q.stable_code}`} kind="stem" />
-              </div>
-              <Link
-                href={questionHref(q.id)}
-                className="mt-2 inline-block text-xs font-bold text-blue-700 hover:underline"
-              >
-                Làm câu này và xem lời giải →
-              </Link>
-            </li>
+            <PracticeQuestion key={q.id} q={q} index={idx} />
           ))}
         </ol>
       )}

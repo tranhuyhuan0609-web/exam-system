@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.config import get_settings
 from app.infrastructure.ai_solver import AiSolver
 from app.infrastructure.pdf_typesetter import PdfTypesetError, Renderer, chromium_pdf, render_exam_pdf
 from app.modules.assembly.internal.from_pdf import (
@@ -31,6 +32,7 @@ from app.modules.assembly.internal.from_pdf import (
     get_paper_draft,
 )
 from app.modules.assembly.internal.printing import attach_figures, load_printable_paper
+from app.modules.assembly.internal.public_papers import get_public_assessment, list_public_assessments
 from app.modules.assembly.internal.service import (
     AssemblyShortageFailed,
     AssessmentConflictError,
@@ -63,7 +65,7 @@ from app.platform.auth_context import (
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
-from app.platform.pagination import resolve_correlation_id
+from app.platform.pagination import CursorError, decode_cursor, encode_cursor, resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1", tags=["assembly"])
@@ -282,6 +284,139 @@ def _service_error(exc: Exception, request: Request, correlation_id: str) -> JSO
             extensions={"blocking_codes": list(exc.codes)},
         )
     return _problem(PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id)
+
+
+# --- public practice papers (SEO): no login, no answer ----------------------------------------------------------------
+# Declared BEFORE the `/assessments/{assessment_id}/...` routes so "published" is never read as an id.
+
+PUBLIC_PAPERS_ROUTE = "/api/v1/assessments/published"
+_PUBLIC_PAPER_CACHE = {"Cache-Control": "public, max-age=300"}
+
+
+class PublicPaperEntryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    slug: str
+    title: str
+    subject_code: str
+    grade_band: str
+    exam_type_code: str
+    question_count: int
+    duration_seconds: int
+    total_points: Decimal
+    created_at: datetime
+
+
+class PublicPaperListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicPaperEntryResponse]
+    next_cursor: str | None
+    has_more: bool
+    limit: int
+
+
+class PublicPaperItemResponse(BaseModel):
+    """A question of the paper as a visitor sees it: stem and options, never an answer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sequence_order: int
+    section_code: str
+    points: Decimal
+    question_id: uuid.UUID
+    item_type: str
+    difficulty_level: str
+    stem: dict[str, Any]
+    options: list[dict[str, Any]]
+
+
+class PublicPaperSectionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section_code: str
+    item_type: str
+    question_count: int
+    points: Decimal
+
+
+class PublicPaperDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paper: PublicPaperEntryResponse
+    sections: list[PublicPaperSectionResponse]
+    items: list[PublicPaperItemResponse]
+
+
+def _paper_entry(entry: Any) -> PublicPaperEntryResponse:
+    return PublicPaperEntryResponse(**{name: getattr(entry, name) for name in entry.__dataclass_fields__})
+
+
+@router.get("/assessments/published", response_model=PublicPaperListResponse)
+async def get_public_papers(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+    subject_code: Annotated[str | None, Query(max_length=40, pattern=r"^[A-Za-z_]+$")] = None,
+) -> Any:
+    """The system tenant's PUBLISHED, SYSTEM_PUBLIC, FREE practice papers (with a slug), oldest first. No login."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    secret = get_settings().secret_key
+    system = str(SYSTEM_PUBLIC_TENANT_ID)
+    after: uuid.UUID | None = None
+    if cursor is not None:
+        try:
+            decoded = decode_cursor(
+                cursor, secret=secret, allowed_sort_fields=frozenset({"id"}), expected_sort_field="id",
+                expected_direction="asc", tenant_id=system, route=PUBLIC_PAPERS_ROUTE,
+            )  # fmt: skip
+            after = uuid.UUID(decoded.tie_id)
+        except (CursorError, ValueError) as exc:
+            return _problem(PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422)
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        entries, has_more = await list_public_assessments(
+            session, after_id=after, limit=limit, subject_code=subject_code
+        )
+    next_cursor = (
+        encode_cursor(
+            sort_field="id", sort_value=str(entries[-1].id), tie_id=str(entries[-1].id), direction="asc",
+            secret=secret, tenant_id=system, route=PUBLIC_PAPERS_ROUTE,
+        )  # fmt: skip
+        if has_more and entries
+        else None
+    )
+    page = PublicPaperListResponse(
+        items=[_paper_entry(e) for e in entries], next_cursor=next_cursor, has_more=has_more, limit=limit
+    )
+    return JSONResponse(
+        content=page.model_dump(mode="json"), headers={**_PUBLIC_PAPER_CACHE, "X-Correlation-Id": correlation_id}
+    )
+
+
+@router.get("/assessments/published/{slug_or_id}", response_model=PublicPaperDetailResponse)
+async def get_public_paper(slug_or_id: str, request: Request) -> Any:
+    """One public practice paper by slug or id: its matrix and its questions' stems and options. No answer is read
+    (the key stays in assessment_answer_keys); each question's own page shows its answer unless it is in an
+    assignment open now. Anything not public, free and published is a 404. No login."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    if len(slug_or_id) > 160 or not re.fullmatch(r"[A-Za-z0-9-]+", slug_or_id):
+        return _problem(PlatformErrorCode.NOT_FOUND, "paper not found", request, correlation_id)
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        paper = await get_public_assessment(session, slug_or_id)
+    if paper is None:
+        return _problem(PlatformErrorCode.NOT_FOUND, "paper not found", request, correlation_id)
+    body = PublicPaperDetailResponse(
+        paper=_paper_entry(paper.entry),
+        sections=[PublicPaperSectionResponse(**s) for s in paper.sections()],
+        items=[
+            PublicPaperItemResponse(**{name: getattr(i, name) for name in i.__dataclass_fields__})
+            for i in paper.items
+        ],
+    )
+    return JSONResponse(
+        content=body.model_dump(mode="json"), headers={**_PUBLIC_PAPER_CACHE, "X-Correlation-Id": correlation_id}
+    )
 
 
 @router.post("/assessments", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)

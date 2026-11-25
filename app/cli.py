@@ -12,6 +12,10 @@ An e-mail that already has an account gets the membership and keeps its password
     python -m app.cli pilot-preflight [--tenant h2edu-demo] [--json-out preflight.json]
     python -m app.cli run-content-gate [--tenant h2edu-demo] [--limit 500] [--apply] [--json-out gate.json]
     python -m app.cli promote-public [--source-tenant h2edu-demo] [--apply --audit-reason "..."] [--clear-for-public X]
+    python -m app.cli seed-k12 [--all-k12 | --grades 6-12 --subjects MATH,ENG] [--series kntt,ctst,canh-dieu] [--apply]
+    python -m app.cli revive-archived [--tenant h2edu-demo] [--subject HOA_HOC_10,TIENG_ANH_9] [--limit N] [--apply]
+    python -m app.cli publish-public-papers [--questions 20] [--per-book 2] [--apply]
+    python -m app.cli reindex-search [--tenant system-public] [--apply]
 
 `run-nightly-harvest` runs the drive, crawl and dedup steps into the DRAFT bank (a dry run unless `--apply`); it never
 publishes. `pilot-preflight` is the health check before the pilot teachers are invited (exit 0 ok, 1 warnings).
@@ -37,8 +41,17 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import engine
+from app.domain.k12_other_books_data import BOOK_SERIES
 from app.infrastructure.ai_solver import AiSolver
+from app.modules.assembly.public import publish_public_papers
 from app.modules.crawler.public import process_crawl_queue_once, start_site_crawl
+from app.modules.curriculum.public import (
+    DEFAULT_K12_GRADES,
+    DEFAULT_K12_SUBJECTS,
+    seed_k12_catalog,
+    seed_other_series,
+    select_k12_books,
+)
 from app.modules.dedup.public import match_question_candidate
 from app.modules.drive_sync.public import (
     THPT_PRIORITY_ROOTS,
@@ -59,7 +72,13 @@ from app.modules.quality.public import (
     run_flow2_kafka_once,
     verify_numeric_answer,
 )
-from app.modules.questions.public import default_numeric_checker
+from app.modules.questions.public import (
+    crawler_root_to_book_slug,
+    default_numeric_checker,
+    revive_archived_questions,
+)
+from app.modules.search.public import reindex_tenant
+from app.modules.taxonomy.public import get_node_by_code
 from app.ops.telegram_notify import send_telegram_message
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.passwords import hash_password, normalize_email, password_problem
@@ -535,6 +554,48 @@ def _add_ops_parsers(sub: Any) -> None:
     pp.add_argument("--actor-id", type=uuid.UUID, help="member recorded as approver (default: GATEKEEPER_ACTOR_ID)")
     pp.add_argument("--json-out")
 
+    sk = sub.add_parser(
+        "seed-k12",
+        help="Seed the SGK curricula into system-public: KNTT (PUBLISHED), CTST / Cánh diều (DRAFT); dry-run default",
+    )
+    sk.add_argument("--apply", action="store_true", help="write to the database (default: dry-run, rolled back)")
+    sk.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    sk.add_argument("--all-k12", action="store_true", help="every subject of grades 1-12 (ignores --grades/--subjects)")
+    sk.add_argument("--grades", help="e.g. 6-12 or 10,11,12 (default: 6-12)")
+    sk.add_argument("--subjects", help="comma list of subject codes (default: the 12 THCS/THPT subjects)")
+    sk.add_argument("--series", default="kntt,ctst,canh-dieu", help="comma list of: " + ", ".join(BOOK_SERIES))
+    sk.add_argument("--json-out")
+
+    ra = sub.add_parser(
+        "revive-archived",
+        help="ARCHIVED draft questions back to DRAFT for Flow 2 / Flow 3, filed under the canonical tree (dry-run)",
+    )
+    ra.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
+    ra.add_argument("--subject", help="comma list of crawler roots, e.g. HOA_HOC_10,TIENG_ANH_9 (default: the Phase 1 "
+                    "set: Hóa/Sinh 10-11, Tiếng Anh 6-10, Lịch sử 10-12, Địa lí 10, Toán 6-9)")  # fmt: skip
+    ra.add_argument("--limit", type=int, help="questions revived per run (default: all candidates)")
+    ra.add_argument("--apply", action="store_true", help="write to the database (default: dry-run)")
+    ra.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    ra.add_argument("--json-out")
+
+    pp2 = sub.add_parser(
+        "publish-public-papers",
+        help="Assemble and publish public practice papers per book from the public bank (dry-run default)",
+    )
+    pp2.add_argument("--questions", type=int, default=20, help="single-choice questions per paper")
+    pp2.add_argument("--per-book", type=int, default=2, help="papers per book at most")
+    pp2.add_argument("--duration-minutes", type=int, default=30)
+    pp2.add_argument("--actor-id", type=uuid.UUID, help="publisher (default: GATEKEEPER_ACTOR_ID)")
+    pp2.add_argument("--apply", action="store_true")
+    pp2.add_argument("--dry-run", action="store_true")
+    pp2.add_argument("--json-out")
+
+    rs = sub.add_parser("reindex-search", help="Bring search_documents in line with a tenant's published items")
+    rs.add_argument("--tenant", default="system-public", help="slug of the tenant (default: the system tenant)")
+    rs.add_argument("--apply", action="store_true")
+    rs.add_argument("--dry-run", action="store_true")
+    rs.add_argument("--json-out")
+
     f2 = sub.add_parser(
         "run-flow2-repair",
         help="Run Flow 2 (AI Audit, Multimodal Repair & Golden Few-Shot Worker) from Kafka or DB DRAFT backlog",
@@ -605,6 +666,168 @@ async def _run_promote_public(args: argparse.Namespace) -> int:
     return 0 if errors == 0 else 1
 
 
+class _DryRunRollback(Exception):
+    """Raised at the end of a dry run inside its transaction: everything it wrote is rolled back."""
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__("dry run")
+        self.report = report
+
+
+def _parse_grades(raw: str | None) -> list[int] | None:
+    """`6-12` or `10,11,12` -> the grades; None (no option) -> None."""
+    if not raw:
+        return None
+    grades: set[int] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if "-" in part:
+            low, high = (int(x) for x in part.split("-", 1))
+            grades.update(range(low, high + 1))
+        elif part:
+            grades.add(int(part))
+    if not grades or min(grades) < 1 or max(grades) > 12:
+        raise ValueError(f"grades must be within 1-12, got {raw!r}")
+    return sorted(grades)
+
+
+async def _run_seed_k12(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    try:
+        grades = None if args.all_k12 else (_parse_grades(args.grades) or sorted(DEFAULT_K12_GRADES))
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    subjects = None if args.all_k12 else (
+        [s.strip().upper() for s in args.subjects.split(",") if s.strip()] if args.subjects
+        else sorted(DEFAULT_K12_SUBJECTS)
+    )  # fmt: skip
+    series = [s.strip() for s in args.series.split(",") if s.strip()]
+    if bad := [s for s in series if s not in BOOK_SERIES]:
+        print(f"Error: unknown --series {bad}; use {', '.join(BOOK_SERIES)}", file=sys.stderr)
+        return 2
+    report: dict[str, Any] = {
+        "mode": "apply" if args.apply else "dry-run",
+        "grades": "all" if grades is None else grades,
+        "subjects": "all" if subjects is None else subjects,
+        "series": series,
+    }
+    try:
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            if "kntt" in series:
+                kntt = await seed_k12_catalog(session, grades=grades, subject_codes=subjects)
+                report["kntt"] = {
+                    "books": len(select_k12_books(grades=grades, subject_codes=subjects)),
+                    "taxonomy_nodes_created": kntt.taxonomy_nodes_created,
+                    "curriculum_versions_created": kntt.curriculum_versions_created,
+                    "curriculum_nodes_created": kntt.curriculum_nodes_created,
+                    "mappings_created": kntt.mappings_created,
+                }
+            others = [s for s in series if s != "kntt"]
+            if others:
+                other = await seed_other_series(session, series=others)
+                report["other_series"] = {
+                    "status": "DRAFT (editorial check against the printed books before PUBLISHED)",
+                    "curriculum_versions_created": other.curriculum_versions_created,
+                    "curriculum_nodes_created": other.curriculum_nodes_created,
+                    "mappings_created": other.mappings_created,
+                    "missing_kntt_books": other.missing_kntt_books,
+                    "lesson_mapping": other.summary(),
+                    "lessons": [vars_of(m) for m in other.lessons],
+                }
+            if not args.apply:
+                raise _DryRunRollback(report)
+    except _DryRunRollback as dry:
+        report = dry.report
+    _emit(report, args.json_out)
+    return 0
+
+
+def vars_of(record: Any) -> dict[str, Any]:
+    return {name: getattr(record, name) for name in record.__dataclass_fields__}
+
+
+REVIVE_DEFAULT_ROOTS = (
+    "HOA_HOC_10", "HOA_HOC_11", "SINH_HOC_10", "SINH_HOC_11", "TIENG_ANH_6", "TIENG_ANH_7", "TIENG_ANH_8",
+    "TIENG_ANH_9", "TIENG_ANH_10", "LICH_SU_10", "LICH_SU_11", "LICH_SU_12", "DIA_LI_10", "TOAN_6", "TOAN_7",
+    "TOAN_8", "TOAN_9",
+)  # fmt: skip
+
+
+async def _run_revive_archived(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    if args.limit is not None and args.limit < 1:
+        print("Error: --limit must be at least 1.", file=sys.stderr)
+        return 2
+    tenant_id = await _tenant_id_by_slug(args.tenant)
+    if tenant_id is None or tenant_id == SYSTEM_PUBLIC_TENANT_ID:
+        print(f"Error: NO_SUCH_SCHOOL: {args.tenant!r}", file=sys.stderr)
+        return 2
+    roots = [r.strip().upper() for r in args.subject.split(",") if r.strip()] if args.subject else list(
+        REVIVE_DEFAULT_ROOTS
+    )
+    root_to_node: dict[str, uuid.UUID | None] = {}
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        for root in roots:
+            node = await get_node_by_code(
+                session, code=crawler_root_to_book_slug(root), tenant_id=SYSTEM_PUBLIC_TENANT_ID
+            )
+            root_to_node[root] = None if node is None else node.id
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+        report = await revive_archived_questions(
+            session, tenant_id=tenant_id, root_to_node=root_to_node, limit=args.limit, dry_run=not args.apply
+        )
+    body = {
+        "mode": "apply" if args.apply else "dry-run",
+        "tenant": args.tenant,
+        "roots_without_canonical_book": [r for r, n in root_to_node.items() if n is None],
+        **report.as_dict(),
+        "next": "Flow 2 (run-flow2-repair --mode db) then Flow 3 pick the revived drafts up; CRW-/PDF-/SIM-/LEG- "
+        "PENDING_REVIEW questions are verified but held for a rights decision",
+    }
+    _emit(body, args.json_out)
+    return 0
+
+
+async def _run_publish_public_papers(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    if args.questions < 5 or args.per_book < 1 or args.duration_minutes < 5:
+        print("Error: --questions >= 5, --per-book >= 1, --duration-minutes >= 5.", file=sys.stderr)
+        return 2
+    configured = get_settings().gatekeeper_actor_id
+    actor = args.actor_id or (uuid.UUID(configured) if configured else None)
+    if actor is None and args.apply:
+        print("Error: --actor-id (or GATEKEEPER_ACTOR_ID) is required with --apply", file=sys.stderr)
+        return 2
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        report = await publish_public_papers(
+            session, published_by=actor or uuid.UUID(int=0), questions_per_paper=args.questions,
+            papers_per_book=args.per_book, duration_seconds=args.duration_minutes * 60, dry_run=not args.apply,
+        )  # fmt: skip
+    _emit({"mode": "apply" if args.apply else "dry-run", **report.as_dict()}, args.json_out)
+    return 0
+
+
+async def _run_reindex_search(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    tenant_id = await _tenant_id_by_slug(args.tenant)
+    if tenant_id is None:
+        print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
+        return 2
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+        report = await reindex_tenant(session, tenant_id=tenant_id, dry_run=not args.apply)
+    _emit({"mode": "apply" if args.apply else "dry-run", "tenant": args.tenant, **report.as_dict()}, args.json_out)
+    return 0
+
+
 def _run_ops(args: argparse.Namespace) -> int:
     async def run() -> int:
         try:
@@ -612,6 +835,14 @@ def _run_ops(args: argparse.Namespace) -> int:
                 return await _run_content_gate(args)
             if args.command == "promote-public":
                 return await _run_promote_public(args)
+            if args.command == "seed-k12":
+                return await _run_seed_k12(args)
+            if args.command == "revive-archived":
+                return await _run_revive_archived(args)
+            if args.command == "publish-public-papers":
+                return await _run_publish_public_papers(args)
+            if args.command == "reindex-search":
+                return await _run_reindex_search(args)
             if args.command == "run-flow2-repair":
                 solver = AiSolver(numeric_checker=default_numeric_checker())
                 if args.mode == "kafka":
@@ -774,7 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command in (
         "run-nightly-harvest", "pilot-preflight", "ingest-thpt", "run-flow2-repair", "run-content-gate",
-        "promote-public",
+        "promote-public", "seed-k12", "revive-archived", "publish-public-papers", "reindex-search",
     ):  # fmt: skip
         return _run_ops(args)
     password = args.password

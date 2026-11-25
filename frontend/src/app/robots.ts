@@ -1,14 +1,17 @@
 import type { MetadataRoute } from "next";
+import { sitemapShardIds } from "@/lib/sitemap-shards";
 import { resolveSiteUrl } from "@/lib/public-seo";
 
-export default function robots(): MetadataRoute.Robots {
+export default async function robots(): Promise<MetadataRoute.Robots> {
   const siteUrl = resolveSiteUrl();
+  // `generateSitemaps` produces /sitemap/<id>.xml shards and no index file: every shard is listed here
+  const shards = await sitemapShardIds();
 
   return {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/hoc-lieu/", "/cau-hoi/"],
+        allow: ["/", "/hoc-lieu/", "/cau-hoi/", "/de-thi"],
         disallow: [
           "/studio/",
           "/admin/",
@@ -21,9 +24,10 @@ export default function robots(): MetadataRoute.Robots {
           "/teacher/",
           "/dang-nhap",
           "/lop-hoc/",
+          "/tim-kiem",
         ],
       },
     ],
-    sitemap: `${siteUrl}/sitemap.xml`,
+    sitemap: shards.map((id) => `${siteUrl}/sitemap/${id}.xml`),
   };
 }

@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React, { cache } from "react";
+import { BookSeriesSwitcher } from "@/components/public/BookSeriesSwitcher";
+import { PublicSiteHeader } from "@/components/public/PublicSiteHeader";
 import {
   breadcrumbJsonLd,
   buildSubjectOutline,
@@ -96,24 +98,7 @@ export default async function SubjectCurriculumSeoPage({ params }: SubjectCurric
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
 
-      <header className="border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="text-base font-extrabold tracking-tight text-slate-900">H2Edu</span>
-            <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-              Chương trình SGK chuẩn hóa
-            </span>
-          </Link>
-          <nav aria-label="Điều hướng môn học" className="flex items-center gap-4 text-xs font-semibold text-slate-700">
-            <Link href="/hoc-lieu" className="hover:text-blue-700">
-              Kho học liệu
-            </Link>
-            <Link href="/cau-hoi" className="hover:text-blue-700">
-              Ngân hàng câu hỏi
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <PublicSiteHeader active="hoc-lieu" />
 
       <main data-testid="mon-seo-main" className="mx-auto max-w-5xl space-y-6 px-4 py-8">
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
@@ -135,24 +120,12 @@ export default async function SubjectCurriculumSeoPage({ params }: SubjectCurric
             {outline.length} chương · {lessonCount} bài học miễn phí kèm câu hỏi luyện tập theo từng dạng.
           </p>
 
-          <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4" aria-label="Chuyển nhanh môn học">
-            {versions.map((v) => {
-              const slug = subjectSlugOf(v);
-              return (
-                <Link
-                  key={v.id}
-                  href={subjectHref(v)}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-                    slug === subjectSlugOf(version)
-                      ? "bg-blue-700 text-white"
-                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {subjectLabelOf(v).short}
-                </Link>
-              );
-            })}
-          </div>
+          <BookSeriesSwitcher
+            versions={versions}
+            current={version}
+            hrefOf={(v) => subjectHref(v as PublicCurriculumVersion)}
+            labelOf={(v) => subjectLabelOf(v as PublicCurriculumVersion).short}
+          />
         </section>
 
         <section aria-label="Mục lục chương trình SGK" data-testid="mon-curriculum-tree" className="space-y-3">

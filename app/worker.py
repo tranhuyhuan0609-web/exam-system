@@ -27,6 +27,7 @@ from app.modules.crawler.public import process_crawl_queue_once
 from app.modules.grading.public import grade_pending_essays_once, register_grading_consumers
 from app.modules.outbox.public import default_registry, register_kafka_sinks, run_outbox_relay
 from app.modules.quality.public import AuditState, run_audit_jobs_once, verify_numeric_answer
+from app.modules.search.public import register_search_consumers
 from app.ops.attempt_expiry import expire_overdue_attempts
 from app.platform.kafka_bus import KafkaBus
 
@@ -167,6 +168,7 @@ def select_loops() -> list[Loop]:
 async def run(once: bool = False) -> None:
     log.info("Worker started")
     register_grading_consumers(default_registry)  # attempt.submitted / attempt.expired -> an automatic grade
+    register_search_consumers(default_registry)  # content / question published -> search_documents
     if get_settings().kafka_bootstrap_servers:  # question events go on to Kafka, ack'd before they are PUBLISHED
         register_kafka_sinks(KafkaBus())
     if once:

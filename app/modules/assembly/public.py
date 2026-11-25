@@ -22,6 +22,18 @@ from app.modules.assembly.internal.permutation import (
     PermutationItemInput,
     generate_attempt_permutation,
 )
+from app.modules.assembly.internal.public_papers import (
+    PUBLIC_EXAM_TYPE,
+    BookPool,
+    PublicPaper,
+    PublicPaperEntry,
+    PublicPapersReport,
+    book_pools,
+    get_public_assessment,
+    list_public_assessments,
+    publish_public_papers,
+    slugify,
+)
 from app.modules.assembly.internal.selection import (
     AssemblyShortageError,
     PoolQuestion,
@@ -48,6 +60,16 @@ from app.modules.assembly.internal.service import (
 )
 
 __all__ = [
+    "PUBLIC_EXAM_TYPE",
+    "BookPool",
+    "PublicPaper",
+    "PublicPaperEntry",
+    "PublicPapersReport",
+    "book_pools",
+    "get_public_assessment",
+    "list_public_assessments",
+    "publish_public_papers",
+    "slugify",
     "assessment_versions_using",
     "AssemblyShortageError",
     "AssemblyShortageFailed",

@@ -302,6 +302,10 @@ def format_telegram_report(summary: dict[str, Any]) -> str:
                     f"| gỡ: {post.get('promote_archived', 0)} | chặn: {post.get('promote_blocked', 0)} "
                     f"| lỗi: {post.get('promote_errors', 0)}"
                 ),
+                (
+                    f"• Tìm kiếm công khai: {post.get('search_indexed_public', 0)} mục "
+                    f"| gỡ khỏi chỉ mục: {post.get('search_removed', 0)}"
+                ),
                 f"• Next resume: <code>{html.escape(str(summary.get('next_subject') or 'MATH_10'))}</code>",
                 f"• Daemons: <code>{html.escape(daemon_str)}</code>",
             ]
@@ -522,6 +526,18 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                 post_steps["promote_errors"] = pr.content.actions["ERROR"]
             except Exception as exc:
                 errors.append(f"promote_public: {type(exc).__name__}: {str(exc)[:160]}")
+
+            try:  # the visitor's search follows what is public now (promotions, archives, takedowns)
+                from app.modules.search.public import reindex_tenant
+                from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
+                from app.platform.tenancy import DbRole, tenant_transaction
+
+                async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+                    rx = await reindex_tenant(session, tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+                post_steps["search_indexed_public"] = rx.indexed_public
+                post_steps["search_removed"] = rx.removed
+            except Exception as exc:
+                errors.append(f"reindex_search: {type(exc).__name__}: {str(exc)[:160]}")
 
     after = await _snapshot_db_counts(tenant_id)
     after_complete_ids = set(after.pop("drive_complete_ids"))

@@ -51,7 +51,7 @@ class BlockIn(BaseModel):
     block_order: int = Field(ge=0, le=100_000)
     block_type: Literal[
         "THEORY_SUMMARY", "FORMULA_BOX", "METHOD_STEPS", "TIP_WARNING",
-        "WORKED_EXAMPLE", "INTERACTIVE_QUESTION_EMBED", "HTML_TABLE",
+        "WORKED_EXAMPLE", "INTERACTIVE_QUESTION_EMBED", "HTML_TABLE", "TEXTBOOK_EXERCISE_QA",
     ]  # fmt: skip
     payload_json: dict[str, Any] = Field(default_factory=dict)
 

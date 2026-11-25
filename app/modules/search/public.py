@@ -17,6 +17,13 @@ from app.modules.search.internal.normalize import (
 )
 
 if TYPE_CHECKING:
+    from app.modules.search.internal.indexer import (
+        ReindexReport,
+        content_slugs,
+        index_entity,
+        register_search_consumers,
+        reindex_tenant,
+    )
     from app.modules.search.internal.service import (
         CollectionItemView,
         CollectionNotFoundError,
@@ -58,8 +65,17 @@ _SERVICE_EXPORTS = frozenset(
 )
 
 
+_INDEXER_EXPORTS = frozenset(
+    {"ReindexReport", "content_slugs", "index_entity", "register_search_consumers", "reindex_tenant"}
+)
+
+
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid registering ORM models."""
+    if name in _INDEXER_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.search.internal.indexer"), name)
+        globals()[name] = value
+        return value
     if name in _SERVICE_EXPORTS:
         service_mod = importlib.import_module("app.modules.search.internal.service")
         value = getattr(service_mod, name)
@@ -68,6 +84,11 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
+    "ReindexReport",
+    "content_slugs",
+    "index_entity",
+    "register_search_consumers",
+    "reindex_tenant",
     "MAX_SEARCH_QUERY_CHARS",
     "MAX_SEARCH_QUERY_TERMS",
     "CollectionItemView",

@@ -89,6 +89,7 @@ async def load_gate_snapshot(session: AsyncSession, version_id: uuid.UUID) -> Ga
         asset_ids=frozenset(asset_ids),
         is_immutable=bool(version.is_immutable),
         publication_status=question.publication_status,
+        rights_status=question.rights_status,
     )
 
 
@@ -109,12 +110,13 @@ async def apply_classification(session: AsyncSession, snapshot: GateSnapshot, ne
     return True
 
 
-async def mark_verified(session: AsyncSession, question_id: uuid.UUID) -> None:
-    await session.execute(
-        update(Question)
-        .where(Question.id == question_id)
-        .values(verification_status="VERIFIED", rights_status="ALLOWED_DERIVATIVE")
-    )
+async def mark_verified(session: AsyncSession, question_id: uuid.UUID, *, clear_rights: bool = True) -> None:
+    """VERIFIED; with `clear_rights` also ALLOWED_DERIVATIVE (the gate's grant for a publishable question). Without
+    it the rights stay as they are (a held question: PENDING_REVIEW until a person decides)."""
+    values: dict[str, str] = {"verification_status": "VERIFIED"}
+    if clear_rights:
+        values["rights_status"] = "ALLOWED_DERIVATIVE"
+    await session.execute(update(Question).where(Question.id == question_id).values(**values))
 
 
 async def load_published_fingerprints(

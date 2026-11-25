@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import React, { cache } from "react";
+import { PublicSiteHeader } from "@/components/public/PublicSiteHeader";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   breadcrumbJsonLd,
@@ -138,7 +139,7 @@ export default async function PublicQuestionDirectoryPage({ searchParams }: Publ
             "@type": "ListItem",
             position: idx + 1,
             name: q.stem_excerpt || `Câu hỏi ${q.stable_code}`,
-            url: `${siteUrl}${questionHref(q.id)}`,
+            url: `${siteUrl}${questionHref(q.id, q.stem_excerpt)}`,
           })),
         },
       },
@@ -153,24 +154,7 @@ export default async function PublicQuestionDirectoryPage({ searchParams }: Publ
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
 
-      <header className="border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="text-base font-extrabold tracking-tight text-slate-900">H2Edu</span>
-            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
-              Ngân hàng câu hỏi công khai
-            </span>
-          </Link>
-          <nav aria-label="Điều hướng câu hỏi" className="flex items-center gap-4 text-xs font-semibold text-slate-700">
-            <Link href="/hoc-lieu" className="hover:text-blue-700">
-              Kho học liệu
-            </Link>
-            <Link href="/dang-nhap" className="rounded-lg bg-blue-700 px-3 py-1.5 text-white hover:bg-blue-800">
-              Đăng nhập
-            </Link>
-          </nav>
-        </div>
-      </header>
+      <PublicSiteHeader active="cau-hoi" />
 
       <main data-testid="cau-hoi-directory-main" className="mx-auto max-w-5xl space-y-6 px-4 py-8">
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -278,14 +262,14 @@ export default async function PublicQuestionDirectoryPage({ searchParams }: Publ
                       </p>
                     )}
                     <h2 className="text-sm font-semibold leading-relaxed text-slate-900">
-                      <Link href={questionHref(q.id)} className="hover:text-indigo-700">
+                      <Link href={questionHref(q.id, q.stem_excerpt)} className="hover:text-indigo-700">
                         <QuestionContent text={q.stem_excerpt || `Câu hỏi ${q.stable_code}`} kind="stem" />
                       </Link>
                     </h2>
                   </div>
                   <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
                     <span className="font-mono text-[10px] text-slate-400">{q.stable_code}</span>
-                    <Link href={questionHref(q.id)} className="font-bold text-indigo-700 hover:underline">
+                    <Link href={questionHref(q.id, q.stem_excerpt)} className="font-bold text-indigo-700 hover:underline">
                       Xem đề &amp; lời giải →
                     </Link>
                   </div>

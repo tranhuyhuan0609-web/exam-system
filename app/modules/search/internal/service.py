@@ -275,8 +275,13 @@ async def search_documents_fts(
     taxonomy_path: str | None = None,
     limit: int = 20,
     offset: int = 0,
+    public_only: bool = False,
+    subject_path: str | None = None,
 ) -> SearchResultPage:
-    """Search `search_documents` using Vietnamese `f_unaccent` FTS + `pg_trgm`, excluding `TAKEN_DOWN`."""
+    """Search `search_documents` using Vietnamese `f_unaccent` FTS + `pg_trgm`, excluding `TAKEN_DOWN`.
+
+    `public_only`: the visitor's search, only the system tenant's SYSTEM_PUBLIC documents (the indexer marks a system
+    item SYSTEM_PUBLIC only while it is PUBLISHED, SYSTEM_PUBLIC and FREE)."""
     if limit < 1 or limit > 100:
         raise SearchValidationError("limit must be between 1 and 100")
     if offset < 0:
@@ -292,7 +297,9 @@ async def search_documents_fts(
     plan = build_fts_query_plan(query_text)
 
     conditions: list[str] = [
-        "(sd.tenant_id = (SELECT current_app_tenant_id()) "
+        "(sd.tenant_id = system_public_tenant_id() AND sd.visibility_scope = 'SYSTEM_PUBLIC')"
+        if public_only
+        else "(sd.tenant_id = (SELECT current_app_tenant_id()) "
         "OR (sd.tenant_id = system_public_tenant_id() AND sd.visibility_scope = 'SYSTEM_PUBLIC'))"
     ]
     params: dict[str, Any] = {"limit": limit, "offset": offset}
@@ -322,6 +329,15 @@ async def search_documents_fts(
             "AND (a.publication_status = 'TAKEN_DOWN' OR a.rights_status = 'TAKEDOWN')))"
         )
 
+    if subject_path is not None:
+        # the canonical subject branch (k12.math...) of the lesson / question the document projects
+        conditions.append(
+            "EXISTS (SELECT 1 FROM taxonomy_nodes tn WHERE tn.code_path <@ CAST(:subject_path AS ltree) AND tn.id = "
+            "(CASE sd.doc_type WHEN 'CONTENT' THEN (SELECT ci.primary_taxonomy_node_id FROM content_items ci "
+            "WHERE ci.id = sd.entity_id) WHEN 'QUESTION' THEN (SELECT q.primary_taxonomy_node_id FROM questions q "
+            "WHERE q.id = sd.entity_id) END))"
+        )
+        params["subject_path"] = _validate_ltree(subject_path)
     if normalized_doc_type is not None:
         conditions.append("sd.doc_type = :doc_type")
         params["doc_type"] = normalized_doc_type

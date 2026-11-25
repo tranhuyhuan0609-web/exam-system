@@ -39,6 +39,7 @@ class ContentBlockType(StrEnum):
     WORKED_EXAMPLE = "WORKED_EXAMPLE"
     INTERACTIVE_QUESTION_EMBED = "INTERACTIVE_QUESTION_EMBED"
     HTML_TABLE = "HTML_TABLE"
+    TEXTBOOK_EXERCISE_QA = "TEXTBOOK_EXERCISE_QA"  # a worked SGK / SBT exercise of one book series
 
 
 class ContentStudioError(ValueError):

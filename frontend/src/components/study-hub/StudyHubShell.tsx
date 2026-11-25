@@ -11,7 +11,7 @@ import {
   OfflineRetryBanner,
   SequenceConflictModal,
 } from "@/components/workspace/WorkspaceStateViews";
-import type { LessonNeighbors, PublishedQuestionEntry } from "@/lib/public-seo";
+import type { LessonNeighbors, LessonPracticeQuestion } from "@/lib/public-seo-links";
 import { resolveWorkspaceUiState, type UserTier, type WorkspaceUiInput } from "@/lib/ui-state-machine";
 import { shouldHydrateLive, workspaceCall } from "@/lib/workspace-api";
 import { AiTutorErrorDrawer } from "./AiTutorErrorDrawer";
@@ -35,6 +35,7 @@ const STUDY_BLOCK_KINDS = new Set<StudyBlockKind>([
   "METHOD_STEPS",
   "TIP_WARNING",
   "WORKED_EXAMPLE",
+  "TEXTBOOK_EXERCISE_QA",
 ]);
 
 function mapContentBlocksToStudyBlocks(
@@ -55,6 +56,7 @@ function mapContentBlocksToStudyBlocks(
           ? payload.heading
           : fallbackTitle;
     const content =
+      (typeof payload.problem === "string" && payload.problem) ||
       (typeof payload.content === "string" && payload.content) ||
       (typeof payload.body_md === "string" && payload.body_md) ||
       (typeof payload.markdown === "string" && payload.markdown) ||
@@ -93,7 +95,7 @@ export interface StudyHubShellProps {
   fetchFn?: typeof fetch;
   apiBase?: string;
   /** Real public questions of this lesson's topic (SSR): crawlable links to /cau-hoi/[id] in the practice column. */
-  practiceQuestions?: readonly PublishedQuestionEntry[];
+  practiceQuestions?: readonly LessonPracticeQuestion[];
   /** The previous / next published lesson in the SGK order of the subject. */
   lessonNeighbors?: LessonNeighbors | null;
   /** The subject page of this lesson (/hoc-lieu/mon/{code}). */

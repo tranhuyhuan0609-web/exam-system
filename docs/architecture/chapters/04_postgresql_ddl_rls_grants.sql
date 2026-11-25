@@ -466,7 +466,7 @@ CREATE TABLE content_blocks (
     content_version_id UUID NOT NULL,
     block_order INT NOT NULL,
     block_type VARCHAR(40) NOT NULL
-        CHECK (block_type IN ('THEORY_SUMMARY', 'FORMULA_BOX', 'METHOD_STEPS', 'TIP_WARNING', 'WORKED_EXAMPLE', 'INTERACTIVE_QUESTION_EMBED', 'HTML_TABLE')),
+        CHECK (block_type IN ('THEORY_SUMMARY', 'FORMULA_BOX', 'METHOD_STEPS', 'TIP_WARNING', 'WORKED_EXAMPLE', 'INTERACTIVE_QUESTION_EMBED', 'HTML_TABLE', 'TEXTBOOK_EXERCISE_QA')),
     payload_json JSONB NOT NULL,
     UNIQUE (content_version_id, block_order),
     FOREIGN KEY (content_version_id, tenant_id) REFERENCES content_versions(id, tenant_id) ON DELETE CASCADE
@@ -1125,12 +1125,15 @@ CREATE TABLE assessments (
     publication_status VARCHAR(30) NOT NULL DEFAULT 'DRAFT'
         CHECK (publication_status IN ('DRAFT', 'READY', 'PUBLISHED', 'ARCHIVED', 'TAKEN_DOWN')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    slug VARCHAR(160),
     UNIQUE (id, tenant_id),
     CONSTRAINT chk_assessment_publish_gate CHECK (
         publication_status <> 'PUBLISHED'
         OR (verification_status = 'VERIFIED' AND rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE') AND current_version_id IS NOT NULL)
     )
 );
+-- SEO P1: URL của đề công khai (/de-thi/<slug>), duy nhất trong tenant
+CREATE UNIQUE INDEX uq_assessments_tenant_slug ON assessments (tenant_id, slug) WHERE slug IS NOT NULL;
 
 -- Tách hoàn toàn structure_snapshot_json (không đáp án) và bảng assessment_answer_keys (ADR-005 & Runbook 9)
 CREATE TABLE assessment_versions (
@@ -2387,6 +2390,11 @@ TO ulp_worker_ingestion;
 GRANT SELECT, INSERT ON assets, duplicate_members, dead_letter_items TO ulp_worker_ingestion;
 GRANT INSERT ON outbox_events, audit_events TO ulp_worker_ingestion;
 GRANT SELECT, INSERT ON inbox_events TO ulp_worker_ingestion;
+GRANT SELECT (id, tenant_id, visibility_scope, publication_status, rights_status, access_tier, current_version_id) ON content_items TO ulp_worker_ingestion;  -- SEO P1: search indexer (no answers)
+GRANT SELECT (id, tenant_id, content_item_id, title, summary_md, blocks_json, status, is_immutable) ON content_versions TO ulp_worker_ingestion;  -- SEO P1: search indexer (no answers)
+GRANT SELECT (id, tenant_id, visibility_scope, publication_status, rights_status, access_tier, current_version_id, stable_code) ON questions TO ulp_worker_ingestion;  -- SEO P1: search indexer (no answers)
+GRANT SELECT (id, tenant_id, question_id, visibility_scope, is_immutable, stem_json) ON question_versions TO ulp_worker_ingestion;  -- SEO P1: search indexer (no answers)
+GRANT SELECT, INSERT, UPDATE, DELETE ON search_documents TO ulp_worker_ingestion;  -- SEO P1: search indexer
 
 -- 5e. Role Scheduler Hệ Thống (ulp_system_scheduler): Chỉ có quyền đọc/cập nhật đúng cột phục vụ Outbox Relay, Quét Hết Giờ & Rollup
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ulp_system_scheduler;

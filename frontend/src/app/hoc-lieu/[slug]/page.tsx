@@ -2,7 +2,14 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import React, { cache } from "react";
 import { StudyHubShell } from "@/components/study-hub/StudyHubShell";
-import type { StudyBlock, StudyBlockKind, StudyDocumentPayload } from "@/components/study-hub/types";
+import {
+  orderStudyBlocks,
+  type StudyBlock,
+  type StudyBlockKind,
+  type StudyDocumentPayload,
+  type TextbookExerciseMeta,
+} from "@/components/study-hub/types";
+import { cleanLessonTitle, type LessonPracticeQuestion } from "@/lib/public-seo-links";
 import {
   bookSeriesOf,
   buildStudyTree,
@@ -10,6 +17,7 @@ import {
   contentNodeId,
   fetchCurriculumVersions,
   fetchFreeLessons,
+  fetchPublicQuestionDetail,
   fetchPublishedQuestions,
   findVersionOfNode,
   jsonLdScript,
@@ -63,6 +71,7 @@ const STUDY_BLOCK_KINDS = new Set<StudyBlockKind>([
   "METHOD_STEPS",
   "TIP_WARNING",
   "WORKED_EXAMPLE",
+  "TEXTBOOK_EXERCISE_QA",
 ]);
 const PRACTICE_QUESTIONS = 10;
 
@@ -93,6 +102,7 @@ function mapServerBlocks(
           ? payload.heading.trim()
           : fallbackTitle;
     const content =
+      (typeof payload.problem === "string" && payload.problem) || // TEXTBOOK_EXERCISE_QA: the statement
       (typeof payload.content === "string" && payload.content) ||
       (typeof payload.body_md === "string" && payload.body_md) ||
       (typeof payload.markdown === "string" && payload.markdown) ||
@@ -101,9 +111,20 @@ function mapServerBlocks(
       (typeof payload.formula === "string" && payload.formula) ||
       (typeof payload.html === "string" && payload.html) ||
       "";
-    const steps = Array.isArray(payload.steps)
-      ? payload.steps.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+    const rawSteps = Array.isArray(payload.steps) ? payload.steps : payload.solution_steps;
+    const steps = Array.isArray(rawSteps)
+      ? rawSteps.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
       : undefined;
+    const exercise: TextbookExerciseMeta | undefined =
+      kind === "TEXTBOOK_EXERCISE_QA"
+        ? {
+            bookSeries: String(payload.book_series ?? ""),
+            bookKind: String(payload.book_kind ?? "SGK"),
+            exerciseLabel: String(payload.exercise_label ?? ""),
+            ...(typeof payload.page === "number" ? { page: payload.page } : {}),
+            ...(typeof payload.answer === "string" && payload.answer.trim() ? { answer: payload.answer } : {}),
+          }
+        : undefined;
     const solutionContent =
       (typeof payload.solutionContent === "string" && payload.solutionContent) ||
       (typeof payload.solution_md === "string" && payload.solution_md) ||
@@ -118,10 +139,11 @@ function mapServerBlocks(
       content,
       ...(steps && steps.length > 0 ? { steps } : {}),
       ...(solutionContent ? { solutionContent } : {}),
+      ...(exercise ? { exercise } : {}),
     });
   }
 
-  return mapped;
+  return orderStudyBlocks(mapped);
 }
 
 export interface LessonPageData {
@@ -130,7 +152,7 @@ export interface LessonPageData {
   readonly summaryMd: string | null;
   readonly version: PublicCurriculumVersion | null;
   readonly neighbors: LessonNeighbors;
-  readonly practiceQuestions: readonly PublishedQuestionEntry[];
+  readonly practiceQuestions: readonly LessonPracticeQuestion[];
 }
 
 async function practiceQuestionsFor(item: NonNullable<BackendContentBySlugResponse["item"]>) {
@@ -141,9 +163,31 @@ async function practiceQuestionsFor(item: NonNullable<BackendContentBySlugRespon
   ]) {
     if (!filter) continue;
     const read = await fetchPublishedQuestions({ limit: PRACTICE_QUESTIONS, ...filter });
-    if (read.status === "ok" && read.data.items.length > 0) return read.data.items;
+    if (read.status === "ok" && read.data.items.length > 0) return withInlineCheck(read.data.items);
   }
   return [];
+}
+
+/** Each practice question with what the inline check needs: its options and, unless it is in an exam open now (the
+ * API then gives no answer), its key and solution. A detail that cannot be read leaves the question a plain link. */
+async function withInlineCheck(items: readonly PublishedQuestionEntry[]): Promise<LessonPracticeQuestion[]> {
+  return Promise.all(
+    items.map(async (q): Promise<LessonPracticeQuestion> => {
+      if (q.item_type !== "SINGLE_CHOICE") return q;
+      const detail = await fetchPublicQuestionDetail(q.id);
+      if (detail.status !== "ok") return q;
+      const options = (detail.data.shown_version?.options ?? [])
+        .filter((o) => typeof o.key === "string" && typeof o.text === "string")
+        .map((o) => ({ key: o.key as string, text: o.text as string }));
+      const key = detail.data.correct_answer?.correct_option;
+      return {
+        ...q,
+        options,
+        correct_option: typeof key === "string" ? key : null,
+        solution_summary: detail.data.solution_summary ?? null,
+      };
+    }),
+  );
 }
 
 /** Everything the page renders, read once per request (`cache`): the lesson (404 -> `notFound()`, a failure -> 5xx),
@@ -171,7 +215,8 @@ const loadLessonPage = cache(async (slug: string): Promise<LessonPageData> => {
   const subject = findVersionOfNode(versions, item.curriculum_node_id);
   const outline = subject ? buildSubjectOutline(subject, lessons) : [];
   const resolvedSlug = item.slug || slug;
-  const resolvedTitle = (version.title || resolvedSlug).trim();
+  // what a reader sees: no Drive batch code or file extension in the title (the stored title is unchanged)
+  const resolvedTitle = cleanLessonTitle((version.title || resolvedSlug).trim());
   const summaryMd = typeof version.summary_md === "string" && version.summary_md.trim() ? version.summary_md : null;
 
   const blocks = mapServerBlocks(version.blocks, resolvedTitle);

@@ -3,10 +3,11 @@
 import React, { useMemo, useState } from "react";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { evaluateClusterTrueFalseState, validateShortNumericInput } from "@/lib/exam-input-policy";
-import type { LessonNeighbors, PublishedQuestionEntry } from "@/lib/public-seo";
+import type { LessonNeighbors, LessonPracticeQuestion } from "@/lib/public-seo-links";
 import { buildInteractivePracticeTabs, type PracticeTabType } from "@/lib/workspace1-study-hub";
 import { ContentPreviewPdfButton } from "./ContentPreviewPdfButton";
 import { LessonNavigation, LessonPublicPractice } from "./LessonPublicPractice";
+import { TextbookExerciseBlock } from "./TextbookExerciseBlock";
 import type { StudyBlock, StudyPracticeItem } from "./types";
 
 const BLOCK_STYLES: Record<
@@ -38,6 +39,11 @@ const BLOCK_STYLES: Record<
     badge: "bg-emerald-100 text-emerald-800",
     label: "Ví dụ mẫu",
   },
+  TEXTBOOK_EXERCISE_QA: {
+    wrapper: "border-teal-200 bg-white",
+    badge: "bg-teal-100 text-teal-900",
+    label: "Giải bài tập SGK",
+  },
 };
 
 export interface LessonPracticeColumnProps {
@@ -53,7 +59,7 @@ export interface LessonPracticeColumnProps {
   onRecordIncorrect?: (item: StudyPracticeItem) => void;
   /** Real public questions of the topic: shown (as links) instead of the interactive tabs when there are no
    * practice items of the lesson itself. */
-  practiceQuestions?: readonly PublishedQuestionEntry[];
+  practiceQuestions?: readonly LessonPracticeQuestion[];
   lessonNeighbors?: LessonNeighbors | null;
   subjectLink?: { readonly href: string; readonly label: string } | null;
 }
@@ -236,6 +242,7 @@ export function LessonPracticeColumn({
       {/* 5 VietJack-style lesson blocks */}
       <div className="space-y-4">
         {blocks.map((block) => {
+          if (block.kind === "TEXTBOOK_EXERCISE_QA") return <TextbookExerciseBlock key={block.id} block={block} />;
           const style = BLOCK_STYLES[block.kind];
           const solutionOpen = !!expandedSolutions[block.id];
 
@@ -276,6 +283,9 @@ export function LessonPracticeColumn({
                   >
                     {solutionOpen ? "Ẩn lời giải" : "Xem lời giải"}
                   </button>
+                  {!solutionOpen && (
+                    <p className="mt-1 text-[11px] text-slate-500">Tự nháp lời giải trước, rồi bấm để đối chiếu.</p>
+                  )}
 
                   {solutionOpen && (
                     <div

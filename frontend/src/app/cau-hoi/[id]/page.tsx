@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import React, { cache } from "react";
 import { DragDropQuestionWidget } from "@/components/workspace/DragDropQuestionWidget";
 import { resolveDragDropSpec } from "@/components/workspace/drag-drop-spec";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
+import { questionHref, questionIdFromParam } from "@/lib/public-seo-links";
 import {
   breadcrumbJsonLd,
   curriculumNodeTitle,
@@ -148,7 +149,10 @@ interface QuestionPageData {
 }
 
 /** The question (404 -> `notFound()`, a failure -> 5xx) and the lesson it belongs with, from its real topic nodes. */
-const loadQuestionPage = cache(async (id: string): Promise<QuestionPageData> => {
+/** `/cau-hoi/<slug>-<uuid>` (or a bare uuid, the old links): the id is the uuid at the end; anything else is a 404. */
+const loadQuestionPage = cache(async (param: string): Promise<QuestionPageData> => {
+  const id = questionIdFromParam(param);
+  if (!id) notFound();
   const read = await readPublicJson<PublicQuestionDetailPayload>(`/api/v1/questions/published/${encodeURIComponent(id)}`);
   if (read.status === "not_found") notFound();
   if (read.status === "error") {
@@ -188,7 +192,7 @@ export async function generateMetadata({ params }: PublicQuestionPageProps): Pro
   return {
     title,
     description,
-    alternates: { canonical: `/cau-hoi/${encodeURIComponent(payload.question.id)}` },
+    alternates: { canonical: questionHref(payload.question.id, stemText) },
     openGraph: { title, description, type: "article", locale: "vi_VN", siteName: "H2Edu" },
   };
 }
@@ -198,6 +202,9 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
   const { payload, topic } = await loadQuestionPage(id);
   const { question, shown_version: shownVersion } = payload;
   const stemText = shownVersion.stem?.text ?? "";
+  // one URL per question: an old /cau-hoi/<uuid> link or an outdated slug is redirected (308) to the readable one
+  const canonicalPath = questionHref(question.id, stemText);
+  if (`/cau-hoi/${encodeURIComponent(decodeURIComponent(id))}` !== canonicalPath) permanentRedirect(canonicalPath);
   const stemFigures = extractMediaFigures(shownVersion.stem?.media);
   const stimulusContent = extractStimulusContent(payload.stimulus);
   const stimulusFigures = extractMediaFigures(stimulusContent.media);
@@ -208,7 +215,7 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
   const solution = typeof payload.solution_summary === "string" ? payload.solution_summary.trim() : "";
   const hasPublicAnswer = Boolean(answerText || solution);
   const siteUrl = resolveSiteUrl();
-  const questionPath = `/cau-hoi/${encodeURIComponent(question.id)}`;
+  const questionPath = canonicalPath;
   const canonicalUrl = `${siteUrl}${questionPath}`;
   const heading = toPlainSnippet(stemText, 90, `Câu hỏi ${question.stable_code}`);
 

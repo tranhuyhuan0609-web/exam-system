@@ -9,7 +9,10 @@
 import type { CurriculumTreeNode } from "@/components/study-hub/types";
 import { getBackendBaseUrl } from "@/lib/backend-proxy";
 import {
+  BOOK_SERIES,
+  bookSeriesOfCode,
   lessonHref,
+  paperHref,
   questionHref,
   type LessonNeighbors,
   type PublishedContentEntry,
@@ -18,6 +21,7 @@ import {
 
 export {
   lessonHref,
+  paperHref,
   questionHref,
   type LessonNeighbors,
   type PublishedContentEntry,
@@ -142,32 +146,43 @@ const SUBJECT_LABELS: Readonly<Record<string, string>> = {
   "tieng-anh": "Tiếng Anh",
 };
 
-/** `toan-12`, `vat-li-10`... (the URL of /hoc-lieu/mon/[code]); else the version code made URL-safe. */
+/** The URL key of a book on /hoc-lieu/mon/[code]: the version code without its series prefix (`toan-12`,
+ * `ngu-van-10`), plus `-ctst` / `-canh-dieu` for the other series so the three books of a subject never share a URL. */
 export function subjectSlugOf(version: Pick<PublicCurriculumVersion, "code" | "subject_code" | "grade_level">): string {
+  const series = bookSeriesOfCode(version.code);
   const prefix = SUBJECT_SLUG_PREFIX[String(version.subject_code ?? "").trim().toUpperCase()];
   const grade = String(version.grade_level ?? "").trim();
-  if (prefix && grade) return `${prefix}-${grade}`;
-  return version.code.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  // a known subject keeps the URL it always had (`toan-12`, `hoa-hoc-12`); any other one is named by its code
+  const base =
+    prefix && grade
+      ? `${prefix}-${grade}`
+      : version.code
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^(kntt|ctst|canh-dieu|cd)-/, "")
+          .replace(/^-+|-+$/g, "");
+  return series === "kntt" ? base : `${base}-${series}`;
 }
 
-export function subjectLabelOf(version: Pick<PublicCurriculumVersion, "code" | "subject_code" | "grade_level">): {
+export function subjectLabelOf(
+  version: Pick<PublicCurriculumVersion, "code" | "subject_code" | "grade_level"> & { readonly title?: string },
+): {
   readonly subject: string;
   readonly grade: string;
   readonly short: string;
 } {
   const prefix = SUBJECT_SLUG_PREFIX[String(version.subject_code ?? "").trim().toUpperCase()];
-  const subject = (prefix && SUBJECT_LABELS[prefix]) || String(version.subject_code ?? version.code);
   const gradeRaw = String(version.grade_level ?? "").trim();
+  // "Ngữ văn 10 - Kết nối tri thức" -> "Ngữ văn" when the subject code has no label of its own
+  const fromTitle = (version.title ?? "").split(" - ")[0]!.replace(/\s*\d+\s*$/, "").trim();
+  const subject = (prefix && SUBJECT_LABELS[prefix]) || fromTitle || String(version.subject_code ?? version.code);
   const grade = gradeRaw ? `Lớp ${gradeRaw}` : "";
   return { subject, grade, short: gradeRaw ? `${subject} ${gradeRaw}` : subject };
 }
 
 export function bookSeriesOf(version: Pick<PublicCurriculumVersion, "code">): string {
-  const code = version.code.toLowerCase();
-  if (code.startsWith("kntt")) return "Kết nối tri thức";
-  if (code.startsWith("ctst")) return "Chân trời sáng tạo";
-  if (code.startsWith("cd")) return "Cánh diều";
-  return "SGK";
+  return BOOK_SERIES.find((b) => b.key === bookSeriesOfCode(version.code))?.name ?? "SGK";
 }
 
 export function subjectHref(version: PublicCurriculumVersion): string {
@@ -454,4 +469,127 @@ export function lessonBreadcrumbJsonLd(
     subjectStep,
     { name: doc.title, path: lessonHref(doc.slug) },
   ]);
+}
+
+// --- the visitor's search -------------------------------------------------------------------------------------------
+
+export interface PublicSearchHit {
+  readonly doc_type: "CONTENT" | "QUESTION";
+  readonly entity_id: string;
+  readonly title: string;
+  readonly snippet: string;
+  readonly slug: string | null;
+  readonly score: number;
+}
+
+export interface PublicSearchPage {
+  readonly items: readonly PublicSearchHit[];
+  readonly total_count: number;
+  readonly limit: number;
+  readonly offset: number;
+  readonly normalized_query: string;
+}
+
+export const SEARCH_SUBJECTS: readonly { readonly key: string; readonly label: string }[] = [
+  { key: "toan", label: "Toán" },
+  { key: "vat-li", label: "Vật lí" },
+  { key: "hoa-hoc", label: "Hóa học" },
+  { key: "sinh-hoc", label: "Sinh học" },
+  { key: "tieng-anh", label: "Tiếng Anh" },
+  { key: "ngu-van", label: "Ngữ văn" },
+  { key: "lich-su", label: "Lịch sử" },
+  { key: "dia-li", label: "Địa lí" },
+];
+
+export async function searchPublic(params: {
+  readonly q: string;
+  readonly docType?: "CONTENT" | "QUESTION" | null;
+  readonly subject?: string | null;
+  readonly offset?: number;
+  readonly limit?: number;
+}): Promise<PublicRead<PublicSearchPage>> {
+  const qs = new URLSearchParams({ q: params.q, limit: String(params.limit ?? 20), offset: String(params.offset ?? 0) });
+  if (params.docType) qs.set("doc_type", params.docType);
+  if (params.subject) qs.set("subject", params.subject);
+  return readPublicJson<PublicSearchPage>(`/api/v1/search/public?${qs}`, { revalidate: 120 });
+}
+
+// --- public practice papers -----------------------------------------------------------------------------------------
+
+export interface PublicPaperEntry {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly subject_code: string;
+  readonly grade_band: string;
+  readonly exam_type_code: string;
+  readonly question_count: number;
+  readonly duration_seconds: number;
+  readonly total_points: string | number;
+  readonly created_at?: string;
+}
+
+export interface PublicPaperItem {
+  readonly sequence_order: number;
+  readonly section_code: string;
+  readonly points: string | number;
+  readonly question_id: string;
+  readonly item_type: string;
+  readonly difficulty_level: string;
+  readonly stem: { readonly text?: string; readonly media?: unknown };
+  readonly options: readonly { readonly key?: string; readonly text?: string }[];
+}
+
+export interface PublicPaperDetail {
+  readonly paper: PublicPaperEntry;
+  readonly sections: readonly {
+    readonly section_code: string;
+    readonly item_type: string;
+    readonly question_count: number;
+    readonly points: string | number;
+  }[];
+  readonly items: readonly PublicPaperItem[];
+}
+
+/** Every public paper (cursor pages of 200, at most `maxPages`). */
+export async function fetchPublicPapers(maxPages = 10): Promise<PublicRead<readonly PublicPaperEntry[]>> {
+  const collected: PublicPaperEntry[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const qs = new URLSearchParams({ limit: "200" });
+    if (cursor) qs.set("cursor", cursor);
+    const read: PublicRead<Page<PublicPaperEntry>> = await readPublicJson(`/api/v1/assessments/published?${qs}`);
+    if (read.status !== "ok") return page === 0 ? read : { status: "ok", data: collected };
+    collected.push(...(read.data.items ?? []));
+    cursor = read.data.has_more ? (read.data.next_cursor ?? null) : null;
+    if (!cursor) break;
+  }
+  return { status: "ok", data: collected };
+}
+
+export function fetchPublicPaper(slugOrId: string): Promise<PublicRead<PublicPaperDetail>> {
+  return readPublicJson<PublicPaperDetail>(`/api/v1/assessments/published/${encodeURIComponent(slugOrId)}`);
+}
+
+// --- one public question (lesson practice) --------------------------------------------------------------------------
+
+export interface PublicQuestionDetail {
+  readonly question: { readonly id: string; readonly item_type: string };
+  readonly shown_version: { readonly options?: readonly { readonly key?: string; readonly text?: string }[] } | null;
+  readonly correct_answer?: PublicCorrectAnswer | null;
+  readonly solution_summary?: string | null;
+}
+
+/** A question's detail for a lesson's inline practice. Revalidated every 60 s, as the answer page itself: an
+ * assignment opened meanwhile hides the answer again within a minute. */
+export function fetchPublicQuestionDetail(id: string): Promise<PublicRead<PublicQuestionDetail>> {
+  return readPublicJson<PublicQuestionDetail>(`/api/v1/questions/published/${encodeURIComponent(id)}`, {
+    revalidate: 60,
+  });
+}
+
+export function durationLabel(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} giờ ${minutes % 60 ? `${minutes % 60} phút` : ""}`.trim()
+    : `${minutes} phút`;
 }

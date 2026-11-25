@@ -21,6 +21,24 @@ export default function HomePage() {
             </div>
           </Link>
 
+          <form action="/tim-kiem" method="get" role="search" className="order-3 flex w-full gap-2 md:order-none md:w-auto md:flex-1 md:max-w-sm">
+            <label htmlFor="home-search-q" className="sr-only">
+              Tìm bài học, câu hỏi
+            </label>
+            <input
+              id="home-search-q"
+              data-testid="home-search-input"
+              type="search"
+              name="q"
+              maxLength={200}
+              placeholder="Tìm bài học, công thức, câu hỏi..."
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+            />
+            <button type="submit" className="rounded-xl bg-blue-700 px-3 py-2 text-sm font-bold text-white hover:bg-blue-800">
+              Tìm
+            </button>
+          </form>
+
           <nav aria-label="Điều hướng chính" className="hidden items-center gap-4 text-sm font-semibold text-slate-700 md:flex">
             <Link href="/hoc-lieu" className="hover:text-blue-700">
               Kho học liệu
@@ -31,8 +49,8 @@ export default function HomePage() {
             <Link href="/phong-thi/demo-attempt?demo=1" className="hover:text-blue-700">
               Luyện đề
             </Link>
-            <Link href="/hoc-lieu/cong-thuc-bayes" className="hover:text-blue-700">
-              Học liệu 4 cấp
+            <Link href="/de-thi" className="hover:text-blue-700">
+              Đề thi thử
             </Link>
             <Link href="/lo-trinh" className="hover:text-blue-700">
               Lộ trình học
