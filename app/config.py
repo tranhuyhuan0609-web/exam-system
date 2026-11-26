@@ -77,6 +77,21 @@ class Settings(BaseSettings):
     pii_master_key: str = ""
     clamav_host: str = "localhost"  # clamd: uploads are scanned before they are accepted
     clamav_port: int = 3310
+    # "clamd" (default; the only mode allowed outside dev/test): every finalized upload is streamed to clamd and a
+    # daemon that cannot answer refuses the upload (503 VIRUS_SCAN_UNAVAILABLE). "disabled": dev/test without clamd,
+    # uploads are accepted unscanned and each skipped scan is logged (app/platform/virus_scan.py).
+    clamav_mode: str = "clamd"
+    # API edge (app/platform/edge.py). Request limit backend: "off", "memory" (one worker) or "redis" (shared by every
+    # worker, falls back to the worker's memory if Redis is down, never fail-open). Empty: "off" in dev/test, "redis"
+    # elsewhere. Counted per bearer token (an exam room behind one NAT is not one client), else per client address.
+    edge_rate_limit_backend: str = ""
+    edge_rate_limit_anonymous_per_minute: int = 300
+    edge_rate_limit_authenticated_per_minute: int = 1200
+    security_headers_enabled: bool = True
+    # Locked paper structures (C05 paper cache, app/modules/delivery/internal/paper_cache.py): "off", "memory" or
+    # "redis" (shared, falls back to process memory). Empty: memory in dev/test, redis elsewhere. Answer-free only.
+    paper_cache_backend: str = ""
+    paper_cache_ttl_seconds: int = 900
     secret_key: str = "change-me"
     # Pepper of the e-mail blind indexes (F04). Empty: derived from secret_key, so existing indexes keep
     # matching; set it to decouple login look-ups from session-secret rotation (changing it re-keys every index).
@@ -129,9 +144,23 @@ class Settings(BaseSettings):
         if self.login_throttle_backend.lower() not in ("memory", "redis"):
             raise ValueError("login_throttle_backend must be 'memory' or 'redis'")
         is_dev = self.app_env.lower() in ("dev", "development", "test", "testing")
+        if self.clamav_mode.strip().lower() not in ("clamd", "disabled"):
+            raise ValueError("clamav_mode must be 'clamd' or 'disabled'")
+        if self.edge_rate_limit_backend.strip().lower() not in ("", "off", "memory", "redis"):
+            raise ValueError("edge_rate_limit_backend must be '', 'off', 'memory' or 'redis'")
+        if self.paper_cache_backend.strip().lower() not in ("", "off", "memory", "redis"):
+            raise ValueError("paper_cache_backend must be '', 'off', 'memory' or 'redis'")
+        if self.edge_rate_limit_anonymous_per_minute <= 0 or self.edge_rate_limit_authenticated_per_minute <= 0:
+            raise ValueError("edge rate limits must be positive")
         if self.key_service_backend.strip().lower() not in ("memory", "env", "vault"):
             raise ValueError("key_service_backend must be 'memory', 'env' or 'vault'")
         if not is_dev:
+            # Uploads are never accepted unscanned outside dev/test (fail-closed virus scan).
+            if self.clamav_mode.strip().lower() != "clamd":
+                raise ValueError(
+                    f"CRITICAL SECURITY CONFIGURATION: CLAMAV_MODE={self.clamav_mode} accepts uploads unscanned; "
+                    f"only 'clamd' is allowed in environment '{self.app_env}'."
+                )
             # 0. PII keys must outlive the process: an in-memory key service silently loses every enrolled user's data
             if self.key_service_backend.strip().lower() == "memory":
                 raise ValueError(

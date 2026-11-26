@@ -9,7 +9,7 @@ under a worker role that may write the inbox.
 import logging
 import random
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -151,7 +151,11 @@ def _envelope(row: OutboxEvent) -> EventEnvelopeContract:
 
 
 async def relay_once(
-    batch_size: int = 100, *, registry: ConsumerRegistry | None = None, retry: RetryPolicy | None = None
+    batch_size: int = 100,
+    *,
+    registry: ConsumerRegistry | None = None,
+    retry: RetryPolicy | None = None,
+    event_types: Sequence[str] | None = None,
 ) -> RelayStats:
     """Make one delivery attempt for up to `batch_size` due pending events, oldest first.
 
@@ -166,12 +170,17 @@ async def relay_once(
     concurrent relays share the backlog without delivering an event twice. If the relay dies before
     marking, the lock is released, the events stay due and are delivered again; the inbox then
     keeps each consumer's side effect to one.
+
+    `event_types` makes a lane: only those events are claimed (e.g. the grading fast lane takes `attempt.submitted`
+    / `attempt.expired` so a learner's score never waits behind an ingestion backlog). Lanes share rows safely
+    through the same SKIP LOCKED claim.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
     registry = registry or default_registry
     retry = retry or RetryPolicy()
     stats = RelayStats()
+    lane = [OutboxEvent.event_type.in_(tuple(event_types))] if event_types else []
     async with system_job_transaction(SystemJob.OUTBOX_RELAY) as session:
         rows = (
             (
@@ -180,6 +189,7 @@ async def relay_once(
                     .where(
                         OutboxEvent.status == PENDING,
                         or_(OutboxEvent.next_attempt_at.is_(None), OutboxEvent.next_attempt_at <= func.now()),
+                        *lane,
                     )
                     .order_by(OutboxEvent.created_at, OutboxEvent.event_id)
                     .limit(batch_size)

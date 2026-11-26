@@ -14,6 +14,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
+from app.infrastructure.ai_solver import AiSolver
+from app.modules.tutor.internal.assistant import begin_tutor_turn, compose_tutor_reply, finish_tutor_turn
 from app.modules.tutor.internal.guard import TutorGuardError, TutorMode
 from app.modules.tutor.internal.service import (
     TutorMessageView,
@@ -22,7 +24,6 @@ from app.modules.tutor.internal.service import (
     TutorTurnView,
     TutorValidationError,
     create_tutor_session,
-    send_tutor_message,
 )
 from app.platform.auth_context import (
     ActorContext,
@@ -90,6 +91,19 @@ class TutorTurnResponse(BaseModel):
     blocked_injection: bool
     blocked_leakage: bool
     guard_reason_code: str
+    reply_source: str = "TEMPLATE"  # LLM (the model), TEMPLATE (no provider / providers down), GUARD
+
+
+_SOLVER: AiSolver | None = None
+
+
+def get_tutor_solver() -> AiSolver | None:
+    """The process-wide model client of the tutor (key rotation and cool-downs are shared across requests);
+    tests replace it."""
+    global _SOLVER
+    if _SOLVER is None:
+        _SOLVER = AiSolver()
+    return _SOLVER
 
 
 def _problem_response(
@@ -183,8 +197,9 @@ def _serialize_message(m: TutorMessageView) -> TutorMessageResponse:
     )
 
 
-def _serialize_turn(turn: TutorTurnView) -> TutorTurnResponse:
+def _serialize_turn(turn: TutorTurnView, reply_source: str = "TEMPLATE") -> TutorTurnResponse:
     return TutorTurnResponse(
+        reply_source=reply_source,
         session=_serialize_session(turn.session),
         user_message=_serialize_message(turn.user_message),
         assistant_message=_serialize_message(turn.assistant_message),
@@ -253,9 +268,11 @@ async def send_tutor_message_endpoint(
     if isinstance(auth, JSONResponse):
         return auth
 
+    # three phases (see tutor.internal.assistant): no transaction is held while the model answers, and the exam
+    # lock (GATE-08) is checked again before the reply is stored or shown
     try:
         async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW) as session:
-            turn = await send_tutor_message(
+            draft = await begin_tutor_turn(
                 session,
                 tenant_id=auth.tenant_id,
                 membership_id=auth.membership_id,
@@ -263,6 +280,13 @@ async def send_tutor_message_endpoint(
                 message_md=payload.message_md,
                 target_attempt_id=payload.target_attempt_id,
             )
+        if draft.finished is not None:
+            turn, source = draft.finished, "GUARD"
+        else:
+            reply = await compose_tutor_reply(draft, get_tutor_solver())
+            async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW) as session:
+                turn = await finish_tutor_turn(session, draft, reply)
+            source = "GUARD" if turn.blocked_leakage else reply.source
     except TutorNotFoundError as exc:
         return _problem_response(
             code=PlatformErrorCode.NOT_FOUND,
@@ -284,6 +308,6 @@ async def send_tutor_message_endpoint(
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content=jsonable_encoder(_serialize_turn(turn)),
+        content=jsonable_encoder(_serialize_turn(turn, source)),
         headers={"X-Correlation-ID": correlation_id},
     )

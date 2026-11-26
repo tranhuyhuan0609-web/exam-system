@@ -544,17 +544,21 @@ def test_explanations_e04_katex_sympy_sandbox_and_rls(
     )
     assert rce_resp.status_code == 422
 
-    # 2. Unmocked answer-check on Windows returns UNVERIFIABLE fail-closed (never evaluates in-process)
-    if sys.platform != "linux":
-        win_resp = client.post(
-            "/api/v1/ai/answer-checks",
-            headers=headers_a,
-            json={"sympy_expr": "Rational(2, 5)", "expected_answer": "0,4"},
-        )
-        assert win_resp.status_code == 200
-        assert win_resp.json()["verdict"] == "UNVERIFIABLE"
-        assert win_resp.json()["sandbox_error"] == SANDBOX_WORKER_UNAVAILABLE
-        assert win_resp.json()["sympy_verified"] is False
+    # 2. Unmocked answer-check: the real isolated worker where it can cap itself (Linux rlimits / Windows Job
+    #    Object), UNVERIFIABLE fail-closed anywhere else (never evaluates in-process)
+    real_resp = client.post(
+        "/api/v1/ai/answer-checks",
+        headers=headers_a,
+        json={"sympy_expr": "Rational(2, 5)", "expected_answer": "0,4"},
+    )
+    assert real_resp.status_code == 200
+    if sys.platform in ("linux", "win32"):
+        assert real_resp.json()["verdict"] == "MATCHED"
+        assert real_resp.json()["sympy_verified"] is True
+    else:
+        assert real_resp.json()["verdict"] == "UNVERIFIABLE"
+        assert real_resp.json()["sandbox_error"] == SANDBOX_WORKER_UNAVAILABLE
+        assert real_resp.json()["sympy_verified"] is False
 
     # 3. Broken/XSS KaTeX rejected cleanly (0 rows written)
     bad_katex = client.post(

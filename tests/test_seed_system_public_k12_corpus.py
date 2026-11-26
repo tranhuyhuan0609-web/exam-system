@@ -21,6 +21,7 @@ from fractions import Fraction
 import pytest
 from sqlalchemy import text
 
+from app.modules.questions.internal.promotion import PUBLIC_ANSWER_KEYS
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.tenancy import tenant_transaction
 from scripts import generate_k12_study_lessons as lessons
@@ -333,7 +334,7 @@ def test_a_chapter_without_a_topic_node_is_skipped_and_reported(world):  # noqa:
     assert report["to_create"] == 0 and report["skipped"] == {"NO_TOPIC_NODE": 1}
 
 
-def test_a_visitor_reads_the_questions_without_an_answer_and_each_chapter_gets_its_own_lesson(client, world):  # noqa: F811
+def test_a_visitor_reads_the_questions_with_the_public_key_only_and_each_chapter_gets_its_own_lesson(client, world):  # noqa: F811
     run(_ensure_topics())
     run(corpus.seed(_args(world, apply=True), subset()))
     listed = {}
@@ -352,9 +353,14 @@ def test_a_visitor_reads_the_questions_without_an_answer_and_each_chapter_gets_i
         assert s.code in listed, s.code
         detail = client.get(f"/api/v1/questions/published/{listed[s.code]}")
         assert detail.status_code == 200
-        for word in ("correct_option", "answer_schema", "solution_steps", '"statements"', s.built.solution[:30]):
+        # SEO (959a0a8): a FREE system question shows its answer key and solution steps to a visitor while no school
+        # has it in an open assignment; only the whitelisted key fields, never the stored schema or the rationale.
+        body = detail.json()
+        assert set(body["correct_answer"] or {}) <= set(PUBLIC_ANSWER_KEYS), (s.code, body["correct_answer"])
+        assert body["correct_answer"] or body["solution_summary"], s.code
+        for word in ('"answer_schema"', '"solution_steps"', '"rationale_json"', '"provenance"', '"votes"'):
             assert word not in detail.text, (s.code, word)
-        assert detail.json()["shown_version"]["stem"]["text"] == s.built.stem
+        assert body["shown_version"]["stem"]["text"] == s.built.stem
 
     operator = world["user_a"]
     argv = ["--offline", "--min-questions", "4", "--publish-owned", "--audit-reason", REASON]

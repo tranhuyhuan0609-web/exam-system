@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -32,6 +32,9 @@ from app.modules.frameworks.internal.service import (
     FrameworkValidationError,
     create_assessment_framework,
     create_blueprint,
+    get_assessment_framework,
+    list_assessment_frameworks,
+    list_blueprint_templates,
     validate_blueprint_and_shortage,
 )
 from app.platform.auth_context import (
@@ -41,6 +44,7 @@ from app.platform.auth_context import (
 )
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
+from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.pagination import resolve_correlation_id
 from app.platform.roles import is_platform_admin
 from app.platform.tenancy import DbRole, tenant_transaction
@@ -548,4 +552,61 @@ async def validate_blueprint_endpoint(
         status_code=status.HTTP_200_OK,
         content=jsonable_encoder(_serialize_validation_report(report)),
         headers={"X-Correlation-ID": correlation_id},
+    )
+
+
+# --- public catalogue (no sign-in): exam structures and their standard matrices, never a question -------------------
+
+PUBLIC_CATALOGUE_CACHE = {"Cache-Control": "public, max-age=300"}
+
+
+class FrameworkCatalogueDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    framework: AssessmentFrameworkResponse
+    blueprint_templates: list[BlueprintResponse]
+
+
+@router.get("/assessment-frameworks", response_model=list[AssessmentFrameworkResponse])
+async def list_assessment_frameworks_endpoint(
+    request: Request,
+    code_prefix: str | None = Query(default=None, max_length=60, pattern=r"^[A-Za-z0-9_]*$"),
+) -> JSONResponse:
+    """Every exam framework (THPTQG, ĐGNL HSA / V-ACT, ĐGTD TSA, Đại học đại cương, ngoại ngữ…) with its subject
+    versions: sections, question counts, duration and points. Public, no sign-in; `code_prefix` narrows (e.g. DGNL)."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        frameworks = await list_assessment_frameworks(session, code_prefix=code_prefix)
+    body = [_serialize_framework(fw) for fw in frameworks]
+    return JSONResponse(
+        content=jsonable_encoder(body), headers={**PUBLIC_CATALOGUE_CACHE, "X-Correlation-Id": correlation_id}
+    )
+
+
+@router.get("/assessment-frameworks/{code}", response_model=FrameworkCatalogueDetailResponse)
+async def get_assessment_framework_endpoint(code: str, request: Request) -> JSONResponse:
+    """One framework and the standard blueprint matrices of the system tenant (the templates a school copies)."""
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    if not code or len(code) > 60 or not code.replace("_", "").isalnum():
+        return problem_json(
+            code=PlatformErrorCode.NOT_FOUND,
+            detail="framework not found",
+            instance=request.url.path,
+            correlation_id=correlation_id,
+        )
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        fw = await get_assessment_framework(session, code)
+        templates = await list_blueprint_templates(session, code) if fw is not None else ()
+    if fw is None:
+        return problem_json(
+            code=PlatformErrorCode.NOT_FOUND,
+            detail="framework not found",
+            instance=request.url.path,
+            correlation_id=correlation_id,
+        )
+    body = FrameworkCatalogueDetailResponse(
+        framework=_serialize_framework(fw), blueprint_templates=[_serialize_blueprint(bp) for bp in templates]
+    )
+    return JSONResponse(
+        content=jsonable_encoder(body), headers={**PUBLIC_CATALOGUE_CACHE, "X-Correlation-Id": correlation_id}
     )

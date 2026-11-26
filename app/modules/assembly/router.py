@@ -56,6 +56,7 @@ from app.modules.assembly.internal.similar import (
     build_similar_draft,
     commit_similar_paper,
 )
+from app.modules.delivery.public import prewarm_paper
 from app.modules.questions.public import default_numeric_checker
 from app.platform.auth_context import (
     ActorContext,
@@ -622,6 +623,8 @@ async def post_publish(assessment_id: uuid.UUID, request: Request, credentials: 
             )
     except (AssessmentNotFoundError, AssessmentConflictError, PublishGateBlockedError) as exc:
         return _service_error(exc, request, correlation_id)
+    # the version is now locked: load its structure into the exam paper cache before students open it
+    await prewarm_paper(actor.tenant_id, result.version.id)
     return PublishResponse(
         assessment=_assessment_response(result.assessment),
         version=_version_response(result.version),

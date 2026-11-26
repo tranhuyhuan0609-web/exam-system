@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.events import EventEnvelopeContract
 from app.contracts.question_pipeline import EVENT_DRAFT_INGESTED, QuestionDraftIngestedPayload
+from app.modules.assets.public import AssetNotFoundError, locate_asset
 from app.modules.audit.public import record_audit_event
 from app.modules.dedup.public import compute_question_hashes
 from app.modules.outbox.public import enqueue
@@ -39,8 +40,10 @@ from app.modules.questions.internal.authoring import (
     QuestionItemType,
     QuestionOptionDraft,
     QuestionVersionState,
+    audio_asset_ids,
     fork_next_version,
     validate_question_draft,
+    validate_stimulus_fields,
 )
 from app.modules.questions.internal.models import (
     DIFFICULTY_LEVELS,
@@ -101,10 +104,13 @@ class OptionInput:
 
 @dataclass(frozen=True, slots=True)
 class StimulusInput:
-    """A new shared context for a GROUP_STEM question, created with it."""
+    """A new shared context (GROUP_STEM passage, figure, listening clip ...), created with the first question that
+    uses it; the next questions of the same passage / clip name it by `stimulus_id`."""
 
     stimulus_type: str
     body: Mapping[str, Any]
+    transcript: Mapping[str, Any] | None = None  # AUDIO_CLIP only: timed dialogue lines
+    max_plays: int | None = None  # AUDIO_CLIP only: 1..10 (1 for an IELTS / TOEIC mock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +244,25 @@ async def _require_visible(session: AsyncSession, table: str, row_id: uuid.UUID 
         raise QuestionNotFoundError(f"{label} not found")
 
 
+AUDIO_MIME_PREFIX = "audio/"
+
+
+async def _validate_stimulus(session: AsyncSession, stimulus: StimulusInput) -> None:
+    """The stimulus is well formed (`validate_stimulus_fields`) and each audio it names is an audio asset the author
+    can see (RLS: the tenant's own or a public one) - an id of nothing, or of a picture, is refused."""
+    try:
+        validate_stimulus_fields(stimulus.stimulus_type, stimulus.body, stimulus.transcript, stimulus.max_plays)
+    except QuestionAuthoringError as exc:
+        raise QuestionValidationFailedError(exc.code, str(exc)) from exc
+    for raw_id in audio_asset_ids(stimulus.body):
+        try:
+            location = await locate_asset(session, asset_id=uuid.UUID(raw_id))
+        except (ValueError, AssetNotFoundError) as exc:
+            raise QuestionValidationFailedError("AUDIO_NOT_FOUND", f"audio asset {raw_id} not found") from exc
+        if not location.mime_type.startswith(AUDIO_MIME_PREFIX):
+            raise QuestionValidationFailedError("NOT_AN_AUDIO", f"asset {raw_id} is {location.mime_type}, not audio")
+
+
 async def _require_own_stimulus(session: AsyncSession, tenant_id: uuid.UUID, stimulus_id: uuid.UUID) -> None:
     found = await session.scalar(
         select(QuestionStimulus.id).where(QuestionStimulus.id == stimulus_id, QuestionStimulus.tenant_id == tenant_id)
@@ -349,10 +374,15 @@ async def create_question(
     if stimulus_id is not None:
         await _require_own_stimulus(session, tenant_id, stimulus_id)
     if stimulus is not None:
+        await _validate_stimulus(session, stimulus)
         stimulus_id = (
             await session.execute(
                 insert(QuestionStimulus)
-                .values(tenant_id=tenant_id, stimulus_type=stimulus.stimulus_type, body_json=dict(stimulus.body))
+                .values(
+                    tenant_id=tenant_id, stimulus_type=stimulus.stimulus_type, body_json=dict(stimulus.body),
+                    transcript_json=None if stimulus.transcript is None else dict(stimulus.transcript),
+                    max_plays=stimulus.max_plays,
+                )  # fmt: skip
                 .returning(QuestionStimulus.id)
             )
         ).scalar_one()
@@ -697,9 +727,7 @@ async def update_question_rights(
         raise QuestionConflictError("QUESTION_TAKEDOWN_ACTIVE", "cannot update rights on a taken-down question")
     old_rights = question.rights_status
     if old_rights != rights_status:
-        await session.execute(
-            update(Question).where(Question.id == question.id).values(rights_status=rights_status)
-        )
+        await session.execute(update(Question).where(Question.id == question.id).values(rights_status=rights_status))
         await record_audit_event(
             session,
             tenant_id=tenant_id,
@@ -1105,7 +1133,8 @@ def _collect_asset_ids(value: Any, out: set[uuid.UUID]) -> None:
 # author filled in carelessly, so it cannot reach a visitor.
 _ANSWER_KEYS = frozenset(
     {"answer", "answers", "answer_schema", "correct_option", "correct", "is_correct", "rationale", "solution",
-     "solution_steps", "solution_md", "explanation", "statements", "rubric"}
+     "solution_steps", "solution_md", "explanation", "statements", "rubric", "transcript", "transcript_json",
+     "blanks", "pairs", "order", "correct_options"}
 )  # fmt: skip
 
 
@@ -1167,21 +1196,63 @@ async def list_public_questions(
     ).all()
     entries = [
         PublicQuestionEntry(
-            r.id, r.stable_code, r.item_type, r.difficulty_level, r.created_at, stem_excerpt(stem),
-            r.primary_taxonomy_node_id, r.curriculum_node_id,
+            r.id,
+            r.stable_code,
+            r.item_type,
+            r.difficulty_level,
+            r.created_at,
+            stem_excerpt(stem),
+            r.primary_taxonomy_node_id,
+            r.curriculum_node_id,
         )  # fmt: skip
         for r, stem in rows[:limit]
     ]
     return entries, len(rows) > limit
 
 
+@dataclass(frozen=True, slots=True)
+class PublicPracticeVersion:
+    """What an inline practice needs of a public question beyond its list entry: the full stem and the options of
+    its published version (never a key; the answer is read separately, behind the open-assignment guard)."""
+
+    version_id: uuid.UUID
+    stem: dict[str, Any]
+    options: list[dict[str, Any]]
+
+
+MAX_PUBLIC_PRACTICE = 20
+
+
+async def public_practice_versions(
+    session: AsyncSession, question_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, PublicPracticeVersion]:
+    """{question id: its published version's stem and options} for at most MAX_PUBLIC_PRACTICE public questions, in
+    one query and with the same visibility filter as the list (a question that is not public is simply absent)."""
+    ids = list(dict.fromkeys(question_ids))[:MAX_PUBLIC_PRACTICE]
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Question.id, QuestionVersion.id, QuestionVersion.stem_json, QuestionVersion.options_json)
+            .join(QuestionVersion, QuestionVersion.id == Question.current_version_id)
+            .where(Question.id.in_(ids), QuestionVersion.question_id == Question.id, *_public_question_conditions())
+        )
+    ).all()
+    return {
+        qid: PublicPracticeVersion(
+            vid, _without_answers(dict(stem or {})), [_without_answers(dict(o)) for o in (options or [])]
+        )
+        for qid, vid, stem, options in rows
+    }
+
+
 async def get_public_question(session: AsyncSession, question_id: uuid.UUID) -> PublicQuestionDetail | None:
     """The published question and its current version (no answer is read), or None: unknown, draft, private,
     another tenant's, paid, all the same answer."""
     row = await session.scalar(
-        select(Question).where(Question.id == question_id, *_public_question_conditions()).execution_options(
-            populate_existing=True
-        )
+        select(Question)
+        .where(Question.id == question_id, *_public_question_conditions())
+        .execution_options(populate_existing=True)
     )
     if row is None or row.current_version_id is None:
         return None

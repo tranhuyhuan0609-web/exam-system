@@ -82,7 +82,7 @@ class QuestionCandidate(Base):
         ),
         CheckConstraint(
             "item_type IN ('SINGLE_CHOICE', 'MULTIPLE_SELECT', 'CLUSTER_TRUE_FALSE', 'SHORT_NUMERIC', 'ESSAY', "
-            "'GROUP_STEM')",
+            "'GROUP_STEM', 'FILL_IN_BLANK', 'MATCHING', 'SENTENCE_ORDERING')",
             name="ck_question_candidates_item_type",
         ),
         CheckConstraint(f"acquisition_status IN {ACQUISITION}", name="ck_question_candidates_acquisition_status"),

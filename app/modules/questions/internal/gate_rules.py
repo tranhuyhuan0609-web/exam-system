@@ -30,7 +30,14 @@ ESSAY_SHORT_POINTS: Final = 0.25
 
 OPTION_PREFIX_RE: Final = re.compile(r"^\s*[A-Da-d]\s*[.):]\s+")
 PLACEHOLDER_ONLY_OPTION_RE: Final = re.compile(
-    r"^[\s$.…_,;:|/\\]*(?:l?dots|cdots)?[\s$.…_,;:|/\\]*$",
+    r"^[\s$.…_,;:|/\\]*"
+    r"(?:(?:\\text\{\s*[A-Da-d]\.?\s*\}|[A-Da-d](?:[\s.;,]|\\[;, ])*)?"
+    r"(?:\\l?dots|\\cdots|\.\.\.|…)|l?dots|cdots)?[\s$.…_,;:|/\\]*$",
+    re.IGNORECASE,
+)
+BARE_OPTION_LETTER_RE: Final = re.compile(r"^\s*\$?\s*[A-Da-d]\s*\.?\s*\$?\s*$")
+FIG_OPTION_PLACEHOLDER_RE: Final = re.compile(
+    r"^\s*(?:Hình|Đồ\s*thị|Bảng|Sơ\s+đồ)\s+[A-D1-4]\s*\.?\s*$",
     re.IGNORECASE,
 )
 INLINE_FLATTENED_SCI_RE: Final = re.compile(
@@ -43,15 +50,43 @@ LEAK_MARKERS: Final = ("Trả lời:", "Hướng dẫn giải", "[IMG#", "(Ảnh
 STEM_ONLY_LEAK_RE: Final = re.compile(r"(?:Giải\s*thích|Lời\s*giải)\s*:", re.IGNORECASE)
 BAD_RUBRIC_MARKERS: Final = (
     "Không đủ thông tin",
+    "Không đủ dữ liệu",
+    "Không có dữ liệu",
+    "không hiển thị",
+    "Không áp dụng vì đề bài",
+    "Không thể trích xuất",
+    "không có thông tin",
     "Không có hình",
     "Không thể giải",
     "Không thể xác định",
+    "Không thể tính",
     "không cung cấp",
     "thiếu dữ kiện",
     "thiếu hình",
+    "thiếu công thức",
+    "thiếu biểu thức",
     "Cần hình ảnh",
 )
 ILLUSTRATION_PLACEHOLDER: Final = "Xem hình minh họa"
+_VALID_LATEX_N_CMDS: Final = frozenset({
+    "ne", "neq", "ni", "notin", "not", "nu", "nabla", "natural", "neg", "newline",
+    "nexists", "ngeq", "ngeqq", "nleqslant", "nless", "ngtr", "nmid", "nparallel",
+    "nsim", "ncong", "nsubseteq", "nsupseteq", "normalsize", "noindent",
+    "nolimits", "nonumber", "notag", "nrightarrow", "nleftarrow", "nLeftrightarrow",
+    "nRightarrow", "nLeftarrow", "ntriangleleft", "ntriangleright", "nwarrow",
+    "nearrow", "num",
+})
+_LITERAL_BSLASH_N_WORD_RE: Final = re.compile(r"(?<!\\)\\n([A-Za-z]{2,})")
+_OCR_GIBBERISH_RE: Final = re.compile(
+    r"(?:\b(?:bi[ée]t|todn|toén|téng|duge|huong\s+din)\b|\{[0-9]q\}\*2|¥[a-z=])",
+    re.IGNORECASE,
+)
+
+
+def _has_ocr_or_escape_debris(text: str) -> bool:
+    if _OCR_GIBBERISH_RE.search(text):
+        return True
+    return any(("n" + m.group(1)) not in _VALID_LATEX_N_CMDS for m in _LITERAL_BSLASH_N_WORD_RE.finditer(text))
 BROKEN_ESCAPE_RES: Final = (
     re.compile(r"\x0c"),
     re.compile(r"\t+ext"),
@@ -92,7 +127,11 @@ MISSING_FORMULA_HOLE_RE: Final = re.compile(
     r"|:\s*[.,]\s*(?:\s|$)"
     r"|\b(?:Cho|Xét|Tìm|Tính|Khai\s+triển|tồn\s+tại|với\s+mọi|xác\s+định\s+bởi|như\s+sau)\s+[.,;?!](?:\s|$)"
     r"|\b(?:của|chứa|lũy\s+thừa\s+của|hệ\s+số\s+của)\s+(?:của|là|bằng|lớn\s+hơn|nhỏ\s+hơn|trong\s+khai\s+triển)\b"
-    r"|\bcó\s+cách\s*[.,])",
+    r"|\bcó\s+cách\s*[.,]"
+    r"|[fg]\s*\(\s*[xt]\s*\)\s*=\s*(?:\\l?dots|\\cdots|\.\.\.|…)"
+    r"|=\s*(?:\\l?dots|\\cdots|\.\.\.|…)(?:\s|$|[.,;?!])"
+    r"|^\s*(?:Khai\s+triển\s+biểu\s+thức|Tìm\s+\S.*?\bđể)\s*\$?\s*(?:\\l?dots|\\cdots|\.\.\.|…)\s*\$?\s*$"
+    r"|^\s*(?:Tính|Tìm|Giải|Cho|Rút\s+gọn)\s*:?\s*(?:[a-d]\)\s*[;,]?\s*)+$)",
     re.IGNORECASE,
 )
 DROPPED_MID_FORMULA_RE: Final = re.compile(
@@ -236,7 +275,12 @@ COMPUTATION_RE: Final = re.compile(
     r"J|kJ|W|kW|V|kV|A|mA|N|Pa|atm|K|Hz|kHz|MHz|phần\s+tử|triệu|tỉ)|tối đa bao nhiêu",
     re.IGNORECASE,
 )
-DRAW_RE: Final = re.compile(r"vẽ\s+(đồ thị|bảng biến thiên)", re.IGNORECASE)
+DRAW_RE: Final = re.compile(
+    r"(?:hãy\s+vẽ\s+hình\s+minh\s+họa|"
+    r"vẽ\s+(?:phác\s+(?:trên\s+cùng\s+một\s+)?)?"
+    r"(?:đồ\s+thị|bảng\s+biến\s+thiên|sơ\s+đồ\s+mạch|đường\s+đặc\s+trưng))",
+    re.IGNORECASE,
+)
 OTHER_ASK_RE: Final = re.compile(r"\b(tính|tìm|xác định|giải|chứng minh|biện luận|khảo sát)\b", re.IGNORECASE)
 VISUAL_CUE_RE: Final = re.compile(
     r"(?:hình|đồ thị|bảng biến thiên|bảng xét dấu|sơ đồ|biểu đồ|bên dưới|bên cạnh|như sau|"
@@ -508,6 +552,29 @@ def _rule_choice(s: GateSnapshot, out: list[Violation]) -> None:
                     f"option {option.get('key')} contains only a placeholder ellipsis",
                 )
             )
+    if (
+        len(s.options_json) >= 2
+        and not s.stem_json.get("media")
+        and all(BARE_OPTION_LETTER_RE.fullmatch(str(o.get("text", ""))) for o in s.options_json)
+    ):
+        out.append(
+            Violation(
+                9,
+                "MISSING_FORMULA_HOLE",
+                "options are bare letters A..D without content or attached diagram",
+            )
+        )
+    if has_figure_only_options(
+        [str(o.get("text", "")) for o in s.options_json],
+        has_media=bool(s.stem_json.get("media") or s.asset_ids),
+    ):
+        out.append(
+            Violation(
+                11,
+                "MISSING_REQUIRED_FIGURE",
+                "options reference Hình A..D / Đồ thị A..D without an attached figure",
+            )
+        )
     if s.answer_schema.get("correct_option") not in ("A", "B", "C", "D"):
         out.append(Violation(3, "NO_UNIQUE_CORRECT_OPTION", "correct_option must be one of A, B, C, D"))
 
@@ -516,10 +583,36 @@ _CLUSTER_ESSAY_TAIL_RE: Final = re.compile(
     r"(?:^|[.?!]\s*|\n\s*)(?:Hãy\s+)?(?:Giải|Chứng\s+(?:minh|tỏ)|Tính|Tìm|Viết|Lập|Vẽ)\b[^.?!\n]{0,40}:\s*$",
     re.IGNORECASE,
 )
+_CLUSTER_ESSAY_INLINE_SUB_RE: Final = re.compile(r"(?m)^\s*a\)\s+\S")
 _CLUSTER_TF_CUE_RE: Final = re.compile(
     r"(?:đúng\s+hay\s+sai|đúng\s*/\s*sai|khẳng\s+định|mệnh\s+đề|phát\s+biểu|nhận\s+định|nhận\s+xét)",
     re.IGNORECASE,
 )
+
+
+def has_figure_only_options(option_texts: Sequence[str], *, has_media: bool) -> bool:
+    """Return True when MCQ options only name Hình A..D / Đồ thị A..D without an attached figure."""
+    return (
+        len(option_texts) >= 2
+        and not has_media
+        and all(FIG_OPTION_PLACEHOLDER_RE.fullmatch(t) for t in option_texts)
+    )
+
+
+def is_cluster_essay_subparts(stem_text: str) -> bool:
+    """Return True when a CLUSTER_TRUE_FALSE stem poses essay calculation/proof subparts."""
+    return (
+        bool(_CLUSTER_ESSAY_TAIL_RE.search(stem_text) or _CLUSTER_ESSAY_INLINE_SUB_RE.search(stem_text))
+        and not _CLUSTER_TF_CUE_RE.search(stem_text)
+    )
+
+
+def is_pure_drawing_task(stem_text: str) -> bool:
+    """Return True when stem asks purely to draw/sketch a graph, table, or circuit."""
+    if not DRAW_RE.search(stem_text):
+        return False
+    sentences = re.split(r"[.?!;\n]", stem_text)
+    return not any(OTHER_ASK_RE.search(x) for x in sentences if not DRAW_RE.search(x))
 
 
 def _rule_cluster(s: GateSnapshot, out: list[Violation]) -> None:
@@ -535,12 +628,24 @@ def _rule_cluster(s: GateSnapshot, out: list[Violation]) -> None:
                     f"statement {option.get('key')} contains only a placeholder ellipsis",
                 )
             )
-    if _CLUSTER_ESSAY_TAIL_RE.search(s.stem_text) and not _CLUSTER_TF_CUE_RE.search(s.stem_text):
+    if (
+        len(s.options_json) >= 2
+        and not s.stem_json.get("media")
+        and all(BARE_OPTION_LETTER_RE.fullmatch(str(o.get("text", ""))) for o in s.options_json)
+    ):
+        out.append(
+            Violation(
+                9,
+                "MISSING_FORMULA_HOLE",
+                "cluster statements are bare letters a..d without content or attached diagram",
+            )
+        )
+    if is_cluster_essay_subparts(s.stem_text):
         out.append(
             Violation(
                 4,
                 "CLUSTER_IS_ESSAY_SUBPARTS",
-                "CLUSTER_TRUE_FALSE stem ends with an essay calculation/proof instruction without True/False wording",
+                "CLUSTER_TRUE_FALSE stem has essay calculation/proof subparts without True/False wording",
             )
         )
     statements = s.answer_schema.get("statements")
@@ -765,10 +870,14 @@ def check_zero_defect(
         STEM_ONLY_LEAK_RE.search(t) for t in stem_and_opts
     ):  # 8
         out.append(Violation(8, "SOLUTION_LEAK", "the question text contains a solution marker"))
-    if any(rx.search(t) for t in texts for rx in BROKEN_ESCAPE_RES) or any(
-        "$" not in t and GLUED_TRIG_NO_MATH_RE.search(t) for t in texts
+    if (
+        any(rx.search(t) for t in texts for rx in BROKEN_ESCAPE_RES)
+        or any("$" not in t and GLUED_TRIG_NO_MATH_RE.search(t) for t in texts)
+        or any(_has_ocr_or_escape_debris(t) for t in texts)
     ):  # 9
-        out.append(Violation(9, "BROKEN_ESCAPE", "the text contains a control character or a broken LaTeX escape"))
+        out.append(
+            Violation(9, "BROKEN_ESCAPE", "the text contains a control character, OCR debris, or broken LaTeX")
+        )
     if STEM_QUESTION_PREFIX_RE.search(s.stem_text):
         out.append(
             Violation(9, "STEM_HAS_QUESTION_PREFIX", "the stem still starts with a 'Câu N'/'Bài N' source prefix")
@@ -861,8 +970,7 @@ def check_zero_defect(
                 out.append(
                     Violation(1, "TOPIC_TEXT_MISMATCH", f"physics 12 text contradicts assigned chapter {chap}")
                 )
-    sentences = re.split(r"[.?!;\n]", s.stem_text)
-    if DRAW_RE.search(s.stem_text) and not any(OTHER_ASK_RE.search(x) for x in sentences if not DRAW_RE.search(x)):
+    if is_pure_drawing_task(s.stem_text):
         out.append(Violation(10, "DRAWING_TASK", "a pure drawing task cannot be answered or graded", QUARANTINE))  # 10
     _rule_assets(s, asset_probes or {}, out)  # 11
     if fingerprint_of_json(s.stem_json, s.options_json) in published_fingerprints:  # 12

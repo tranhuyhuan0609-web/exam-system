@@ -31,6 +31,14 @@ _EXT_TO_KIND: dict[str, str] = {
     ".jpeg": "JPEG",
     ".webp": "WEBP",
     ".zip": "ZIP",
+    ".mp3": "MP3",
+    ".m4a": "M4A",
+    ".wav": "WAV",
+    ".ogg": "OGG",
+    ".oga": "OGG",
+    ".opus": "OGG",
+    ".weba": "WEBM",
+    ".webm": "WEBM",
 }
 
 _KIND_TO_MIME: dict[str, str] = {
@@ -41,7 +49,49 @@ _KIND_TO_MIME: dict[str, str] = {
     "JPEG": "image/jpeg",
     "WEBP": "image/webp",
     "ZIP": "application/zip",
+    "MP3": "audio/mpeg",
+    "M4A": "audio/mp4",
+    "WAV": "audio/wav",
+    "OGG": "audio/ogg",
+    "WEBM": "audio/webm",
 }
+
+AUDIO_KINDS = frozenset({"MP3", "M4A", "WAV", "OGG", "WEBM"})
+
+# ISO-BMFF brands of an audio file (`ftyp` box): M4A/M4B audio, and the generic brands phones and encoders write
+_M4A_BRANDS = (
+    b"M4A ", b"M4B ", b"M4P ", b"mp42", b"mp41", b"isom", b"iso2", b"iso5", b"iso6", b"dash", b"3gp4", b"3gp5",
+)  # fmt: skip
+_EBML_MAGIC = b"\x1a\x45\xdf\xa3"
+
+
+def _is_mpeg_audio_frame(head: bytes) -> bool:
+    """An MPEG-1/2/2.5 audio frame header (an MP3 without an ID3 tag): 11 sync bits, a version that is not the
+    reserved one, a layer that is not the reserved one (00 would be AAC ADTS, not MP3), and a usable bitrate and
+    sample rate. Checking more than the sync bits keeps random binary (and JPEG, `FF D8`) out."""
+    if len(head) < 4 or head[0] != 0xFF or (head[1] & 0xE0) != 0xE0:
+        return False
+    version = (head[1] >> 3) & 0x03
+    layer = (head[1] >> 1) & 0x03
+    bitrate = (head[2] >> 4) & 0x0F
+    sample_rate = (head[2] >> 2) & 0x03
+    return version != 0x01 and layer != 0x00 and bitrate not in (0x00, 0x0F) and sample_rate != 0x03
+
+
+def _detect_audio_kind(raw_bytes: bytes) -> str | None:
+    if raw_bytes.startswith(b"ID3") and len(raw_bytes) >= 10 and raw_bytes[3] in (2, 3, 4):
+        return "MP3"
+    if _is_mpeg_audio_frame(raw_bytes[:4]):
+        return "MP3"
+    if len(raw_bytes) >= 12 and raw_bytes[4:8] == b"ftyp" and raw_bytes[8:12] in _M4A_BRANDS:
+        return "M4A"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WAVE":
+        return "WAV"
+    if raw_bytes.startswith(b"OggS") and len(raw_bytes) >= 27 and raw_bytes[4] == 0:
+        return "OGG"
+    if raw_bytes.startswith(_EBML_MAGIC) and b"webm" in raw_bytes[:64]:
+        return "WEBM"
+    return None
 
 _OOXML_ROUTING_MARKERS = (b"<w:object", b"<v:shape", b"<w:drawing")
 _XML_DTD_MARKERS = (b"<!doctype", b"<!entity")
@@ -100,6 +150,9 @@ def detect_magic_kind(raw_bytes: bytes) -> str:
         return "DOC_LEGACY"
     if raw_bytes.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         return "ZIP_OR_OOXML"
+    audio = _detect_audio_kind(raw_bytes)
+    if audio is not None:
+        return audio
 
     raise FileSignatureError("unrecognized or unsupported binary file signature")
 
@@ -236,8 +289,12 @@ def inspect_uploaded_bytes(
     raw_bytes: bytes,
     max_doc_xml_bytes: int = MAX_WORD_DOCUMENT_XML_BYTES,
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
+    allow_audio: bool = False,
 ) -> VerifiedFileInspection:
-    """Verify filename extension matches actual magic signature and OOXML safety rules."""
+    """Verify filename extension matches actual magic signature and OOXML safety rules.
+
+    Audio (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.webm`) is accepted only with `allow_audio=True` (the media asset store):
+    the exam-document gates (A01 ingestion, parsers, teacher papers) keep refusing it as before."""
     if not isinstance(filename, str) or not filename.strip() or any(ord(c) < 32 or ord(c) == 127 for c in filename):
         raise FileSignatureError("invalid upload filename")
     raw_bytes = _require_bytes(raw_bytes)
@@ -251,10 +308,12 @@ def inspect_uploaded_bytes(
     lower = filename.strip().lower()
     ext = "." + lower.rsplit(".", 1)[1] if "." in lower else ""
     expected_kind = _EXT_TO_KIND.get(ext)
-    if expected_kind is None:
+    if expected_kind is None or (expected_kind in AUDIO_KINDS and not allow_audio):
         raise FileSignatureError("unsupported upload file extension")
 
     detected = detect_magic_kind(raw_bytes)
+    if detected in AUDIO_KINDS and not allow_audio:
+        raise FileSignatureError(f"extension {ext} expected {expected_kind}, got {detected}")
     if expected_kind == "DOCX":
         if detected != "ZIP_OR_OOXML":
             raise FileSignatureError(f"extension {ext} does not match detected signature {detected}")

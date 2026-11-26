@@ -71,6 +71,22 @@ class Assessment(Base):
         Index(
             "uq_assessments_tenant_slug", "tenant_id", "slug", unique=True, postgresql_where=text("slug IS NOT NULL")
         ),
+        # C05 share link/code (Alembic b9c0d1e2f3a4): case-insensitive, unique per tenant
+        Index(
+            "uq_assessments_tenant_share_code",
+            "tenant_id",
+            text("upper(share_code)"),
+            unique=True,
+            postgresql_where=text("share_code IS NOT NULL"),
+        ),
+        # "my papers" listing of a teacher/learner (Alembic b9c0d1e2f3a4)
+        Index(
+            "ix_assessments_owner_membership",
+            "tenant_id",
+            "owner_membership_id",
+            text("created_at DESC"),
+            postgresql_where=text("owner_membership_id IS NOT NULL"),
+        ),
         ForeignKeyConstraint(
             ["owner_membership_id", "tenant_id"],
             ["memberships.id", "memberships.tenant_id"],

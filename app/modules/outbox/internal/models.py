@@ -22,6 +22,13 @@ class OutboxEvent(Base):
     __table_args__ = (
         CheckConstraint("status IN ('PENDING', 'PUBLISHED', 'FAILED')", name="outbox_events_status_check"),
         Index("ix_outbox_events_pending", "created_at", "event_id", postgresql_where=text("status = 'PENDING'")),
+        # grading fast lane (Alembic 5f6a7b8c9d0e): `event_type IN (...) ORDER BY created_at` among pending events
+        Index(
+            "ix_outbox_events_pending_type",
+            "event_type",
+            "created_at",
+            postgresql_where=text("status = 'PENDING'"),
+        ),
     )
 
     event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=UUID_V7)

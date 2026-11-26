@@ -20,6 +20,7 @@ from app.modules.flashcards.internal.fsrs import (
 )
 
 if TYPE_CHECKING:
+    from app.modules.flashcards.internal.seed_vocab import PUBLIC_VOCAB_DECKS, seed_public_vocab_decks
     from app.modules.flashcards.internal.service import (
         FlashcardDeckView,
         FlashcardNotFoundError,
@@ -48,9 +49,16 @@ _SERVICE_EXPORTS = frozenset(
     }
 )
 
+# GĐ 2A: the FREE public vocabulary decks (CLI `seed-language`)
+_SEED_EXPORTS = frozenset({"PUBLIC_VOCAB_DECKS", "seed_public_vocab_decks"})
+
 
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid importing ORM models."""
+    if name in _SEED_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.flashcards.internal.seed_vocab"), name)
+        globals()[name] = value
+        return value
     if name in _SERVICE_EXPORTS:
         service_mod = importlib.import_module("app.modules.flashcards.internal.service")
         value = getattr(service_mod, name)
@@ -72,6 +80,7 @@ __all__ = [
     "FlashcardValidationError",
     "FlashcardView",
     "NewFlashcardInput",
+    "PUBLIC_VOCAB_DECKS",
     "RatingValue",
     "RevisionScheduleItemView",
     "compute_retrievability",
@@ -80,5 +89,6 @@ __all__ = [
     "next_interval_days",
     "review_card",
     "review_flashcard",
+    "seed_public_vocab_decks",
     "step_fsrs_v5",
 ]

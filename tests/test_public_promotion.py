@@ -445,3 +445,60 @@ def test_the_public_reads_carry_the_topic_nodes_and_filter_by_kind_and_level(wor
     lessons = client.get("/api/v1/content/published", params={"limit": 500}).json()["items"]
     mine = next(i for i in lessons if i["slug"] == f"nodes-{tag}")
     assert mine["primary_taxonomy_node_id"] == str(world["topic"]) and mine["curriculum_node_id"] is None
+
+
+def test_a_lesson_practice_list_carries_stem_options_and_key_in_one_request_behind_the_guard(world, client):
+    tag = world["tag"]
+    _, source_version = _question(world, "GDRIVE")
+    _question(world, "SEED")
+    _promote(world, entities=("questions",), clear=("GDRIVE-", "SEED-"))
+    topic = str(world["topic"])
+
+    # the practice option needs one topic or lesson and at most 20 questions
+    assert client.get("/api/v1/questions/published", params={"include_practice": "true"}).status_code == 422
+    too_many = {"include_practice": "true", "taxonomy_node_id": topic, "limit": 21}
+    assert client.get("/api/v1/questions/published", params=too_many).status_code == 422
+
+    page = client.get("/api/v1/questions/published", params={"taxonomy_node_id": topic, "include_practice": "true"})
+    assert page.status_code == 200, page.text
+    assert page.headers["cache-control"] == "public, max-age=60", "a list that shows keys is cached briefly"
+    items = {i["stable_code"]: i for i in page.json()["items"]}
+    shown = items[f"SYS-GDRIVE-{tag}"]["practice"]
+    assert shown["stem"]["text"] == "Giá trị của $\\log_2 8$ là (GDRIVE)"
+    assert [o["key"] for o in shown["options"]] == ["A", "B", "C", "D"]
+    assert shown["correct_answer"] == {"correct_option": "A"}
+    assert shown["solution_summary"] == "Ta có $2^3 = 8$.\nVậy $\\log_2 8 = 3$."
+    for word in ("provenance", "TikTok", "key_votes", "rationale", "is_correct"):
+        assert word not in page.text, word
+
+    # an assignment open now hides that question's key (and only that one's); the stem and options stay
+    run(_open_assignment(world, source_version))
+    locked = client.get("/api/v1/questions/published", params={"taxonomy_node_id": topic, "include_practice": "true"})
+    after = {i["stable_code"]: i["practice"] for i in locked.json()["items"]}
+    assert after[f"SYS-GDRIVE-{tag}"]["correct_answer"] is None
+    assert after[f"SYS-GDRIVE-{tag}"]["solution_summary"] is None
+    assert len(after[f"SYS-GDRIVE-{tag}"]["options"]) == 4
+    assert after[f"SYS-SEED-{tag}"]["correct_answer"] == {"correct_option": "A"}
+
+    # without the option the list is unchanged: no practice, no answer
+    plain = client.get("/api/v1/questions/published", params={"taxonomy_node_id": topic})
+    assert all("practice" not in i for i in plain.json()["items"])
+    assert "correct_option" not in plain.text
+
+
+def test_the_practice_guard_fails_closed(world, client, monkeypatch):
+    from app.modules.questions import router as questions_router
+
+    _question(world, "GDRIVE")
+    _promote(world, entities=("questions",), clear=("GDRIVE-",))
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("guard down")
+
+    monkeypatch.setattr(questions_router, "assessment_versions_using", broken)
+    page = client.get(
+        "/api/v1/questions/published", params={"taxonomy_node_id": str(world["topic"]), "include_practice": "true"}
+    )
+    assert page.status_code == 200
+    (item,) = page.json()["items"]
+    assert item["practice"]["correct_answer"] is None and item["practice"]["options"], "keys hidden, page served"

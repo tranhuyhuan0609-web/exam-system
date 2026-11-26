@@ -24,7 +24,8 @@ from collections.abc import Awaitable, Callable
 from app.config import get_settings
 from app.infrastructure.ai_solver import AiSolver
 from app.modules.crawler.public import process_crawl_queue_once
-from app.modules.grading.public import grade_pending_essays_once, register_grading_consumers
+from app.modules.delivery.public import register_delivery_consumers
+from app.modules.grading.public import GRADED_ON_EVENTS, grade_pending_essays_once, register_grading_consumers
 from app.modules.outbox.public import default_registry, register_kafka_sinks, run_outbox_relay
 from app.modules.quality.public import AuditState, run_audit_jobs_once, verify_numeric_answer
 from app.modules.search.public import register_search_consumers
@@ -36,6 +37,10 @@ log = logging.getLogger("app.worker")
 V113_EXPIRY_SECONDS = 60  # attempts: the deadline is exact, a minute of delay is enough
 OUTBOX_RELAY_SECONDS = 2
 OUTBOX_BATCH = 100
+# Grading fast lane (hybrid 2-phase submit): only attempt.submitted / attempt.expired, polled often, small batches, so
+# the deterministic score of a submitted attempt is there about a second later even with an ingestion backlog.
+GRADING_LANE_SECONDS = 0.25
+GRADING_LANE_BATCH = 25
 V113_ESSAY_SECONDS = 15  # AI essay grading of V11.3 grades (RUBRIC_AI revisions)
 V113_AUDIT_SECONDS = 60  # Job 1 healer + Job 2 double-blind on newly imported questions
 V113_CRAWL_SECONDS = 10  # site crawls: a few queued pages per tenant per pass (each domain keeps its own interval)
@@ -146,6 +151,25 @@ async def outbox_relay_once(batch: int = OUTBOX_BATCH) -> int:
     return stats.claimed
 
 
+async def grading_fast_lane_once(batch: int = GRADING_LANE_BATCH) -> int:
+    """One pass of the grading fast lane; returns how many closed attempts were claimed."""
+    stats = await run_outbox_relay(batch, event_types=GRADED_ON_EVENTS)
+    if stats.failed or stats.handler_errors:
+        log.warning("Grading fast lane: %s", stats)
+    return stats.claimed
+
+
+async def grading_fast_lane_loop() -> None:
+    while True:
+        try:
+            claimed = await grading_fast_lane_once()
+        except Exception:
+            log.exception("Grading fast lane failed")
+            claimed = 0
+        if claimed < GRADING_LANE_BATCH:
+            await asyncio.sleep(GRADING_LANE_SECONDS)
+
+
 async def outbox_relay_loop() -> None:
     while True:
         try:
@@ -162,13 +186,21 @@ Loop = Callable[[], Awaitable[None]]
 
 def select_loops() -> list[Loop]:
     """The background loops of the worker."""
-    return [v113_expiry_loop, outbox_relay_loop, v113_essay_loop, v113_audit_loop, v113_crawl_loop]
+    return [
+        v113_expiry_loop,
+        grading_fast_lane_loop,
+        outbox_relay_loop,
+        v113_essay_loop,
+        v113_audit_loop,
+        v113_crawl_loop,
+    ]
 
 
 async def run(once: bool = False) -> None:
     log.info("Worker started")
     register_grading_consumers(default_registry)  # attempt.submitted / attempt.expired -> an automatic grade
     register_search_consumers(default_registry)  # content / question published -> search_documents
+    register_delivery_consumers(default_registry)  # rights.takedown.executed (QUESTION) -> drop cached papers
     if get_settings().kafka_bootstrap_servers:  # question events go on to Kafka, ack'd before they are PUBLISHED
         register_kafka_sinks(KafkaBus())
     if once:

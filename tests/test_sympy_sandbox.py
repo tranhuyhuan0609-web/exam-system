@@ -19,7 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT / "app"
 WORKER_FILE = ROOT / "app" / "modules" / "quality" / "internal" / "sympy_sandbox_worker.py"
 
-linux_only = pytest.mark.skipif(sys.platform != "linux", reason="real evaluation needs POSIX rlimits (Linux)")
+linux_only = pytest.mark.skipif(
+    sys.platform not in ("linux", "win32"),
+    reason="real evaluation needs POSIX rlimits (Linux) or a Job Object (Windows)",
+)
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object path")
 
 
 def _load_worker():
@@ -122,8 +126,51 @@ def test_worker_rejects_bad_requests(raw):
     assert worker.handle_request(raw)["error"] == "SANDBOX_BAD_REQUEST"
 
 
-@pytest.mark.skipif(sys.platform == "linux", reason="checks the non-POSIX refusal of the real worker")
-def test_real_worker_process_refuses_on_non_posix():
+def test_worker_refuses_on_windows_when_the_job_object_cannot_be_applied(monkeypatch):
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=1), platform="win32"))
+    monkeypatch.setattr(worker, "_apply_windows_job_limits", lambda: False)
+    monkeypatch.setattr(worker, "_evaluate", lambda expr: pytest.fail("evaluated without a Job Object"))
+    assert worker.handle_request(json.dumps({"expr": "1+1"}))["error"] == "SANDBOX_WORKER_UNAVAILABLE"
+
+
+def test_worker_never_uses_the_job_object_path_outside_windows(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_resource(name, *args, **kwargs):
+        if name == "resource":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_resource)
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(worker, "_apply_windows_job_limits", lambda: pytest.fail("job object outside Windows"))
+    assert worker.apply_resource_limits() is False
+
+
+@windows_only
+def test_real_worker_runs_inside_a_job_object_on_windows():
+    code = "\n".join(
+        (
+            "import ctypes, importlib.util",
+            f"spec = importlib.util.spec_from_file_location('w', {str(WORKER_FILE)!r})",
+            "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)",
+            "assert w.apply_resource_limits() is True",
+            "flag = ctypes.c_int(0)",
+            "k = ctypes.WinDLL('kernel32')",
+            "k.GetCurrentProcess.restype = ctypes.c_void_p",
+            "assert k.IsProcessInJob(ctypes.c_void_p(k.GetCurrentProcess()), None, ctypes.byref(flag)) and flag.value",
+            "print('ok')",
+        )
+    )
+    proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(sys.platform in ("linux", "win32"), reason="checks the refusal on a platform with no limits")
+def test_real_worker_process_refuses_on_unsupported_platform():
     proc = subprocess.run(
         [sys.executable, "-I", str(WORKER_FILE)],
         input=json.dumps({"expr": "1+1"}),
@@ -195,8 +242,8 @@ def test_missing_default_worker_file_is_unavailable(monkeypatch, tmp_path):
     assert calls == []
 
 
-@pytest.mark.parametrize("platform", ["win32", "darwin", "cygwin"])
-def test_non_linux_platform_is_unavailable_without_spawning(monkeypatch, platform):
+@pytest.mark.parametrize("platform", ["darwin", "cygwin", "freebsd14"])
+def test_unsupported_platform_is_unavailable_without_spawning(monkeypatch, platform):
     calls = _fake_run(monkeypatch)
     monkeypatch.setattr(sys, "platform", platform)
     result = quality.evaluate_expression("1+1")
@@ -208,6 +255,24 @@ def test_runner_rejects_over_long_input_before_spawning(monkeypatch):
     calls = _fake_run(monkeypatch)
     assert quality.evaluate_expression("1" * 501).error == quality.EXPR_LENGTH_EXCEEDED_OR_EMPTY
     assert calls == []
+
+
+def test_windows_spawn_uses_a_minimal_environment(monkeypatch):
+    calls = _fake_run(monkeypatch, stdout=json.dumps({"ok": True, "value": "2"}))
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert quality.evaluate_expression("1+1").ok
+    argv, kwargs = calls[0]
+    assert argv == [sys.executable, "-I", str(WORKER_FILE.resolve())]
+    assert kwargs["shell"] is False
+    assert set(kwargs["env"]) <= {"SYSTEMROOT", "PYTHONUTF8"}
+    assert "start_new_session" not in kwargs
+
+
+@pytest.mark.parametrize("returncode", [0xC0000044, 1816, -1073741756])
+def test_windows_job_object_kill_is_a_resource_limit(monkeypatch, returncode):
+    _fake_run(monkeypatch, returncode=returncode)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert quality.evaluate_expression("9^9^9").error == quality.SANDBOX_RESOURCE_LIMIT
 
 
 def test_timeout_is_an_error_result(monkeypatch):

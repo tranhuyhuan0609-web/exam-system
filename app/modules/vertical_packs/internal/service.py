@@ -257,3 +257,36 @@ async def resolve_localized_ui_label(
         requested_locale=requested_locale,
         resolved_label=label,
     )
+
+
+LANGUAGE_PACKS: tuple[dict[str, Any], ...] = (
+    {
+        "code": "EN_THPT", "name": "Tiếng Anh THPT", "taxonomy_root_prefix": "EN_THPT",
+        "assessment_framework_code": "EN_THPT", "scoring_policy_code": "EN_THPT_DEFAULT",
+        "extra_manifest": {"skills": ["READING", "GRAMMAR", "VOCABULARY"], "k12_subject_code": "ENG"},
+    },
+    {
+        "code": "IELTS_ACADEMIC", "name": "IELTS Academic", "taxonomy_root_prefix": "IELTS",
+        "assessment_framework_code": "IELTS_ACADEMIC", "scoring_policy_code": "IELTS_ACADEMIC_BANDS",
+        "default_locale": "en-GB",
+        "extra_manifest": {"skills": ["LISTENING", "READING", "WRITING", "SPEAKING"], "band_scale": "0.0-9.0"},
+    },
+    {
+        "code": "TOEIC_LR", "name": "TOEIC Listening & Reading", "taxonomy_root_prefix": "TOEIC",
+        "assessment_framework_code": "TOEIC_LR", "scoring_policy_code": "TOEIC_LR_RAW",
+        "default_locale": "en-US",
+        "extra_manifest": {"skills": ["LISTENING", "READING"]},
+    },
+)  # fmt: skip
+
+
+async def seed_language_vertical_packs(session: AsyncSession) -> tuple[VerticalPackView, ...]:
+    """Register and enable the GĐ 2A language packs (EN_THPT, IELTS_ACADEMIC, TOEIC_LR); a pack already registered is
+    left as it is (an administrator may have disabled it on purpose)."""
+    existing = {row.code for row in (await session.execute(select(VerticalPackRecord))).scalars()}
+    created = []
+    for pack in LANGUAGE_PACKS:
+        if pack["code"] in existing:
+            continue
+        created.append(await register_vertical_pack(session, is_enabled=True, **pack))
+    return tuple(created)

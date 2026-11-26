@@ -4,7 +4,8 @@ Grading runs as `ulp_worker_grading` and reads only what grading needs: the atte
 its responses, the current answer key of the paper version (self-contained since C04 publishes it so) and, for a
 question of the system tenant, that question's answer through `grading_read_question_answers`. Scores are computed by
 the pure `internal.scoring` (Decimal, THPTQG 2025+: 0.25 per Part I item, 0.10 / 0.25 / 0.50 / 1.00 for 1..4 right
-sub-items in Part II, `NumericParsePolicy` in Part III).
+sub-items in Part II, `NumericParsePolicy` in Part III; GĐ 2A: MULTIPLE_SELECT all-or-nothing or per option,
+FILL_IN_BLANK / MATCHING per blank or pair, SENTENCE_ORDERING all-or-nothing or per position).
 
 * The first grading of a SUBMITTED / AUTO_SUBMITTED attempt is revision 1 and marks the attempt GRADED.
 * A regrade (APPEAL_REGRADE, ERRATA_REGRADE, MANUAL_OVERRIDE) inserts `revision_no + 1` and turns the previous grade
@@ -33,8 +34,16 @@ from app.modules.grading.internal.models import Appeal, Grade, GradingDetail
 from app.modules.grading.internal.scoring import (
     ClusterTrueFalseAnswerKey,
     ClusterTrueFalseResponse,
+    FillInBlankAnswerKey,
+    FillInBlankResponse,
     GradingItemInput,
     ItemGradeResult,
+    MatchingAnswerKey,
+    MatchingResponse,
+    MultipleSelectAnswerKey,
+    MultipleSelectResponse,
+    SentenceOrderingAnswerKey,
+    SentenceOrderingResponse,
     ShortNumericAnswerKey,
     ShortNumericResponse,
     SingleChoiceAnswerKey,
@@ -118,7 +127,7 @@ def _policy(raw: Mapping[str, Any] | None) -> NumericParsePolicy:
 
 
 def answer_key_for(item_type: str, answer_schema: Mapping[str, Any], numeric_policy: Mapping[str, Any] | None):
-    """The typed key of one item from the C01 answer schema; None for types graded by rubric (ESSAY ...)."""
+    """The typed key of one item from the C01 answer schema; None for types graded by rubric (ESSAY, GROUP_STEM)."""
     if item_type == QuestionItemType.SINGLE_CHOICE:
         correct = cast(Literal["A", "B", "C", "D"], str(answer_schema["correct_option"]))
         return SingleChoiceAnswerKey(correct_key=correct)
@@ -131,6 +140,26 @@ def answer_key_for(item_type: str, answer_schema: Mapping[str, Any], numeric_pol
         except InvalidOperation as exc:
             raise GradingConflictError("ANSWER_MISSING", f"stored numeric answer {value!r} is not a number") from exc
         return ShortNumericAnswerKey(target_value=target, policy=_policy(numeric_policy))
+    if item_type == QuestionItemType.MULTIPLE_SELECT:
+        scoring = "PER_OPTION" if answer_schema.get("scoring") == "PER_OPTION" else "ALL_OR_NOTHING"
+        return MultipleSelectAnswerKey(
+            correct_keys=frozenset(str(k).strip().upper() for k in answer_schema["correct_options"]), scoring=scoring
+        )
+    if item_type == QuestionItemType.FILL_IN_BLANK:
+        max_words = answer_schema.get("max_words")
+        return FillInBlankAnswerKey(
+            blanks={str(n): tuple(str(a) for a in accepted) for n, accepted in answer_schema["blanks"].items()},
+            case_sensitive=answer_schema.get("case_sensitive") is True,
+            max_words=max_words if isinstance(max_words, int) and not isinstance(max_words, bool) else None,
+            typo_tolerance=int(answer_schema.get("typo_tolerance") or 0),
+        )
+    if item_type == QuestionItemType.MATCHING:
+        return MatchingAnswerKey(pairs={str(k): str(v).strip().upper() for k, v in answer_schema["pairs"].items()})
+    if item_type == QuestionItemType.SENTENCE_ORDERING:
+        scoring = "PER_POSITION" if answer_schema.get("scoring") == "PER_POSITION" else "ALL_OR_NOTHING"
+        return SentenceOrderingAnswerKey(
+            order=tuple(str(k).strip().upper() for k in answer_schema["order"]), scoring=scoring
+        )
     return None
 
 
@@ -147,7 +176,26 @@ def student_response_for(item_type: str, payload: Mapping[str, Any] | None):
     if item_type == QuestionItemType.SHORT_NUMERIC:
         value = payload.get("text_value")
         return ShortNumericResponse(text_value=value if isinstance(value, str) else "")
+    if item_type == QuestionItemType.MULTIPLE_SELECT:
+        raw_keys = payload.get("selected_keys")
+        keys = raw_keys if isinstance(raw_keys, list) else []
+        return MultipleSelectResponse(selected_keys=frozenset(k for k in keys if isinstance(k, str)))
+    if item_type == QuestionItemType.FILL_IN_BLANK:
+        return FillInBlankResponse(blanks=_str_map(payload.get("blanks")))
+    if item_type == QuestionItemType.MATCHING:
+        return MatchingResponse(pairs=_str_map(payload.get("pairs")))
+    if item_type == QuestionItemType.SENTENCE_ORDERING:
+        raw_order = payload.get("order")
+        order = raw_order if isinstance(raw_order, list) else []
+        return SentenceOrderingResponse(order=tuple(k for k in order if isinstance(k, str)))
     return None
+
+
+def _str_map(raw: Any) -> dict[str, str]:
+    """{str: str} of a response map; anything else (a number, a list, a nested object) is dropped as blank."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
 def _detail(result: ItemGradeResult, section_code: str) -> dict[str, Any]:

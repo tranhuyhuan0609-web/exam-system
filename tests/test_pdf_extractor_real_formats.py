@@ -626,3 +626,21 @@ def test_docx_superscript_and_subscript_runs_preserve_exponents():
     assert "m/s^{2}" in plain
     assert "N_{A}" in plain
 
+
+def test_subtopic_dang_resets_when_entering_mixed_mcq_section():
+    from app.modules.parsers.internal.service import _build_artifact_from_plain_text
+
+    plain = (
+        "B. PHÂN DẠNG\n"
+        "Dạng 6: Đồ thị của hàm số lượng giác\n"
+        "Câu 1. Từ đồ thị hàm số $y = \\tan x$, tìm $x$ sao cho $\\tan x = 0$.\n"
+        "C. BÀI TẬP TRẮC NGHIỆM\n"
+        "Câu 2. Giá trị lớn nhất của hàm số $y = 2\\sin x + 1$ là:\n"
+        "A. 3\nB. 2\nC. 1\nD. 0\n"
+    )
+    art = _build_artifact_from_plain_text(plain)
+    qs = [q for sec in art.sections for q in sec.questions]
+    assert len(qs) == 2
+    assert qs[0].subtopic_title is not None and "Dạng 6" in qs[0].subtopic_title
+    assert qs[1].subtopic_title is None
+

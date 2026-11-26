@@ -25,6 +25,14 @@ _SECTION_RANK: dict[str, int] = {
     "PART_III_SHORT": 2,
     "PART_IV": 3,
     "PART_IV_ESSAY": 3,
+    # GĐ 2A, language papers in the order a candidate meets them
+    "LISTENING": 10,
+    "READING": 11,
+    "WRITING": 12,
+    "WRITING_TASK_1": 12,
+    "WRITING_TASK_2": 13,
+    "SPEAKING": 14,
+    **{f"TOEIC_P{n}": 20 + n for n in range(1, 8)},  # TOEIC parts 1-4 listening, 5-7 reading
 }
 
 

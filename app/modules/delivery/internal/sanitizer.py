@@ -48,6 +48,8 @@ _ALLOWED_CONTENT_KEYS: frozenset[str] = frozenset(
         "statement",
         "title",
         "prompt",
+        "max_plays",  # an AUDIO_CLIP: how often the clip may be played (enforced by the player, GĐ 2B)
+        "duration_seconds",
     }
 )
 
@@ -97,7 +99,10 @@ def _sanitize_options(
 ) -> tuple[SanitizedOptionContract, ...]:
     raw_options = _extract_raw_options(raw_question)
 
-    if item_type in (QuestionItemType.SHORT_NUMERIC, QuestionItemType.ESSAY, QuestionItemType.GROUP_STEM):
+    if item_type in (
+        QuestionItemType.SHORT_NUMERIC, QuestionItemType.ESSAY, QuestionItemType.GROUP_STEM,
+        QuestionItemType.FILL_IN_BLANK,
+    ):  # fmt: skip
         return ()
 
     if item_type == QuestionItemType.SINGLE_CHOICE:
@@ -146,7 +151,25 @@ def _sanitize_options(
             )
         return tuple(sanitized_tf)
 
-    # MULTIPLE_SELECT or other choice variants: relabel deterministically without original keys/IDs.
+    if item_type == QuestionItemType.MATCHING:
+        # prompts keep their numbers (1, 2 ...) and choices their letters (A, B ...): the learner answers
+        # {"pairs": {"1": "C"}}; these labels are printed on the paper, they reveal nothing of the pairs
+        ordered_match = sorted(
+            raw_options,
+            key=lambda o: (
+                not str(o.get("option_key", "")).strip().isdigit(),
+                int(o.get("sequence_order", 0)) if isinstance(o.get("sequence_order"), int) else 0,
+            ),
+        )
+        return tuple(
+            SanitizedOptionContract(
+                display_label=str(opt.get("option_key", "")).strip().upper(),
+                content_json=_sanitize_content_dict(opt.get("content_json") if "content_json" in opt else opt),
+            )
+            for opt in ordered_match
+        )
+
+    # MULTIPLE_SELECT, SENTENCE_ORDERING (keys A, B, C ... in stored order, enforced by C01): relabel by position.
     ordered_multi = sorted(
         raw_options,
         key=lambda o: (

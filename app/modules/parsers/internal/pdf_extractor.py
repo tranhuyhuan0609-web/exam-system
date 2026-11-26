@@ -2039,6 +2039,8 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 dang_m = _SUBTOPIC_DANG_RE.match(txt)
                 if dang_m:
                     current_subtopic = txt[:240]
+                else:
+                    current_subtopic = None
                 continue
 
             if _STUDY_EXERCISE_ZONE_RE.match(txt):
@@ -2055,6 +2057,16 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 dang_inline = re.search(r"Dạng\s+\d+(?:\.\d+)?\s*[:.\-–]?\s*.*", txt, re.IGNORECASE)
                 if dang_inline:
                     current_subtopic = dang_inline.group(0).strip()[:240]
+                elif (
+                    current_section_code.startswith(("PART_II_TF_", "PART_III_SHORT_"))
+                    or re.match(
+                        r"^\s*(?:[A-Z]\.\s*BÀI\s+TẬP\b|BÀI\s+TẬP\s+TRẮC\s+NGHIỆM\b|"
+                        r"[IVX]*\d+\.\s*Trắc\s+nghiệm\b|(?:[IVX]+\s*(?:\.|[-–])\s*)?ĐỀ\s+(?:KIỂM\s+TRA|ÔN\s+TẬP|LUYỆN\s+TẬP)\b)",
+                        txt,
+                        re.IGNORECASE,
+                    )
+                ):
+                    current_subtopic = None
                 continue
 
             sec_match = _SECTION_HEADER_RE.match(txt)
@@ -2066,6 +2078,8 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                 sec_rest = sec_match.group(2).strip()
                 current_section_code = f"PART_{sec_num}"
                 current_section_title = txt[:240] if sec_rest else f"Phần {sec_num}"
+                dang_inline = re.search(r"Dạng\s+\d+(?:\.\d+)?\s*[:.\-–]?\s*.*", sec_rest, re.IGNORECASE)
+                current_subtopic = dang_inline.group(0).strip()[:240] if dang_inline else None
                 continue
 
             if in_answer_section:
@@ -2244,6 +2258,19 @@ def _assemble_exam_artifact(page_inputs: list[ExtractedPageInput]) -> PdfExtract
                                 else f"PART_EX_{section_idx}"
                             )
                             current_section_title = tline[:240]
+                            dang_inline = re.search(r"Dạng\s+\d+(?:\.\d+)?\s*[:.\-–]?\s*.*", tline, re.IGNORECASE)
+                            if dang_inline:
+                                current_subtopic = dang_inline.group(0).strip()[:240]
+                            elif (
+                                current_section_code == f"PART_III_SHORT_{section_idx}"
+                                or re.match(
+                                    r"^\s*(?:[A-Z]\.\s*BÀI\s+TẬP\b|BÀI\s+TẬP\s+TRẮC\s+NGHIỆM\b|"
+                                    r"[IVX]*\d+\.\s*Trắc\s+nghiệm\b)",
+                                    tline,
+                                    re.IGNORECASE,
+                                )
+                            ):
+                                current_subtopic = None
                 elif len(current_q.tf_by_key) >= 4 and len(txt.splitlines()) <= 3:
                     continue
                 else:

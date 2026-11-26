@@ -46,7 +46,6 @@ from app.modules.assets.internal.models import ASSET_ROLES, Asset
 from app.modules.outbox.public import enqueue
 from app.platform.file_magic import (
     FileSignatureError,
-    detect_magic_kind,
     inspect_uploaded_bytes,
 )
 from app.platform.storage_objects import (
@@ -55,6 +54,7 @@ from app.platform.storage_objects import (
     quarantine_object_key,
     sanitize_download_filename,
 )
+from app.platform.virus_scan import VirusScanner
 
 _MIME_TO_MAGIC_KIND: dict[str, str] = {
     "application/pdf": "PDF",
@@ -63,6 +63,11 @@ _MIME_TO_MAGIC_KIND: dict[str, str] = {
     "image/webp": "WEBP",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX",
     "application/zip": "ZIP",
+    "audio/mpeg": "MP3",
+    "audio/mp4": "M4A",
+    "audio/wav": "WAV",
+    "audio/ogg": "OGG",
+    "audio/webm": "WEBM",
 }
 
 _EXT_FOR_MIME: dict[str, str] = {
@@ -73,6 +78,10 @@ _EXT_FOR_MIME: dict[str, str] = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/zip": ".zip",
     "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/webm": ".webm",
 }
 
 
@@ -241,19 +250,12 @@ def _verify_bytes_against_mime(*, raw_bytes: bytes, filename: str, expected_mime
         ext = _EXT_FOR_MIME[expected_mime]
         check_name = filename if filename.lower().endswith(ext) else f"upload{ext}"
         try:
-            inspect_uploaded_bytes(filename=check_name, raw_bytes=raw_bytes)
+            # audio is a media asset here (listening clips): the byte signature must match the declared type
+            inspect_uploaded_bytes(
+                filename=check_name, raw_bytes=raw_bytes, allow_audio=expected_mime.startswith("audio/")
+            )
         except FileSignatureError as exc:
             raise UploadValidationError(f"magic-byte verification failed: {exc}") from exc
-        return
-
-    if expected_mime == "audio/mpeg":
-        detected = detect_magic_kind(raw_bytes)
-        if detected != "UNKNOWN":
-            raise UploadValidationError(f"expected audio/mpeg but detected {detected}")
-        is_id3 = raw_bytes.startswith(b"ID3")
-        is_mp3_frame = len(raw_bytes) >= 2 and raw_bytes[0] == 0xFF and (raw_bytes[1] & 0xE0) == 0xE0
-        if not (is_id3 or is_mp3_frame):
-            raise UploadValidationError("audio/mpeg payload missing valid ID3 or MPEG frame sync header")
         return
 
     raise UploadValidationError(f"unsupported mime type: {expected_mime!r}")
@@ -512,8 +514,13 @@ async def finalize_asset_upload(
     raw_bytes: bytes | None = None,
     correlation_id: str = "assets-finalize",
     storage: Storage | None = None,
+    virus_scanner: VirusScanner | None = None,
 ) -> FinalizeAssetResult:
-    """Verify checksum/magic bytes/scan status, slice 2-page PDF preview if PDF, and finalize asset."""
+    """Verify checksum/magic bytes/scan status, slice 2-page PDF preview if PDF, and finalize asset.
+
+    With `virus_scanner` (the API route always passes one) the server scans the bytes itself: the caller's
+    `scan_status` can only make the verdict stricter (INFECTED stays INFECTED), never skip the scan. No bytes to scan
+    is a refusal, and a scanner that cannot answer raises `VirusScanUnavailableError` (fail-closed)."""
     row = (await session.execute(select(Asset).where(Asset.id == asset_id))).scalar_one_or_none()
     if row is None or row.tenant_id != tenant_id:
         raise AssetNotFoundError(f"asset {asset_id} not found")
@@ -563,6 +570,13 @@ async def finalize_asset_upload(
         effective_sha256 = observed_sha256 or row.sha256
         effective_mime = observed_mime_type or row.mime_type
         effective_size = observed_size_bytes if observed_size_bytes is not None else row.size_bytes
+
+    if virus_scanner is not None and scan_status != VirusScanStatus.INFECTED:
+        if payload_bytes is None:
+            raise UploadValidationError("no uploaded payload to virus-scan")
+        verdict = await virus_scanner.scan(payload_bytes)
+        scan_status = VirusScanStatus.INFECTED if verdict.verdict == "INFECTED" else VirusScanStatus.CLEAN
+        meta["virus_scan"] = {"scanned": verdict.scanned, "signature": verdict.signature}
 
     if scan_status == VirusScanStatus.INFECTED:
         quarantine_key = quarantine_object_key(

@@ -32,7 +32,13 @@ from app.infrastructure.ai_solver import (
     text_layer_artefacts,
 )
 from app.modules.questions.internal.figures import media_for, store_figure_assets
-from app.modules.questions.internal.gate_rules import is_computation
+from app.modules.questions.internal.gate_rules import (
+    DRAW_RE,
+    has_figure_only_options,
+    is_cluster_essay_subparts,
+    is_computation,
+    is_pure_drawing_task,
+)
 from app.modules.questions.internal.service import (
     IngestedQuestion,
     OptionInput,
@@ -624,6 +630,8 @@ async def store_prepared(
         if prepared.raw.figure_pngs and not drop_option_figures
         else []
     )
+    if is_pure_drawing_task(stem) or (prepared.item_type == "ESSAY" and bool(DRAW_RE.search(stem))):
+        return MachineIngestOutcome(prepared.raw, result, None, "DRAWING_TASK")
     if (
         (
             not figure_ids
@@ -633,10 +641,33 @@ async def store_prepared(
             and stem.rstrip().endswith(":")
             and not re.search(r"(?:^|\n)\s*[a-d1-9][\.)]", stem)
         )
+        or (
+            not figure_ids
+            and options
+            and all(
+                re.fullmatch(
+                    r"\s*\$?\s*[A-Da-d](?:[\s.;,]|\\[;, ])*(?:\\l?dots|\\cdots|\.\.\.|…)?\s*\$?\s*",
+                    o.text,
+                )
+                for o in options
+            )
+        )
+        or has_figure_only_options([o.text for o in options], has_media=bool(figure_ids))
+        or (prepared.item_type == "CLUSTER_TRUE_FALSE" and is_cluster_essay_subparts(stem))
+        or any(text_layer_artefacts(t) for t in (stem, *(o.text for o in options)))
         or re.search(
             r"chưa có nội dung cụ thể|chưa có nội dung trong ảnh|"
-            r"không có nội dung trong ảnh|thiếu nội dung (?:câu hỏi|trong ảnh)",
-            stem,
+            r"không có nội dung trong ảnh|thiếu nội dung (?:câu hỏi|trong ảnh)|"
+            r"không đủ dữ liệu|câu hỏi không hiển thị|không có thông tin hàm số|"
+            r"hình ảnh không khả dụng|chỉ hiển thị A\.\s*[….]",
+            "\n".join(
+                str(x or "")
+                for x in (
+                    stem,
+                    result.solution_steps,
+                    result.answer_schema.get("rubric") if isinstance(result.answer_schema, Mapping) else "",
+                )
+            ),
             re.IGNORECASE,
         )
     ):
@@ -651,6 +682,11 @@ async def store_prepared(
         "solver_provider": result.provider,
         "numeric_check": result.numeric_check,
         **({"numeric_expression": result.numeric_expression} if result.numeric_expression else {}),
+        **(
+            {"numeric_expression_attempted": result.numeric_expression_attempted}
+            if getattr(result, "numeric_expression_attempted", None)
+            else {}
+        ),
         "warnings": list(result.warnings) + misread,
         "read_from_image": bool(result.stem_latex),
         "key_confidence": result.key_confidence,

@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    SmallInteger,
     String,
     UniqueConstraint,
     text,
@@ -31,7 +32,10 @@ from app.db import Base
 from app.platform.models import NOW, UUID_V7
 
 VISIBILITY_SCOPES = ("SYSTEM_PUBLIC", "TENANT_PRIVATE", "SHARED_PARTNER")
-ITEM_TYPES = ("SINGLE_CHOICE", "MULTIPLE_SELECT", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY", "GROUP_STEM")
+ITEM_TYPES = (
+    "SINGLE_CHOICE", "MULTIPLE_SELECT", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY", "GROUP_STEM",
+    "FILL_IN_BLANK", "MATCHING", "SENTENCE_ORDERING",
+)  # fmt: skip
 DIFFICULTY_LEVELS = ("NB", "TH", "VD", "VDC")
 ACQUISITION_STATUSES = ("INGESTED", "EXTRACTED", "NORMALIZED", "FAILED")
 VERIFICATION_STATUSES = ("UNCHECKED", "AUTO_VERIFIED", "VERIFIED", "DISPUTED", "REJECTED")
@@ -39,7 +43,8 @@ RIGHTS_STATUSES = ("PENDING_REVIEW", "OWNED", "LICENSED", "ALLOWED_DERIVATIVE", 
 CLEARED_RIGHTS = ("OWNED", "LICENSED", "ALLOWED_DERIVATIVE")
 PUBLICATION_STATUSES = ("DRAFT", "READY", "PUBLISHED", "ARCHIVED", "TAKEN_DOWN")
 ACCESS_TIERS = ("FREE", "STUDENT_PRO", "TEACHER_PRO")
-STIMULUS_TYPES = ("READING_PASSAGE", "EXPERIMENT_CONTEXT", "DATA_TABLE", "SHARED_FIGURE")
+STIMULUS_TYPES = ("READING_PASSAGE", "EXPERIMENT_CONTEXT", "DATA_TABLE", "SHARED_FIGURE", "AUDIO_CLIP")
+MAX_STIMULUS_PLAYS = 10
 DEFAULT_NUMERIC_PARSE_POLICY = (
     '{"decimal_sep": "COMMA_OR_DOT", "allow_thousand_sep": false, "max_chars": 4, "tolerance": 0.01}'
 )
@@ -117,11 +122,19 @@ class Question(Base):
 
 
 class QuestionStimulus(Base):
-    """Shared context (passage, experiment, data table, figure) of a GROUP_STEM cluster."""
+    """Shared context (passage, experiment, data table, figure, listening clip) of a cluster of questions.
+
+    An AUDIO_CLIP keeps its audio in `body_json.media`, its timed dialogue in `transcript_json` (the answer of a
+    listening task: the exam room's role cannot read that column) and how often it may be played (`max_plays`)."""
 
     __tablename__ = "question_stimuli"
     __table_args__ = (
         CheckConstraint(_in("stimulus_type", STIMULUS_TYPES), name="ck_question_stimuli_stimulus_type"),
+        CheckConstraint("max_plays IS NULL OR max_plays BETWEEN 1 AND 10", name="ck_question_stimuli_max_plays"),
+        CheckConstraint(
+            "stimulus_type = 'AUDIO_CLIP' OR (transcript_json IS NULL AND max_plays IS NULL)",
+            name="ck_question_stimuli_audio_only_fields",
+        ),
         UniqueConstraint("id", "tenant_id", name="uq_question_stimuli_id_tenant_id"),
     )
 
@@ -131,6 +144,8 @@ class QuestionStimulus(Base):
     )
     stimulus_type: Mapped[str] = mapped_column(String(40), nullable=False)
     body_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    transcript_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    max_plays: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=NOW)
 
 

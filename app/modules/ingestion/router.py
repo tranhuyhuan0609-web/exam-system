@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.datastructures import UploadFile
@@ -33,6 +33,7 @@ from app.modules.ingestion.internal.service import (
     submit_archive_import,
     submit_import,
 )
+from app.modules.ingestion.internal.state import TERMINAL_JOB_STATUSES
 from app.platform.auth_context import (
     ActorContext,
     AuthTokenError,
@@ -41,9 +42,14 @@ from app.platform.auth_context import (
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.pagination import CursorError, resolve_correlation_id
+from app.platform.sse import SSE_HEADERS, poll_event_stream
 from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1/imports", tags=["ingestion"])
+# Live progress of an import run (SSE); mounted by app.main next to `router`.
+stream_router = APIRouter(prefix="/api/v1/ingestion", tags=["ingestion"])
+RUN_STREAM_POLL_SECONDS = 1.0
+RUN_STREAM_MAX_SECONDS = 1800.0
 
 # Who may put a file into the import pipeline and see its jobs: the same roles as the exam-import review.
 _IMPORT_ROLES = frozenset(
@@ -628,4 +634,59 @@ async def post_cancel_import(
         status_code=status.HTTP_200_OK,
         content=jsonable_encoder(_serialize_job(job)),
         headers={"X-Correlation-Id": correlation_id},
+    )
+
+
+def run_progress_snapshot(job: ImportJobView) -> dict[str, Any]:
+    """The job as `GET /api/v1/imports/{id}` shows it, plus a step summary for a progress bar."""
+    stages = [{"stage_name": s.stage_name, "status": s.status} for s in job.stages]
+    done = sum(1 for s in job.stages if s.status in ("COMPLETED", "SKIPPED"))
+    return {
+        "run": jsonable_encoder(_serialize_job(job)),
+        "progress": {
+            "current_stage": job.current_stage,
+            "stages_done": done,
+            "stages_seen": len(stages),
+            "failed_stage": next((s["stage_name"] for s in stages if s["status"] == "FAILED"), None),
+            "is_terminal": job.job_status in {str(s) for s in TERMINAL_JOB_STATUSES},
+        },
+    }
+
+
+@stream_router.get("/runs/{run_id}/stream")
+async def get_ingestion_run_stream(run_id: uuid.UUID, request: Request, credentials: OptionalBearer = None) -> Any:
+    """`text/event-stream` of an import run (PDF extraction) step by step: event `progress` on every change, then
+    `end` once the run is COMPLETED / DEAD_LETTER / CANCELLED (a FAILED run may still be retried, so the stream stays
+    open). Same roles and tenant RLS as the status route; each poll is its own short transaction."""
+    actor, correlation_id, err = _authenticate_actor(request, credentials)
+    if err is not None:
+        return err
+    assert actor is not None
+
+    async def load() -> dict[str, Any] | None:
+        try:
+            async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+                job = await get_import_job(session, tenant_id=actor.tenant_id, job_id=run_id)
+        except ImportJobNotFoundError:
+            return None
+        return run_progress_snapshot(job)
+
+    if await load() is None:
+        return _problem_response(
+            code=PlatformErrorCode.NOT_FOUND,
+            detail=f"import run {run_id} not found",
+            request=request,
+            correlation_id=correlation_id,
+        )
+    return StreamingResponse(
+        poll_event_stream(
+            load,
+            event="progress",
+            is_disconnected=request.is_disconnected,
+            interval_seconds=RUN_STREAM_POLL_SECONDS,
+            max_seconds=RUN_STREAM_MAX_SECONDS,
+            is_final=lambda snapshot: bool(snapshot["progress"]["is_terminal"]),
+        ),
+        media_type="text/event-stream",
+        headers={**SSE_HEADERS, "X-Correlation-Id": correlation_id},
     )

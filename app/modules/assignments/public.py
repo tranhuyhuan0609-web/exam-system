@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from app.modules.assignments.internal.answer_guard import any_open_assignment
 from app.modules.assignments.internal.schedule import (
     AssignmentSchedule,
     RevealPolicy,
@@ -14,6 +13,7 @@ from app.modules.assignments.internal.schedule import (
 )
 
 if TYPE_CHECKING:
+    from app.modules.assignments.internal.answer_guard import any_open_assignment
     from app.modules.assignments.internal.service import (
         AssignmentNotFoundError,
         AssignmentSummaryView,
@@ -51,8 +51,16 @@ _SERVICE_EXPORTS = frozenset(
 )
 
 
+# name -> internal module holding it (both touch the ORM models, so both load on first use only: PEP 562)
+_LAZY_MODULES = {"any_open_assignment": "app.modules.assignments.internal.answer_guard"}
+
+
 def __getattr__(name: str) -> Any:
     """Lazily load DB service exports so pure-core callers avoid importing ORM models."""
+    if name in _LAZY_MODULES:
+        value = getattr(importlib.import_module(_LAZY_MODULES[name]), name)
+        globals()[name] = value
+        return value
     if name in _SERVICE_EXPORTS:
         service_mod = importlib.import_module("app.modules.assignments.internal.service")
         value = getattr(service_mod, name)

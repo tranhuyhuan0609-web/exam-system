@@ -92,18 +92,30 @@ GATE_PLANS: dict[str, GatePlan] = {
     "GATE-08": GatePlan(
         (
             "tests/test_sympy_sandbox.py",
+            "tests/test_sympy_eval.py",
             "tests/test_fsrs_core.py",
             "tests/test_tutor_core.py",
             "tests/test_explanations_core.py",
+            "tests/test_sprint9_modules_db.py",
+            "tests/test_language_2a_db.py",
         ),
-        "SymPy verification rate of at least 95% on real explanations, FSRS vectors against py-fsrs",
+        "SymPy verification rate of at least 95% on real explanations (`python -m app.cli eval-sympy` on the "
+        "production corpus), FSRS vectors against py-fsrs",
     ),
     "GATE-09": GatePlan(
-        ("tests/test_ops_sbom_license_audit.py", "tests/test_ops_pdp_compliance.py", "tests/test_privacy_db.py"),
-        "DPIA/DPA signed, Vault Transit erasure on the real Vault, external pentest report",
+        (
+            "tests/test_ops_sbom_license_audit.py",
+            "tests/test_ops_sbom_export.py",
+            "tests/test_ops_pdp_compliance.py",
+            "tests/test_privacy_db.py",
+        ),
+        "DPIA/DPA signed, Vault Transit erasure on the real Vault, external pentest report, the release SBOMs "
+        "(`python -m app.ops.sbom_export`) archived with the release build",
     ),
     "GATE-10": GatePlan(
-        ("tests/test_ops_pitr_tombstones.py",), "a Patroni strict-quorum failover and a post-PITR tombstone drill"
+        ("tests/test_ops_pitr_tombstones.py", "tests/test_ops_dr_drill_db.py"),
+        "a Patroni strict-quorum failover and a post-PITR tombstone drill (`python -m app.ops.dr_drill reapply`) "
+        "on a real point-in-time restore of the production-like cluster",
     ),
 }
 

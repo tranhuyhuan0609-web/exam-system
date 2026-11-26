@@ -4,20 +4,23 @@ This module runs inside the API/worker process and must never import SymPy. Ever
 expression is evaluated in a fresh child process, ``python -I sympy_sandbox_worker.py``,
 with a wall-clock timeout, a minimal environment and no shell.
 
-Fail-closed rules: a missing worker file, a non-Linux platform (no ``resource`` limits),
-a timeout, a non-zero exit, a kill by signal (rlimit) or unreadable output all produce an
-error result. There is no in-process evaluation path of any kind.
+Fail-closed rules: a missing worker file, an unsupported platform (only Linux, with POSIX
+rlimits, and Windows, with a Job Object of the same caps, are supported), a timeout, a
+non-zero exit, a kill by signal (rlimit) or by the Job Object, or unreadable output all
+produce an error result. There is no in-process evaluation path of any kind.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 WORKER_PATH = Path(__file__).resolve().with_name("sympy_sandbox_worker.py")
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -25,6 +28,10 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 MAX_EXPR_LEN = 500
 MAX_WORKER_OUTPUT_CHARS = 4096
 WORKER_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+# Platforms where the worker can cap its own memory and CPU time (rlimits / Windows Job Object).
+SUPPORTED_PLATFORMS = frozenset({"linux", "win32"})
+# Windows exit codes of a worker the Job Object terminated (STATUS_QUOTA_EXCEEDED, ERROR_NOT_ENOUGH_QUOTA).
+WINDOWS_LIMIT_EXIT_CODES = frozenset({0xC0000044, 1816})
 
 # Error codes produced by the runner itself.
 SANDBOX_WORKER_UNAVAILABLE = "SANDBOX_WORKER_UNAVAILABLE"
@@ -71,6 +78,18 @@ def build_worker_command(worker_path: Path) -> list[str]:
     return [sys.executable, "-I", str(worker_path)]
 
 
+def _platform_spawn_kwargs() -> dict[str, Any]:
+    """Minimal environment and a neutral cwd. Windows needs SYSTEMROOT for the interpreter to start, nothing else."""
+    if sys.platform == "win32":
+        system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        return {
+            "env": {"SYSTEMROOT": system_root, "PYTHONUTF8": "1"},
+            "cwd": os.path.splitdrive(system_root)[0] + "\\",
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        }
+    return {"env": dict(WORKER_ENV), "cwd": "/", "start_new_session": True}
+
+
 def _parse_worker_output(stdout: str) -> SandboxResult:
     if not stdout or len(stdout) > MAX_WORKER_OUTPUT_CHARS:
         return SandboxResult.failure(SANDBOX_BAD_OUTPUT, "empty or oversized output")
@@ -102,7 +121,7 @@ def evaluate_expression(
     worker = worker_path or WORKER_PATH
     if not worker.is_file():
         return SandboxResult.failure(SANDBOX_WORKER_UNAVAILABLE, "worker file missing")
-    if sys.platform != "linux":
+    if sys.platform not in SUPPORTED_PLATFORMS:
         return SandboxResult.failure(SANDBOX_WORKER_UNAVAILABLE, f"unsupported platform {sys.platform}")
     if not isinstance(expr, str) or not expr.strip() or len(expr.strip()) > MAX_EXPR_LEN:
         return SandboxResult.failure(EXPR_LENGTH_EXCEEDED_OR_EMPTY)
@@ -114,11 +133,9 @@ def evaluate_expression(
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
-            env=dict(WORKER_ENV),
-            cwd="/",
             shell=False,
             close_fds=True,
-            start_new_session=True,
+            **_platform_spawn_kwargs(),
         )
     except subprocess.TimeoutExpired:
         # subprocess.run kills the child before re-raising.
@@ -129,6 +146,8 @@ def evaluate_expression(
     if proc.returncode < 0:
         # Killed by a signal, typically SIGXCPU (RLIMIT_CPU) or SIGKILL.
         return SandboxResult.failure(SANDBOX_RESOURCE_LIMIT, f"signal {-proc.returncode}")
+    if sys.platform == "win32" and (proc.returncode & 0xFFFFFFFF) in WINDOWS_LIMIT_EXIT_CODES:
+        return SandboxResult.failure(SANDBOX_RESOURCE_LIMIT, f"job object exit {proc.returncode & 0xFFFFFFFF:#x}")
     if proc.returncode != 0:
         return SandboxResult.failure(SANDBOX_WORKER_CRASHED, f"exit {proc.returncode}")
     return _parse_worker_output(proc.stdout)

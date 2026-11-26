@@ -17,8 +17,10 @@ Rules:
 - Parsing goes through ``parse_expr`` with a minimal global namespace whose
   ``__builtins__`` is empty. There is never a fallback to SymPy's generic string
   conversion: any failure is reported as an error result.
-- Without the POSIX ``resource`` module (or when not started with ``-I``) the worker
-  refuses to evaluate anything and reports ``SANDBOX_WORKER_UNAVAILABLE``.
+- Limits: POSIX ``RLIMIT_AS``/``RLIMIT_CPU`` on Linux; on Windows a Job Object with the same caps
+  (process memory 256 MB, user CPU 5 s, no child processes), enforced by the kernel. When neither can be
+  applied (or when not started with ``-I``) the worker refuses to evaluate anything and reports
+  ``SANDBOX_WORKER_UNAVAILABLE``.
 """
 
 from __future__ import annotations
@@ -84,12 +86,104 @@ def validate_expression(expr_raw: object) -> tuple[bool, dict[str, Any] | None, 
     return True, None, expr
 
 
+_JOB_HANDLE: Any = None  # kept open for the life of the process: closing it would lift the limits
+
+
+def _apply_windows_job_limits() -> bool:
+    """Windows: put this process in a fresh Job Object with the same caps as the POSIX rlimits.
+
+    The kernel enforces both: committed memory above ``MEMORY_LIMIT_BYTES`` fails the allocation (``MemoryError``)
+    and user CPU time above ``CPU_LIMIT_SECONDS`` terminates the process (the runner maps the exit code to
+    ``SANDBOX_RESOURCE_LIMIT``). Any API failure returns False, so the worker stays fail-closed (H-02).
+    """
+    global _JOB_HANDLE
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return False
+    windll = getattr(ctypes, "WinDLL", None)
+    if windll is None:
+        return False
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+        )]  # fmt: skip
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimits),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    job_object_limit_process_time = 0x00000002
+    job_object_limit_active_process = 0x00000008
+    job_object_limit_process_memory = 0x00000100
+    job_object_limit_die_on_unhandled_exception = 0x00000400
+    job_object_limit_kill_on_job_close = 0x00002000
+    job_object_extended_limit_information = 9
+
+    try:
+        kernel32 = windll("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return False
+        info = _ExtendedLimits()
+        info.BasicLimitInformation.LimitFlags = (
+            job_object_limit_process_time
+            | job_object_limit_active_process
+            | job_object_limit_process_memory
+            | job_object_limit_die_on_unhandled_exception
+            | job_object_limit_kill_on_job_close
+        )
+        info.BasicLimitInformation.PerProcessUserTimeLimit = CPU_LIMIT_SECONDS * 10_000_000  # 100 ns units
+        info.BasicLimitInformation.ActiveProcessLimit = 1  # the worker may not start any other process
+        info.ProcessMemoryLimit = MEMORY_LIMIT_BYTES
+        if not kernel32.SetInformationJobObject(
+            job, job_object_extended_limit_information, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            return False
+        if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+            return False
+    except (OSError, AttributeError, ValueError):
+        return False
+    _JOB_HANDLE = job
+    return True
+
+
 def apply_resource_limits() -> bool:
-    """Cap address space and CPU time of this process. False when not possible (non-POSIX)."""
+    """Cap memory and CPU time of this process: POSIX rlimits, or a Windows Job Object. False when neither works."""
     try:
         import resource
     except ImportError:
-        return False
+        return _apply_windows_job_limits() if sys.platform == "win32" else False
     try:
         # POSIX only: on Windows `import resource` fails above and the worker stays fail-closed (H-02).
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))  # type: ignore[attr-defined]

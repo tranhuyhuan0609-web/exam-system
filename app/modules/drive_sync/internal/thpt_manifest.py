@@ -194,6 +194,7 @@ _MATH_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
         "c5.b13",
     ),
     (("so gan dung", "sai so", "trung binh", "trung vi", "xu the trung tam", "mau so lieu"), "c5.b12"),
+    (("ba duong conic", "phuong trinh parabol", "elip", "hyperbol", "hypebol"), "c7.b21"),
     (("ham so bac hai", "parabol"), "c6.b15"),
     (("tam thuc bac hai", "dau cua ttb2", "quy ve phuong trinh bac hai", "pt quy ve b"), "c6.b16"),
     (("ham so",), "c6.b14"),
@@ -201,7 +202,7 @@ _MATH_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("vi tri tuong doi cua duong tron", "duong tron"), "c7.b20"),
     (("vi tri tuong doi", "goc va khoang cach", "khoang cach"), "c7.b19"),
     (("ba duong conic", "elip", "hyperbol", "parabol"), "c7.b21"),
-    (("nhi thuc newton",), "c8.b24"),
+    (("nhi thuc newton", "nhi thuc niuton"), "c8.b24"),
     (("hoan vi", "chinh hop", "to hop"), "c8.b23"),
     (("quy tac dem", "quy tac cong", "quy tac nhan"), "c8.b22"),
     (("xac suat", "khong gian mau", "bien co"), "c8.b25"),
@@ -303,8 +304,8 @@ _PHYS_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("khai quat", "lam quen voi vat li"), "c1.b1"),
     (("an toan", "sai so"), "c1.b2"),
     (("do thi dich chuyen", "toc do va van toc", "van toc"), "c2.b3"),
-    (("bien doi deu", "gia toc"), "c2.b4"),
     (("roi tu do",), "c2.b5"),
+    (("bien doi deu", "gia toc"), "c2.b4"),
     (("chuyen dong nem", "bi nem"), "c2.b6"),
     (("tong hop", "phan tich luc", "momen", "moment", "can bang"), "c3.b7"),
     (("dinh luat 1 newton", "dinh luat 2 newton", "dinh luat 3 newton", "newton"), "c3.b8"),
@@ -621,6 +622,15 @@ def classify_drive_item(
     code_path = f"{spec.taxonomy_root}.{node_code}" if node_code else spec.taxonomy_root
     dang_spec = extract_dang_spec(filename) or extract_dang_spec(folder_path)
     skill_slug = dang_spec[0] if dang_spec and node_code and ".b" in node_code else None
+    norm_ctx = strip_accents_lower(f"{folder_path} {filename}")
+    if code_path == "k12.math.toan_10.c6.b16":
+        if any(k in norm_ctx for k in ("quy ve phuong trinh", "pt quy ve", "chua can")):
+            skill_slug = "d2"
+        elif any(k in norm_ctx for k in ("tam thuc bac hai", "dau cua ttb2", "bat phuong trinh bac hai")):
+            skill_slug = "d1"
+    elif code_path == "k12.math.toan_10.c8.b25":
+        if "khong gian mau" in norm_ctx and not any(k in norm_ctx for k in ("bien co doi", "to hop")):
+            skill_slug = "d1"
     skill_code_path = f"{code_path}.{skill_slug}" if skill_slug else None
     return MappedDriveTarget(
         subject_key=spec.key,

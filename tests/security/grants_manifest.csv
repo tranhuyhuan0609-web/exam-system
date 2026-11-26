@@ -37,7 +37,12 @@ ulp_exam_session_rw,outbox_events,INSERT,
 ulp_exam_session_rw,outbox_events,SELECT,
 ulp_exam_session_rw,question_assets,SELECT,
 ulp_exam_session_rw,question_options,SELECT,
-ulp_exam_session_rw,question_stimuli,SELECT,
+ulp_exam_session_rw,question_stimuli,SELECT,body_json
+ulp_exam_session_rw,question_stimuli,SELECT,created_at
+ulp_exam_session_rw,question_stimuli,SELECT,id
+ulp_exam_session_rw,question_stimuli,SELECT,max_plays
+ulp_exam_session_rw,question_stimuli,SELECT,stimulus_type
+ulp_exam_session_rw,question_stimuli,SELECT,tenant_id
 ulp_exam_session_rw,question_versions,SELECT,
 ulp_exam_session_rw,questions,SELECT,
 ulp_exam_session_rw,response_revisions,INSERT,

@@ -6,7 +6,14 @@ from app import worker
 from app.modules.outbox.public import ConsumerRegistry, RelayStats
 from app.platform.tenancy import DbRole
 
-V113_LOOPS = ["v113_expiry_loop", "outbox_relay_loop", "v113_essay_loop", "v113_audit_loop", "v113_crawl_loop"]
+V113_LOOPS = [
+    "v113_expiry_loop",
+    "grading_fast_lane_loop",  # hybrid 2-phase submit: attempt.submitted / attempt.expired only
+    "outbox_relay_loop",
+    "v113_essay_loop",
+    "v113_audit_loop",
+    "v113_crawl_loop",
+]
 
 
 def names(loops) -> list[str]:

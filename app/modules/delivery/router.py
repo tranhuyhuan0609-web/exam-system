@@ -12,12 +12,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.contracts.delivery import SanitizedExamPaperContract
+from app.modules.delivery.internal.live_proctor import live_proctor_snapshot, resolve_proctor_scope
 from app.modules.delivery.internal.service import (
+    GRADING_MODE_OBJECTIVE_ONLY,
     AttemptRecord,
     DeliveryConflictError,
     DeliveryForbiddenError,
@@ -35,6 +37,7 @@ from app.platform.auth_context import (
 from app.platform.errors import PlatformErrorCode
 from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.pagination import resolve_correlation_id
+from app.platform.sse import SSE_HEADERS, poll_event_stream
 from app.platform.tenancy import DbRole, tenant_transaction
 
 router = APIRouter(prefix="/api/v1", tags=["delivery"])
@@ -73,8 +76,38 @@ class StartResponse(AttemptResponse):
     resumed: bool
 
 
+class SubmitReceiptResponse(BaseModel):
+    """Signed proof of the submission (HMAC-SHA256 over every field but `signature`, canonical JSON)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: str
+    attempt_id: uuid.UUID
+    tenant_id: uuid.UUID
+    membership_id: uuid.UUID
+    assessment_version_id: uuid.UUID
+    status: str
+    submitted_at: str  # exactly the signed string (UTC ISO 8601)
+    response_count: int
+    responses_sha256: str
+    signature: str
+
+
+class GradingPlanResponse(BaseModel):
+    """How the grade arrives after the submit (phase 2): poll `result_url` (the reveal policy decides visibility)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str  # OBJECTIVE_ONLY | HYBRID
+    objective_status: str  # QUEUED: the grading fast lane scores every deterministic item
+    essay_status: str  # QUEUED (AI rubric, then the teacher) | NOT_APPLICABLE
+    result_url: str
+
+
 class SubmitResponse(AttemptResponse):
     replayed: bool
+    receipt: SubmitReceiptResponse | None = None
+    grading: GradingPlanResponse | None = None
 
 
 class AttemptSummaryResponse(BaseModel):
@@ -261,4 +294,70 @@ async def post_submit(
             )
     except (DeliveryNotFoundError, DeliveryForbiddenError, DeliveryConflictError) as exc:
         return _service_error(exc, request, correlation_id)
-    return SubmitResponse(**_attempt_values(result.attempt), replayed=result.replayed)
+    receipt = result.receipt
+    signed = None if receipt is None else SubmitReceiptResponse(**receipt.signed_fields(), signature=receipt.signature)
+    return SubmitResponse(
+        **_attempt_values(result.attempt),
+        replayed=result.replayed,
+        receipt=signed,
+        grading=GradingPlanResponse(
+            mode=result.grading_mode,
+            objective_status="QUEUED",
+            essay_status="NOT_APPLICABLE" if result.grading_mode == GRADING_MODE_OBJECTIVE_ONLY else "QUEUED",
+            result_url=f"/api/v1/attempts/{result.attempt.id}/grade",
+        ),
+    )
+
+
+# --- live exam-room monitor (SSE) -------------------------------------------------------------------------------
+
+PROCTOR_STAFF_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN", "TEACHER"})
+PROCTOR_TENANT_WIDE_ROLES = frozenset({"ADMIN", "PLATFORM_ADMIN", "SUPER_ADMIN", "TENANT_ADMIN"})
+PROCTOR_POLL_SECONDS = 2.0
+PROCTOR_MAX_STREAM_SECONDS = 900.0  # then `reconnect`: the browser comes back with a fresh token check
+
+
+@router.get("/assessments/{assessment_id}/live-proctor/stream")
+async def get_live_proctor_stream(
+    assessment_id: uuid.UUID, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """`text/event-stream` of the paper's open (and just closed) sittings: event `snapshot` on every change.
+
+    Staff only; the owner, a tenant administrator, or a teacher of a class the paper was assigned to (their sittings
+    only). Each poll is its own short RLS transaction: no connection is held while the stream waits.
+    """
+    actor, correlation_id, err = _authenticate(request, credentials)
+    if err is not None:
+        return err
+    assert actor is not None
+    roles = {role.upper() for role in actor.roles}
+    if not roles & PROCTOR_STAFF_ROLES:
+        return _problem(PlatformErrorCode.FORBIDDEN, "only staff may watch an exam room", request, correlation_id)
+    tenant_wide = bool(roles & PROCTOR_TENANT_WIDE_ROLES)
+
+    async def load() -> dict[str, Any] | None:
+        async with tenant_transaction(
+            actor.tenant_id, role=DbRole.APP_RW, membership_id=actor.membership_id
+        ) as session:
+            scope = await resolve_proctor_scope(
+                session,
+                tenant_id=actor.tenant_id,
+                assessment_id=assessment_id,
+                membership_id=actor.membership_id,
+                tenant_wide=tenant_wide,
+            )
+            return None if scope is None else await live_proctor_snapshot(session, scope)
+
+    if await load() is None:  # checked before the stream opens, so a stranger gets a plain 404
+        return _problem(PlatformErrorCode.NOT_FOUND, "assessment not found", request, correlation_id)
+    return StreamingResponse(
+        poll_event_stream(
+            load,
+            event="snapshot",
+            is_disconnected=request.is_disconnected,
+            interval_seconds=PROCTOR_POLL_SECONDS,
+            max_seconds=PROCTOR_MAX_STREAM_SECONDS,
+        ),
+        media_type="text/event-stream",
+        headers={**SSE_HEADERS, "X-Correlation-Id": correlation_id},
+    )

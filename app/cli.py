@@ -34,6 +34,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,10 @@ from app.modules.privacy.public import (
     key_service,
 )
 from app.modules.quality.public import (
+    GATE_08_MIN_RATE,
+    SympyEvalReport,
+    evaluate_stored_expressions,
+    load_stored_expressions,
     run_content_gate_batch,
     run_flow2_batch_from_db,
     run_flow2_kafka_once,
@@ -82,7 +87,7 @@ from app.modules.taxonomy.public import get_node_by_code
 from app.ops.telegram_notify import send_telegram_message
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.passwords import hash_password, normalize_email, password_problem
-from app.platform.tenancy import DbRole, tenant_transaction
+from app.platform.tenancy import DbRole, active_tenant_ids, tenant_transaction
 from app.public_promotion import run_public_promotion
 
 
@@ -566,6 +571,36 @@ def _add_ops_parsers(sub: Any) -> None:
     sk.add_argument("--series", default="kntt,ctst,canh-dieu", help="comma list of: " + ", ".join(BOOK_SERIES))
     sk.add_argument("--json-out")
 
+    sl = sub.add_parser(
+        "seed-language",
+        help="GĐ 2A: language frameworks (EN_THPT, IELTS_ACADEMIC, TOEIC_LR), their packs and the FREE public "
+        "vocabulary decks (dry-run default)",
+    )
+    sl.add_argument("--apply", action="store_true", help="write to the database (default: dry-run, rolled back)")
+    sl.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    sl.add_argument("--json-out")
+
+    sh = sub.add_parser(
+        "seed-higher-ed",
+        help="ĐGNL HSA / V-ACT, ĐGTD TSA and Đại học đại cương: frameworks, scoring, topic trees, standard blueprint "
+        "templates and vertical packs (idempotent; dry-run default)",
+    )
+    sh.add_argument("--apply", action="store_true", help="write to the database (default: dry-run, rolled back)")
+    sh.add_argument("--dry-run", action="store_true", help="the default; kept for explicitness")
+    sh.add_argument("--json-out")
+
+    es = sub.add_parser(
+        "eval-sympy",
+        help="GATE-08: replay the stored solver expressions through the isolated SymPy sandbox and report the "
+        "verification rate (read-only; Linux rlimits or a Windows Job Object)",
+    )
+    es.add_argument("--tenant", help="slug of one school (default: every ACTIVE tenant)")
+    es.add_argument("--limit", type=int, default=5000, help="stored expressions read per tenant")
+    es.add_argument("--concurrency", type=int, default=4, help="sandbox processes at once")
+    es.add_argument("--min-rate", type=Decimal, default=GATE_08_MIN_RATE, help="pass mark (default: 0.95)")
+    es.add_argument("--show-outcomes", action="store_true", help="list every expression's outcome in the JSON")
+    es.add_argument("--json-out")
+
     ra = sub.add_parser(
         "revive-archived",
         help="ARCHIVED draft questions back to DRAFT for Flow 2 / Flow 3, filed under the canonical tree (dry-run)",
@@ -689,6 +724,134 @@ def _parse_grades(raw: str | None) -> list[int] | None:
     if not grades or min(grades) < 1 or max(grades) > 12:
         raise ValueError(f"grades must be within 1-12, got {raw!r}")
     return sorted(grades)
+
+
+async def _run_seed_language(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    from app.modules.flashcards.public import seed_public_vocab_decks
+    from app.modules.frameworks.public import seed_language_frameworks_and_scoring
+    from app.modules.vertical_packs.public import seed_language_vertical_packs
+
+    report: dict[str, Any] = {"mode": "apply" if args.apply else "dry-run"}
+    try:
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            frameworks = await seed_language_frameworks_and_scoring(session)
+            report["frameworks"] = {f.code: [v.subject_code for v in f.versions] for f in frameworks}
+            packs = await seed_language_vertical_packs(session)
+            report["packs_registered"] = [p.code for p in packs]
+            report["vocabulary_decks"] = await seed_public_vocab_decks(session)
+            if not args.apply:
+                raise _DryRunRollback(report)
+    except _DryRunRollback as dry:
+        report = dry.report
+    _emit(report, args.json_out)
+    return 0
+
+
+async def seed_higher_ed(session: Any, packs: Sequence[Any] | None = None) -> dict[str, Any]:
+    """Idempotently seed the academic packs (`app.domain.packs`: ĐGNL HSA / V-ACT, ĐGTD TSA, Đại học đại cương) in the
+    system tenant: topic tree (taxonomy), frameworks + scoring + standard blueprint templates (frameworks), and the
+    vertical pack (enabled when first registered; an administrator's later choice is kept). Returns the report."""
+    from app.domain.packs import ACADEMIC_PACKS
+    from app.modules.frameworks.public import seed_academic_pack_frameworks
+    from app.modules.taxonomy.public import create_taxonomy_node, get_node_by_code
+    from app.modules.vertical_packs.public import list_vertical_packs, register_vertical_pack
+
+    registered = {p.code for p in await list_vertical_packs(session)}
+    report: dict[str, Any] = {}
+    for pack in packs or ACADEMIC_PACKS:
+        created_nodes = 0
+        ids: dict[str, uuid.UUID] = {}
+        for node in pack.topics:
+            found = await get_node_by_code(session, code=node.code, tenant_id=SYSTEM_PUBLIC_TENANT_ID)
+            if found is None:
+                record, _version = await create_taxonomy_node(
+                    session,
+                    tenant_id=SYSTEM_PUBLIC_TENANT_ID,
+                    node_type=node.node_type,
+                    code=node.code,
+                    name=node.name,
+                    visibility_scope="SYSTEM_PUBLIC",
+                    parent_id=ids.get(node.parent_code) if node.parent_code else None,
+                )
+                ids[node.code] = record.id
+                created_nodes += 1
+            else:
+                ids[node.code] = found.id
+        framework, templates = await seed_academic_pack_frameworks(
+            session, pack, template_tenant_id=SYSTEM_PUBLIC_TENANT_ID
+        )
+        pack_created = pack.code not in registered
+        if pack_created:
+            await register_vertical_pack(
+                session,
+                code=pack.code,
+                name=pack.name,
+                taxonomy_root_prefix=pack.taxonomy_root_prefix,
+                assessment_framework_code=pack.framework_code,
+                scoring_policy_code=pack.scoring_code,
+                is_enabled=True,
+                extra_manifest=dict(pack.extra_manifest),
+            )
+            registered.add(pack.code)
+        report[pack.code] = {
+            "framework": framework.code,
+            "subjects": [v.subject_code for v in framework.versions if v.version_code == pack.version_code],
+            "topics": {"total": len(pack.topics), "created": created_nodes},
+            "blueprint_templates": {
+                "total": len(templates),
+                "created": sum(1 for t in templates if t.created),
+            },
+            "vertical_pack_created": pack_created,
+        }
+    return report
+
+
+async def _run_seed_higher_ed(args: argparse.Namespace) -> int:
+    if args.apply and args.dry_run:
+        print("Error: --apply and --dry-run exclude each other.", file=sys.stderr)
+        return 2
+    report: dict[str, Any] = {"mode": "apply" if args.apply else "dry-run"}
+    try:
+        async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+            report["packs"] = await seed_higher_ed(session)
+            if not args.apply:
+                raise _DryRunRollback(report)
+    except _DryRunRollback as dry:
+        report = dry.report
+    _emit(report, args.json_out)
+    return 0
+
+
+async def _run_eval_sympy(args: argparse.Namespace) -> int:
+    """Exit 0: rate >= --min-rate; 1: below it (or nothing to check); 2: bad input or no usable sandbox."""
+    if args.limit < 1 or args.concurrency < 1 or not (Decimal(0) < args.min_rate <= Decimal(1)):
+        print("Error: --limit and --concurrency must be >= 1, --min-rate in (0, 1].", file=sys.stderr)
+        return 2
+    if args.tenant:
+        tenant_id = await _tenant_id_by_slug(args.tenant)
+        if tenant_id is None:
+            print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
+            return 2
+        tenant_ids = [tenant_id]
+    else:
+        tenant_ids = await active_tenant_ids()
+    report = SympyEvalReport(platform=sys.platform)
+    for tenant_id in tenant_ids:
+        try:
+            async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as session:
+                items = await load_stored_expressions(session, limit=args.limit)
+                raise _DryRunRollback({"items": items})  # read-only: never commit
+        except _DryRunRollback as done:
+            items = done.report["items"]
+        await evaluate_stored_expressions(items, concurrency=args.concurrency, report=report)
+    out = {"tenants": len(tenant_ids), **report.as_dict(args.min_rate, with_outcomes=args.show_outcomes)}
+    _emit(out, args.json_out)
+    if report.sandbox_unavailable:
+        return 2
+    return 0 if report.meets(args.min_rate) else 1
 
 
 async def _run_seed_k12(args: argparse.Namespace) -> int:
@@ -837,6 +1000,12 @@ def _run_ops(args: argparse.Namespace) -> int:
                 return await _run_promote_public(args)
             if args.command == "seed-k12":
                 return await _run_seed_k12(args)
+            if args.command == "seed-language":
+                return await _run_seed_language(args)
+            if args.command == "seed-higher-ed":
+                return await _run_seed_higher_ed(args)
+            if args.command == "eval-sympy":
+                return await _run_eval_sympy(args)
             if args.command == "revive-archived":
                 return await _run_revive_archived(args)
             if args.command == "publish-public-papers":
@@ -1006,6 +1175,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in (
         "run-nightly-harvest", "pilot-preflight", "ingest-thpt", "run-flow2-repair", "run-content-gate",
         "promote-public", "seed-k12", "revive-archived", "publish-public-papers", "reindex-search",
+        "seed-language", "seed-higher-ed", "eval-sympy",
     ):  # fmt: skip
         return _run_ops(args)
     password = args.password

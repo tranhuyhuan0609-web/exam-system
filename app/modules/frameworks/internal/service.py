@@ -131,6 +131,7 @@ def _serialize_sections(sections: tuple[SectionSpecContract, ...]) -> list[dict[
             "item_type": sec.item_type.value,
             "question_count": sec.question_count,
             "points_per_question": str(sec.points_per_question),
+            **({"allowed_item_types": [t.value for t in sec.allowed_item_types]} if sec.allowed_item_types else {}),
         }
         for sec in sections
     ]
@@ -530,3 +531,186 @@ async def validate_blueprint_and_shortage(
         errors=errors,
         shortage_report=report,
     )
+
+
+async def seed_language_frameworks_and_scoring(session: AsyncSession) -> tuple[AssessmentFrameworkView, ...]:
+    """Idempotently seed the GĐ 2A language frameworks (EN_THPT, IELTS_ACADEMIC, TOEIC_LR) and their scoring rules."""
+    from app.modules.frameworks.internal.language import (
+        LANGUAGE_FRAMEWORKS,
+        LANGUAGE_SCORING_RULES,
+        LANGUAGE_VERSION_CODE,
+    )
+
+    views = []
+    for code, (name, specs) in LANGUAGE_FRAMEWORKS.items():
+        views.append(
+            await create_assessment_framework(
+                session, code=code, name=name, version_code=LANGUAGE_VERSION_CODE, versions=specs
+            )
+        )
+    for scoring_code, rules in LANGUAGE_SCORING_RULES.items():
+        await session.execute(
+            pg_insert(ScoringSchemeVersion)
+            .values(code=scoring_code, rules_json=rules)
+            .on_conflict_do_update(index_elements=["code"], set_={"rules_json": rules})
+        )
+    return tuple(views)
+
+
+# --- academic packs (ĐGNL / ĐGTD, Đại học đại cương) & the public catalogue ------------------------------------------
+
+
+@dataclass(frozen=True)
+class BlueprintTemplateResult:
+    blueprint: BlueprintView
+    created: bool
+
+
+async def upsert_blueprint_template(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    framework_code: str,
+    name: str,
+    subject_code: str,
+    duration_seconds: int,
+    total_points: Decimal,
+    sections: tuple[SectionSpecContract, ...],
+    matrix_cells: tuple[BlueprintMatrixCell, ...],
+    version_code: str,
+) -> BlueprintTemplateResult:
+    """Idempotent `create_blueprint`: one blueprint per (tenant, framework, name); a rerun refreshes its rules."""
+    normalized_fw = framework_code.strip().upper()
+    fw_row = (
+        await session.execute(select(AssessmentFramework).where(AssessmentFramework.code == normalized_fw))
+    ).scalar_one_or_none()
+    if fw_row is None:
+        raise FrameworkNotFoundError(f"Assessment framework '{normalized_fw}' not found")
+    existing = (
+        await session.execute(
+            select(Blueprint).where(
+                Blueprint.tenant_id == tenant_id, Blueprint.framework_id == fw_row.id, Blueprint.name == name.strip()
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        view = await create_blueprint(
+            session,
+            tenant_id=tenant_id,
+            framework_code=normalized_fw,
+            name=name,
+            subject_code=subject_code,
+            duration_seconds=duration_seconds,
+            total_points=total_points,
+            sections=sections,
+            matrix_cells=matrix_cells,
+            version_code=version_code,
+        )
+        return BlueprintTemplateResult(view, created=True)
+    existing.rules_json = {
+        "framework_code": fw_row.code,
+        "version_code": version_code,
+        "subject_code": subject_code.strip().upper(),
+        "sections": _serialize_sections(sections),
+        "matrix_cells": _serialize_matrix(matrix_cells),
+    }
+    existing.duration_seconds = duration_seconds
+    existing.total_points = Decimal(str(total_points)).quantize(Decimal("0.01"))
+    await session.flush()
+    return BlueprintTemplateResult(_blueprint_row_to_view(existing, framework_code=fw_row.code), created=False)
+
+
+async def seed_academic_pack_frameworks(
+    session: AsyncSession, pack: Any, *, template_tenant_id: uuid.UUID
+) -> tuple[AssessmentFrameworkView, tuple[BlueprintTemplateResult, ...]]:
+    """Idempotently seed one `app.domain.packs.AcademicPack`: framework + subject versions, scoring rules, and its
+    standard blueprint matrices as templates of `template_tenant_id` (the system tenant: schools copy them)."""
+    from app.domain.packs.model import build_matrix_cells
+
+    view = await create_assessment_framework(
+        session,
+        code=pack.framework_code,
+        name=pack.framework_name,
+        version_code=pack.version_code,
+        versions=pack.frameworks,
+    )
+    rules = dict(pack.scoring_rules)
+    await session.execute(
+        pg_insert(ScoringSchemeVersion)
+        .values(code=pack.scoring_code, rules_json=rules)
+        .on_conflict_do_update(index_elements=["code"], set_={"rules_json": rules})
+    )
+    templates = []
+    for template in pack.blueprints:
+        spec = pack.framework(template.subject_code)
+        templates.append(
+            await upsert_blueprint_template(
+                session,
+                tenant_id=template_tenant_id,
+                framework_code=pack.framework_code,
+                name=template.name,
+                subject_code=spec.subject_code,
+                duration_seconds=spec.duration_seconds,
+                total_points=spec.total_points,
+                sections=spec.sections,
+                matrix_cells=build_matrix_cells(spec, template.topics_by_section, template.level_mix),
+                version_code=pack.version_code,
+            )
+        )
+    return view, tuple(templates)
+
+
+async def _framework_views(session: AsyncSession, rows: list[AssessmentFramework]) -> list[AssessmentFrameworkView]:
+    if not rows:
+        return []
+    versions = (
+        await session.execute(
+            select(FrameworkVersion)
+            .where(FrameworkVersion.framework_id.in_([r.id for r in rows]))
+            .order_by(FrameworkVersion.version_code.asc(), FrameworkVersion.subject_code.asc())
+        )
+    ).scalars().all()
+    by_fw: dict[uuid.UUID, list[FrameworkVersionView]] = {}
+    for v in versions:
+        by_fw.setdefault(v.framework_id, []).append(_version_row_to_view(v))
+    return [
+        AssessmentFrameworkView(
+            id=r.id, code=r.code, name=r.name, created_at=r.created_at, versions=tuple(by_fw.get(r.id, ()))
+        )
+        for r in rows
+    ]
+
+
+async def list_assessment_frameworks(
+    session: AsyncSession, *, code_prefix: str | None = None
+) -> tuple[AssessmentFrameworkView, ...]:
+    """Every framework (a global catalogue: structure only, never a question), optionally by code prefix."""
+    stmt = select(AssessmentFramework).order_by(AssessmentFramework.code.asc())
+    if code_prefix and code_prefix.strip():
+        stmt = stmt.where(AssessmentFramework.code.startswith(code_prefix.strip().upper(), autoescape=True))
+    return tuple(await _framework_views(session, list((await session.execute(stmt)).scalars().all())))
+
+
+async def get_assessment_framework(session: AsyncSession, code: str) -> AssessmentFrameworkView | None:
+    row = (
+        await session.execute(select(AssessmentFramework).where(AssessmentFramework.code == code.strip().upper()))
+    ).scalar_one_or_none()
+    views = await _framework_views(session, [row] if row is not None else [])
+    return views[0] if views else None
+
+
+async def list_blueprint_templates(session: AsyncSession, framework_code: str) -> tuple[BlueprintView, ...]:
+    """The blueprints of the caller's tenant for a framework (run in the system tenant: the standard templates)."""
+    fw = (
+        await session.execute(
+            select(AssessmentFramework).where(AssessmentFramework.code == framework_code.strip().upper())
+        )
+    ).scalar_one_or_none()
+    if fw is None:
+        return ()
+    rows = (
+        await session.execute(
+            select(Blueprint).where(Blueprint.framework_id == fw.id).order_by(Blueprint.name.asc())
+        )
+    ).scalars().all()
+    return tuple(_blueprint_row_to_view(r, framework_code=fw.code) for r in rows)

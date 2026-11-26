@@ -74,9 +74,13 @@ def test_the_listings_show_real_ids_to_each_role_and_only_their_own_classes(clie
     other = client.get("/api/v1/assignments", params={"class_id": str(uuid.uuid4())}, headers=learner)
     assert other.status_code == 200 and other.json() == []
 
-    papers = client.get("/api/v1/assessments", headers=learner).json()
+    # The demo paper is the teacher's own (TEACHER_PRIVATE, pilot RBAC): it is listed for its owner; a learner reaches
+    # it only through the class assignment above, never through the paper catalog.
+    papers = client.get("/api/v1/assessments", headers=teacher).json()
     assert [p["id"] for p in papers] == [ids["assessment_id"]]
     assert papers[0]["current_version_id"] == ids["assessment_version_id"]
+    assert papers[0]["visibility_scope"] == "TEACHER_PRIVATE"
+    assert client.get("/api/v1/assessments", headers=learner).json() == []
     assert client.get("/api/v1/assessments", params={"publication_status": "DRAFT"}, headers=learner).status_code == 403
     assert client.get("/api/v1/assessments", params={"publication_status": "DRAFT"}, headers=teacher).json() == []
 

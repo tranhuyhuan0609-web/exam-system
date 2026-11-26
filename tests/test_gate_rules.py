@@ -685,6 +685,155 @@ def test_physics_flattened_notation_and_incomplete_stems_are_blocked() -> None:
     assert "FLATTENED_SCIENTIFIC_NOTATION" in codes(snap(stem_json={"text": r"Gia tốc $g = 9{,}8 m/s2$."}))
 
 
+def test_ocr_debris_placeholder_options_and_unreadable_rubric_are_blocked() -> None:
+    # Literal OCR escaped newline debris (\nin, \ntrang, ...) & mangled Vietnamese OCR words
+    ocr_bad = snap(
+        item_type="ESSAY",
+        options_json=(),
+        option_row_keys=(),
+        stem_json={"text": r"Tim {2q}*2 biét rele $= 0,1,2,...\nin 2 4$ suy ra $7a\ntrang 37$"},
+        answer_schema={"rubric": "Đáp số chi tiết.", "max_points": 0.25},
+    )
+    assert "BROKEN_ESCAPE" in codes(ocr_bad)
+    # Valid LaTeX `\not`, `\neq`, `\notin`, `\nabla` must NOT trigger BROKEN_ESCAPE
+    valid_n = snap(stem_json={"text": r"Cho $x \notin \mathbb{Q}$, $x \neq 0$, $\vec{F} = -\nabla U$. Chọn câu đúng?"})
+    assert "BROKEN_ESCAPE" not in codes(valid_n)
+
+    # Ellipsis placeholder in stem (`f(x) = ...`), empty subparts (`Tính: a) ;b)`), and placeholder/bare A..D options
+    assert "MISSING_FORMULA_HOLE" in codes(
+        snap(stem_json={"text": r"Với giá trị nào của $k$ thì hàm số $f(x)=\dots$ có giá trị lớn nhất bằng $M$?"})
+    )
+    assert "MISSING_FORMULA_HOLE" in codes(
+        snap(
+            item_type="ESSAY",
+            options_json=(),
+            option_row_keys=(),
+            stem_json={"text": "Tính: a) ;b)"},
+            answer_schema={"rubric": "Đáp số đúng.", "max_points": 0.25},
+        )
+    )
+    assert "MISSING_FORMULA_HOLE" in codes(
+        snap(
+            stem_json={"text": "Hàm số đạt giá trị lớn nhất là"},
+            options_json=tuple({"key": k, "text": f"${k}$"} for k in "ABCD"),
+        )
+    )
+    assert "MISSING_FORMULA_HOLE" in codes(
+        snap(
+            stem_json={"text": "Hàm số đạt giá trị lớn nhất là"},
+            options_json=tuple({"key": k, "text": rf"${k}\;\dots$"} for k in "ABCD"),
+        )
+    )
+    # Bare A..D options WITH an attached figure (diagram/BBT image) are allowed
+    fig_id = uuid.uuid4()
+    assert "MISSING_FORMULA_HOLE" not in codes(
+        snap(
+            stem_json={
+                "text": "Bảng biến thiên của hàm số $y = -x^2 + 2x - 1$ là:",
+                "media": [{"asset_id": str(fig_id)}],
+            },
+            options_json=tuple({"key": k, "text": k} for k in "ABCD"),
+            asset_ids=frozenset({fig_id}),
+        ),
+        asset_probes={fig_id: AssetProbe(200, 150)},
+    )
+    # Rubric admitting unreadable question must block publish
+    bad_rub = snap(
+        item_type="ESSAY",
+        options_json=(),
+        option_row_keys=(),
+        stem_json={"text": "Tính giá trị biểu thức $A$."},
+        answer_schema={"rubric": "Không đủ dữ liệu (câu hỏi không hiển thị) để chấm.", "max_points": 0.25},
+    )
+    assert "ESSAY_RUBRIC_PLACEHOLDER" in codes(bad_rub)
+    bad_extract_rub = snap(
+        item_type="ESSAY",
+        options_json=(),
+        option_row_keys=(),
+        stem_json={"text": "Tính đạo hàm của hàm số $y = x^2 e^{-2x}$."},
+        answer_schema={"rubric": "Không thể trích xuất đề bài và hình vẽ vì không có dữ liệu ảnh.", "max_points": 0.25},
+    )
+    assert "ESSAY_RUBRIC_PLACEHOLDER" in codes(bad_extract_rub)
+
+    # Valid Hooke's law physics rubric containing "không áp dụng được" must NOT false-positive
+    hooke_ok = snap(
+        item_type="ESSAY",
+        options_json=(),
+        option_row_keys=(),
+        stem_json={
+            "text": "Áp dụng định luật Hooke khi vật $2{,}1\\text{ N}$ như hình.",
+            "media": [{"asset_id": str(fig_id)}],
+        },
+        asset_ids=frozenset({fig_id}),
+        answer_schema={
+            "rubric": "Lò xo đã vượt quá giới hạn đàn hồi nên không áp dụng được định luật Hooke.",
+            "max_points": 0.25,
+        },
+    )
+    assert "ESSAY_RUBRIC_PLACEHOLDER" not in codes(hooke_ok, asset_probes={fig_id: AssetProbe(200, 150)})
+
+    # Hình A..D / Đồ thị A..D options without attached image must block publish; with image is allowed
+    assert "MISSING_REQUIRED_FIGURE" in codes(
+        snap(
+            stem_json={"text": "Hình nào sau đây là đồ thị hàm số $y = |\\sin x|$?"},
+            options_json=tuple({"key": k, "text": f"Hình {k}"} for k in "ABCD"),
+        )
+    )
+    assert "MISSING_REQUIRED_FIGURE" not in codes(
+        snap(
+            stem_json={
+                "text": "Hình nào sau đây là đồ thị hàm số $y = |\\sin x|$?",
+                "media": [{"asset_id": str(fig_id)}],
+            },
+            options_json=tuple({"key": k, "text": f"Hình {k}"} for k in "ABCD"),
+            asset_ids=frozenset({fig_id}),
+        ),
+        asset_probes={fig_id: AssetProbe(200, 150)},
+    )
+
+    # CLUSTER_TRUE_FALSE with inline essay subparts `a) ...` and no T/F cue must be blocked
+    essay_cluster = snap(
+        item_type="CLUSTER_TRUE_FALSE",
+        stem_json={
+            "text": (
+                "Cho $\\tan \\alpha - \\cot \\alpha = 3$. Tính giá trị các biểu thức sau:\n\n"
+                "a) $A = \\tan^2 \\alpha + \\cot^2 \\alpha$"
+            )
+        },
+        options_json=tuple(
+            {"key": k, "text": txt}
+            for k, txt in zip("abcd", ["6 giờ", "10 giờ", "12 giờ", "8 giờ"], strict=True)
+        ),
+        option_row_keys=("a", "b", "c", "d"),
+        answer_schema={"statements": [{"key": k, "is_true": True} for k in "abcd"]},
+    )
+    assert "CLUSTER_IS_ESSAY_SUBPARTS" in codes(essay_cluster)
+
+    # Valid LaTeX exponents ($2^{2x}$) and existential quantifier ($\exists$) must NOT trigger BROKEN_ESCAPE
+    assert "BROKEN_ESCAPE" not in codes(
+        snap(stem_json={"text": "Giải phương trình $2^{2x} = 16$ với $\\exists x \\in \\mathbb{R}$."})
+    )
+    assert "BROKEN_ESCAPE" in codes(snap(stem_json={"text": "Tìm {2q}*2 biết r = 0."}))
+
+    # Sketch/circuit drawing tasks are caught as DRAWING_TASK
+    assert "DRAWING_TASK" in codes(
+        snap(
+            item_type="ESSAY",
+            options_json=(),
+            option_row_keys=(),
+            stem_json={"text": "Vẽ phác đường đặc trưng I-U của vật dẫn."},
+        )
+    )
+    assert "DRAWING_TASK" in codes(
+        snap(
+            item_type="ESSAY",
+            options_json=(),
+            option_row_keys=(),
+            stem_json={"text": "Tìm hiểu và vẽ sơ đồ mạch điện trong đèn pin."},
+        )
+    )
+
+
 
 
 

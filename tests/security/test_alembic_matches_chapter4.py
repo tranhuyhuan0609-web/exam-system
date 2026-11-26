@@ -189,7 +189,7 @@ def test_chapter4_spec_extracts_exact_123_tables_and_views(migrated_audit_state:
     assert spec.security_views == EXPECTED_CHAPTER4_SECURITY_VIEWS
     assert spec.ddl_partitions == {"audit_events_2026_11", "audit_events_default", "response_revisions_default"}
     assert len(spec.manifest_objects) == 57  # +content_items, content_versions: SEO P1 search indexer
-    assert len(spec.manifest_grants) == 224  # +28 SEO P0 answer guard, +33 SEO P1 search indexer
+    assert len(spec.manifest_grants) == 229  # +28 SEO P0 guard, +33 SEO P1 indexer, +5 GĐ 2A stimuli by column
 
 
 def test_reconciler_catches_rls_initplan_role_partition_view_and_grant_regressions(migrated_audit_state: Any) -> None:

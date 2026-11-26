@@ -133,7 +133,8 @@ def test_track_1_end_to_end_author_assemble_sit_autosave_submit_grade_release_ap
     paper = _create_assessment(client, world)
     assembled = _assemble(client, world, paper["id"], seed=2025)
     assert assembled.status_code == 200, assembled.text
-    published = client.post(f"/api/v1/assessments/{paper['id']}/publish", headers=_author(world))
+    # publishing a paper with no owner is an author/admin act (pilot RBAC); the teacher grades it below
+    published = client.post(f"/api/v1/assessments/{paper['id']}/publish", headers=_bank_author(world))
     assert published.status_code == 200, published.text
 
     # C05: the student starts and reads the paper

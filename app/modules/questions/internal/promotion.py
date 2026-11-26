@@ -37,7 +37,10 @@ PROMOTION_PREFIX = "SYS-"
 MARKER = "PROMOTED_FROM"
 PROMOTABLE_RIGHTS = ("OWNED", "ALLOWED_DERIVATIVE")
 # answer_schema keys a visitor may read (the rubric of an essay and the scoring are not answers)
-PUBLIC_ANSWER_KEYS = ("correct_option", "statements", "value", "drag_drop_answers")
+PUBLIC_ANSWER_KEYS = (
+    "correct_option", "statements", "value", "drag_drop_answers",
+    "correct_options", "blanks", "pairs", "order",  # GĐ 2A language items
+)  # fmt: skip
 MAX_SOLUTION_CHARS = 4000
 
 STAGED_NEW = "CREATE"
@@ -486,6 +489,26 @@ async def get_public_answer(session: AsyncSession, version_id: uuid.UUID) -> Pub
     if row is None:
         return None
     return public_answer_of(dict(row.answer_schema or {}), dict(row.rationale_json or {}))
+
+
+async def get_public_answers(session: AsyncSession, version_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, PublicAnswer]:
+    """`get_public_answer` for several system versions in one query (a lesson's practice list): {version id: answer},
+    a version without a public answer is absent."""
+    ids = list(dict.fromkeys(version_ids))
+    if not ids:
+        return {}
+    rows = await session.scalars(
+        select(QuestionVersionAnswer).where(
+            QuestionVersionAnswer.question_version_id.in_(ids),
+            QuestionVersionAnswer.tenant_id == SYSTEM_PUBLIC_TENANT_ID,
+        )
+    )
+    found: dict[uuid.UUID, PublicAnswer] = {}
+    for row in rows:
+        answer = public_answer_of(dict(row.answer_schema or {}), dict(row.rationale_json or {}))
+        if answer is not None:
+            found[row.question_version_id] = answer
+    return found
 
 
 async def guard_question_version_ids(session: AsyncSession, *, stable_code: str) -> set[uuid.UUID]:

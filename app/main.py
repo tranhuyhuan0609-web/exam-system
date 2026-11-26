@@ -44,6 +44,7 @@ from app.modules.generation.router import router as generation_router
 from app.modules.gradebook.router import router as gradebook_router
 from app.modules.grading.router import router as grading_router
 from app.modules.ingestion.router import router as ingestion_router
+from app.modules.ingestion.router import stream_router as ingestion_stream_router
 from app.modules.knowledge_graph.router import router as knowledge_graph_router
 from app.modules.layout.router import router as layout_router
 from app.modules.learning_path.router import router as learning_path_router
@@ -66,6 +67,13 @@ from app.modules.teacher_copilot.router import router as teacher_copilot_router
 from app.modules.tutor.router import router as tutor_router
 from app.modules.vertical_packs.router import router as vertical_packs_router
 from app.platform.branding import BRAND_NAME, BRAND_SEO_DESCRIPTION
+from app.platform.edge import EdgeConfig, EdgeLimits, EdgeSecurityMiddleware
+from app.platform.http_security import build_security_headers
+from app.platform.sliding_window import (
+    MemorySlidingWindowLimiter,
+    RedisSlidingWindowLimiter,
+    SlidingWindowLimiter,
+)
 
 settings = get_settings()
 # PII keys: the process-wide default stays in memory (dev, tests) unless KEY_SERVICE_BACKEND names a durable one.
@@ -139,6 +147,33 @@ app = FastAPI(
     openapi_url="/openapi.json" if is_dev else None,
 )
 app.add_middleware(CSRFProtectMiddleware)
+
+
+def _edge_limiter() -> SlidingWindowLimiter | None:
+    """EDGE_RATE_LIMIT_BACKEND: "" means off in dev/test and Redis elsewhere (with a per-worker memory fallback)."""
+    backend = settings.edge_rate_limit_backend.strip().lower() or ("off" if is_dev else "redis")
+    if backend == "off":
+        return None
+    if backend == "memory":
+        return MemorySlidingWindowLimiter()
+    return RedisSlidingWindowLimiter(settings.redis_url, fallback=MemorySlidingWindowLimiter())
+
+
+# Added last = outermost: a refused request never reaches CSRF, a route or the database; every response (429s and
+# CSRF 403s included) carries the security headers. HSTS only where the API is served over HTTPS.
+app.add_middleware(
+    EdgeSecurityMiddleware,
+    config=EdgeConfig(
+        security_headers=build_security_headers(hsts_enabled=not is_dev) if settings.security_headers_enabled else {},
+        limiter=_edge_limiter(),
+        limits=EdgeLimits(
+            anonymous_per_window=settings.edge_rate_limit_anonymous_per_minute,
+            authenticated_per_window=settings.edge_rate_limit_authenticated_per_minute,
+            window_seconds=60.0,
+        ),
+        trusted_proxies=settings.trusted_proxies,
+    ),
+)
 # Local storage only: question figures and 2-page PDF previews are public; uploads and pages are never mounted.
 if settings.storage_backend == "local":
     _figures = Path(settings.data_dir) / "media" / "figures"
@@ -155,6 +190,7 @@ for _module_router in (
     curriculum_router,
     assets_router,
     ingestion_router,
+    ingestion_stream_router,
     config_router,
     access_router,
     privacy_router,

@@ -235,6 +235,9 @@ class SolveResult:
     # the expression of the chosen solve, kept only when the sandbox reproduced its number (`numeric_check == MATCH`):
     # the gate can check it again against the stored key without another AI call
     numeric_expression: str | None = None
+    # the same expression when the sandbox did NOT reproduce the number (MISMATCH or UNVERIFIED:*): never trusted by the
+    # gate, kept only so the GATE-08 measurement (`app.cli eval-sympy`) counts every checked solve, not just the matches
+    numeric_expression_attempted: str | None = None
     needs_review: bool = False  # the key is the AI's and not safe to publish unseen: a teacher should confirm it
 
     @property
@@ -295,8 +298,43 @@ def _strip_accents(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
 
+_TOPIC_FILLER_WORDS = frozenset({"dang", "cua", "cac", "bai", "toan"})
+_TOPIC_SYNONYMS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (
+        frozenset({"min", "max", "gtln", "gtnn"}),
+        frozenset({"gtln", "gtnn", "min", "max", "gia", "tri", "lon", "nho", "nhat"}),
+    ),
+    (frozenset({"lon", "nhat"}), frozenset({"gtln", "gtnn", "min", "max"})),
+    (frozenset({"nho", "nhat"}), frozenset({"gtln", "gtnn", "min", "max"})),
+    (frozenset({"newton", "niuton"}), frozenset({"newton", "niuton"})),
+)
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.split(r"[^a-z0-9]+", _strip_accents(text).lower()) if len(w) >= 3}
+
+
+def _topic_vocab(node: TaxonomyHint) -> set[str]:
+    vocab = _words(" ".join((node.name, node.code.replace("_", " "), *node.aliases))) - _TOPIC_FILLER_WORDS
+    expanded = set(vocab)
+    for triggers, additions in _TOPIC_SYNONYMS:
+        if vocab & triggers:
+            expanded.update(additions)
+    return expanded
+
+
+def _score_topic_nodes(stem_text: str, nodes: Sequence[TaxonomyHint]) -> list[tuple[float, TaxonomyHint]]:
+    stem = _words(stem_text) - _TOPIC_FILLER_WORDS
+    scored: list[tuple[float, TaxonomyHint]] = []
+    for node in nodes:
+        vocab = _topic_vocab(node)
+        if not vocab:
+            continue
+        overlap = len(stem & vocab)
+        if overlap:
+            scored.append((overlap / len(vocab), node))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    return scored
 
 
 def normalize_numeric(value: Any) -> str | None:
@@ -414,14 +452,7 @@ def clear_keyword_topic(stem_text: str, nodes: Sequence[TaxonomyHint]) -> Taxono
     """The single node of `nodes` (or the only node) the stem's words point to without a tie, else None."""
     if len(nodes) == 1:
         return nodes[0]
-    stem = _words(stem_text)
-    scored: list[tuple[float, TaxonomyHint]] = []
-    for node in nodes:
-        vocab = _words(" ".join((node.name, node.code.replace("_", " "), *node.aliases)))
-        overlap = len(stem & vocab) if vocab else 0
-        if overlap:
-            scored.append((overlap / len(vocab), node))
-    scored.sort(key=lambda s: s[0], reverse=True)
+    scored = _score_topic_nodes(stem_text, nodes)
     if not scored or (len(scored) > 1 and scored[1][0] >= scored[0][0]):
         return None
     return scored[0][1]
@@ -475,19 +506,8 @@ def build_classify_prompt(req: SolveRequest) -> str:
 
 def keyword_topic(stem_text: str, nodes: Sequence[TaxonomyHint]) -> TaxonomyHint | None:
     """The node whose name / code / aliases share the most words with the stem (None when none shares one)."""
-    stem = _words(stem_text)
-    best: tuple[float, TaxonomyHint] | None = None
-    for node in nodes:
-        vocab = _words(" ".join((node.name, node.code.replace("_", " "), *node.aliases)))
-        if not vocab:
-            continue
-        overlap = len(stem & vocab)
-        if overlap == 0:
-            continue
-        score = overlap / len(vocab)
-        if best is None or score > best[0]:
-            best = (score, node)
-    return None if best is None else best[1]
+    scored = _score_topic_nodes(stem_text, nodes)
+    return None if not scored else scored[0][1]
 
 
 # LaTeX commands that start with a letter JSON also reads as an escape (`\frac` is form feed + "rac"): always LaTeX.
@@ -1010,11 +1030,28 @@ _MISSING_FORMULA_HOLE_RE = re.compile(
     r"|\b(?:t́m|dăy|th́|Hăy|măn)\b"
     r"|\b(?:nghịch\s+biến\s+trên|đồng\s+biến\s+trên|đồng\s+biến\s+trên\s+và"
     r"|nghịch\s+biến\s+trên\s+và|tại\s+điểm|hàm\s+số\s+bằng|độ\s+dài\s+đoạn"
-    r"|thỏa\s+mãn\s+thì)\s*[.,;]?\s*$)",
+    r"|thỏa\s+mãn\s+thì)\s*[.,;]?\s*$"
+    r"|[fg]\s*\(\s*[xt]\s*\)\s*=\s*(?:\\l?dots|\\cdots|\.\.\.|…)"
+    r"|=\s*(?:\\l?dots|\\cdots|\.\.\.|…)(?:\s|$|[.,;?!])"
+    r"|^\s*(?:Khai\s+triển\s+biểu\s+thức|Tìm\s+\S.*?\bđể)\s*\$?\s*(?:\\l?dots|\\cdots|\.\.\.|…)\s*\$?\s*$"
+    r"|^\s*(?:Tính|Tìm|Giải|Cho|Rút\s+gọn)\s*:?\s*(?:[a-d]\)\s*[;,]?\s*)+$)",
     re.IGNORECASE,
 )
 
 
+_VALID_LATEX_N_CMDS = frozenset({
+    "ne", "neq", "ni", "notin", "not", "nu", "nabla", "natural", "neg", "newline",
+    "nexists", "ngeq", "ngeqq", "nleqslant", "nless", "ngtr", "nmid", "nparallel",
+    "nsim", "ncong", "nsubseteq", "nsupseteq", "normalsize", "noindent",
+    "nolimits", "nonumber", "notag", "nrightarrow", "nleftarrow", "nLeftrightarrow",
+    "nRightarrow", "nLeftarrow", "ntriangleleft", "ntriangleright", "nwarrow",
+    "nearrow", "num",
+})
+_LITERAL_BSLASH_N_WORD_RE = re.compile(r"(?<!\\)\\n([A-Za-z]{2,})")
+_OCR_GIBBERISH_RE = re.compile(
+    r"(?:\b(?:bi[ée]t|todn|toén|téng|duge|huong\s+din)\b|\{[0-9]q\}\*2|¥[a-z=])",
+    re.IGNORECASE,
+)
 _GLUED_TRIG_NO_MATH_RE = re.compile(r"\b[A-Za-z]*(?:sin|cos|tan|cot)[A-Z]\b")
 _UNFORMATTED_POWER_RE = re.compile(r"[yfgh](?:\([xt]\))?\s*=\s*[-+−\s\d]*[xt][2-9]\b")
 _EMPTY_SUBITEM_RE = re.compile(r"(?m)^\s*[a-dA-D]\s*[).]\s*[.,;:?!]*\s*$")
@@ -1028,6 +1065,14 @@ _INCOMPLETE_COLON_STEM_RE = re.compile(
 )
 
 
+def has_ocr_or_escape_artefacts(text: str) -> bool:
+    """True when text contains corrupted literal `\\n<word>` OCR fragments or garbled Vietnamese OCR tokens."""
+    t = text or ""
+    if _OCR_GIBBERISH_RE.search(t):
+        return True
+    return any(("n" + m.group(1)) not in _VALID_LATEX_N_CMDS for m in _LITERAL_BSLASH_N_WORD_RE.finditer(t))
+
+
 def text_layer_artefacts(text: str) -> bool:
     """True when the text layer fell apart (`_TEXT_LAYER_ARTEFACT_RE`, stacked fraction dumps, or un-delimited trig)."""
     t = text or ""
@@ -1037,6 +1082,7 @@ def text_layer_artefacts(text: str) -> bool:
         or _DROPPED_MID_FORMULA_SENSITIVE_RE.search(t)
         or _INCOMPLETE_COLON_STEM_RE.search(t.strip())
         or _EMPTY_SUBITEM_RE.search(t)
+        or has_ocr_or_escape_artefacts(t)
     ):
         return True
     if re.search(r"(?:^|\s)\d(?:[ \t]+\d){2,}(?:[ \t]*$|\r?\n)", t):
@@ -1746,6 +1792,8 @@ class AiSolver:
             solved = (
                 schema.get("correct_option") or schema.get("statements") or schema.get("value") or schema.get("rubric")
             )
+        raw_expression = parsed.get("numeric_expression") if parsed is not None else None
+        expression = raw_expression.strip() if isinstance(raw_expression, str) and raw_expression.strip() else None
         return SolveResult(
             answer_schema=schema,
             solved_answer=solved,
@@ -1756,11 +1804,8 @@ class AiSolver:
             topic_source=topic_source,
             provider=provider,
             numeric_check=numeric_check,
-            numeric_expression=(
-                str(parsed["numeric_expression"]).strip()
-                if numeric_check == "MATCH" and parsed is not None and isinstance(parsed.get("numeric_expression"), str)
-                else None
-            ),
+            numeric_expression=expression if numeric_check == "MATCH" else None,
+            numeric_expression_attempted=expression if numeric_check not in (None, "MATCH") else None,
             answer_conflict=conflict,
             unresolved_reason=unresolved,
             warnings=tuple(warnings),

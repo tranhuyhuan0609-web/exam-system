@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         list_vertical_packs,
         register_vertical_pack,
         resolve_localized_ui_label,
+        seed_language_vertical_packs,
         upsert_locale_bundle,
     )
     from app.modules.vertical_packs.router import router
@@ -40,6 +41,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "list_vertical_packs": ("app.modules.vertical_packs.internal.service", "list_vertical_packs"),
     "register_vertical_pack": ("app.modules.vertical_packs.internal.service", "register_vertical_pack"),
     "resolve_localized_ui_label": ("app.modules.vertical_packs.internal.service", "resolve_localized_ui_label"),
+    "seed_language_vertical_packs": ("app.modules.vertical_packs.internal.service", "seed_language_vertical_packs"),
     "upsert_locale_bundle": ("app.modules.vertical_packs.internal.service", "upsert_locale_bundle"),
     "router": ("app.modules.vertical_packs.router", "router"),
 }
@@ -61,6 +63,7 @@ __all__ = [
     "resolve_localized_label",
     "resolve_localized_ui_label",
     "router",
+    "seed_language_vertical_packs",
     "upsert_locale_bundle",
 ]
 

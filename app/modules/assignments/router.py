@@ -31,6 +31,7 @@ from app.modules.assignments.internal.service import (
     update_assignment,
 )
 from app.modules.classes.public import ClassroomPolicyError
+from app.modules.delivery.public import prewarm_paper
 from app.platform.auth_context import (
     ActorContext,
     AuthTokenError,
@@ -303,6 +304,8 @@ async def create_assignment_endpoint(
             extensions={"policy_code": exc.code},
         )
 
+    # handing out a paper: warm the locked structure so the whole class opening it at once hits the cache
+    await prewarm_paper(auth.tenant_id, payload.assessment_version_id)
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content=jsonable_encoder(_serialize_assignment(created)),

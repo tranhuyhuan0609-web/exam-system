@@ -1691,3 +1691,113 @@ def test_telegram_notify_and_scheduled_harvest_helpers() -> None:
     )
     assert "4650" in report and "+50" in report and "40/40 file (100%)" in report and "worker=ON" in report
 
+    import sys
+    from pathlib import Path
+
+    from scripts.scheduled_harvest import _ensure_stdio_for_pythonw, hidden_python_executable
+
+    tmp_dir = Path("logs/_pytest_pyw")
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        fake_py = tmp_dir / "python.exe"
+        fake_py.write_bytes(b"")
+        fake_pyw = tmp_dir / "pythonw.exe"
+        fake_pyw.write_bytes(b"")
+        resolved = hidden_python_executable(str(fake_py))
+        if sys.platform == "win32":
+            assert Path(resolved).name.lower() == "pythonw.exe"
+        log_f = tmp_dir / "out.log"
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            sys.stdout = None  # type: ignore[assignment]
+            sys.stderr = None  # type: ignore[assignment]
+            _ensure_stdio_for_pythonw(log_f)
+            assert sys.stdout is not None and sys.stderr is not None
+        finally:
+            if sys.stdout not in (None, orig_out):
+                sys.stdout.close()
+            sys.stdout, sys.stderr = orig_out, orig_err
+    finally:
+        for p in tmp_dir.glob("*"):
+            p.unlink(missing_ok=True)
+        tmp_dir.rmdir()
+
+
+def test_drive_manifest_parabol_niuton_roi_tu_do_and_gtln_keyword_matching() -> None:
+    from app.infrastructure.ai_solver import TaxonomyHint, keyword_topic
+    from app.modules.drive_sync.internal.thpt_manifest import THPT_PRIORITY_ROOTS, classify_drive_item
+
+    m10 = THPT_PRIORITY_ROOTS["MATH_10"]
+    t_parabol = classify_drive_item(
+        m10,
+        folder_path="/MATH_10/Chương 7",
+        filename="Bài 04_Dạng 04_Phương trình parabol_GV.pdf",
+        mime_type="application/pdf",
+    )
+    assert t_parabol.taxonomy_code_path == "k12.math.toan_10.c7.b21"
+
+    t_niuton = classify_drive_item(
+        m10,
+        folder_path="/MATH_10/CHƯƠNG VIII ĐẠI SỐ TỔ HỢP",
+        filename="Tổ-24-Đợt-1-CHƯƠNG VIII-ĐẠI SỐ TỔ HỢP-TOÁN 10-CTST-BÀI 3-NHỊ THỨC NIUTON.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert t_niuton.taxonomy_code_path == "k12.math.toan_10.c8.b24"
+
+    p10 = THPT_PRIORITY_ROOTS["PHYS_10"]
+    t_roi = classify_drive_item(
+        p10,
+        folder_path="/PHYS_10",
+        filename="CHỦ ĐỀ 11 - THỰC HÀNH ĐO GIA TỐC RƠI TỰ DO - GV.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert t_roi.taxonomy_code_path == "k12.physics.vat_li_10.c2.b5"
+
+    # GTLN / GTNN stems must pick `Dạng 5: Tập giá trị, min max...` rather than `Dạng 6: Đồ thị...`
+    d5 = TaxonomyHint(
+        uuid.uuid4(),
+        "k12.math.toan_11.c1.b3.d5",
+        "Dạng 5: Tập giá trị, min max của hàm số lượng giác",
+        (),
+        "k12.math.toan_11.c1.b3.d5",
+    )
+    d6 = TaxonomyHint(
+        uuid.uuid4(),
+        "k12.math.toan_11.c1.b3.d6",
+        "Dạng 6: Đồ thị của hàm số lượng giác",
+        (),
+        "k12.math.toan_11.c1.b3.d6",
+    )
+    picked = keyword_topic(
+        "Giá trị nhỏ nhất của hàm số $y = \\sin x \\sqrt{\\cos x} + \\cos x \\sqrt{\\sin x}$ là",
+        (d6, d5),
+    )
+    assert picked == d5
+
+    # Bài 03 (Dấu tam thức bậc hai) vs Bài 04 (PT quy về PT bậc hai) must map to c6.b16.d1 vs c6.b16.d2 cleanly
+    spec10 = THPT_PRIORITY_ROOTS["MATH_10"]
+    t_bpt = classify_drive_item(
+        spec10,
+        folder_path="/MATH_10/Chương 6. Hàm số, đồ thị và ứng dụng/Bài 03. Dấu của tam thức bậc hai",
+        filename="Bài 03_Dạng 02_Bất phương trình bậc hai một ẩn_GV.pdf",
+        mime_type="application/pdf",
+    )
+    assert t_bpt.skill_code_path == "k12.math.toan_10.c6.b16.d1"
+
+    t_ptcan = classify_drive_item(
+        spec10,
+        folder_path="/MATH_10/Chương 6. Hàm số, đồ thị và ứng dụng/Bài 04. Phương trình quy về phương trình bậc hai",
+        filename="Bài 04_Dạng 01_Phương trình chứa căn_GV.pdf",
+        mime_type="application/pdf",
+    )
+    assert t_ptcan.skill_code_path == "k12.math.toan_10.c6.b16.d2"
+
+    t_kgm = classify_drive_item(
+        spec10,
+        folder_path="/MATH_10/Chương 9. Tính xác suất theo định nghĩa cổ điển/Bài 01. Không gian mẫu và biến cố",
+        filename="Bài 01_Dạng 02_Không gian mẫu_GV.pdf",
+        mime_type="application/pdf",
+    )
+    assert t_kgm.skill_code_path == "k12.math.toan_10.c8.b25.d1"
+
+

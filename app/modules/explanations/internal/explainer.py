@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from fractions import Fraction
 
-from app.modules.quality.public import ALLOWED_SYMPY_NAMES
-
 # --- AST pre-filter limits -------------------------------------------------------------------------------------
 MAX_SNIPPET_LENGTH = 500  # mirrors the worker's MAX_EXPR_LEN
 MAX_AST_NODES = 120
@@ -253,6 +251,10 @@ def validate_sympy_snippet(code: str) -> None:
     positional arguments, ``+ - * / **`` and unary ``+ -``. Everything else raises ``UnsafeSandboxSnippetError``.
     A snippet that passes still has to go through the isolated worker (guardrail H-02).
     """
+    # Imported here, not at module level: `quality.public` loads the quality DB services, and this pure validator is
+    # part of the explanations facade that must stay importable without any ORM model (PEP 562 lazy exports).
+    from app.modules.quality.public import ALLOWED_SYMPY_NAMES
+
     if not isinstance(code, str):
         raise UnsafeSandboxSnippetError("SymPy snippet must be a string")
     if not code.strip():

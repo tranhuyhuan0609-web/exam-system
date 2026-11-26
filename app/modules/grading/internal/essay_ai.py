@@ -25,7 +25,7 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -34,6 +34,7 @@ from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.events import EventEnvelopeContract
+from app.contracts.scoring import IELTS_BAND_MAX, round_ielts_band
 from app.infrastructure.ai_solver import AiProviderError, AiSolver
 from app.modules.grading.internal.models import Grade, GradingDetail
 from app.modules.grading.internal.service import ATTEMPT_GRADED_EVENT
@@ -78,6 +79,8 @@ class EssayItem:
     solution: str | None
     student_answer: str
     max_points: Decimal
+    # IELTS Writing (GĐ 2A): {"scale": "IELTS_BAND", "task": "TASK_1" | "TASK_2", "traits": ["TA", ...]}
+    rubric_traits: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +97,8 @@ class EssayScore:
     feedback: str
     reference_solution: str | None
     status: str = RUBRIC_GRADED  # or REQUIRES_MANUAL_GRADING
+    # extra fields of the grading detail: band, trait_bands, corrections, band_tips, word_count (IELTS Writing)
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
 
 def round_points(value: Any, maximum: Decimal) -> Decimal:
@@ -170,6 +175,7 @@ async def load_essay_work(session: AsyncSession, grade_id: uuid.UUID) -> EssayWo
                 stem_text="",  # filled by `attach_question_texts` (the bank is read by the API role, not the grader)
                 rubric=str(schema.get("rubric") or ""),
                 solution=None,
+                rubric_traits=_traits_of(schema),
                 student_answer=_essay_text(responses.get(str(qv))),
                 max_points=Decimal(str(detail["max_points"])),
             )
@@ -211,6 +217,7 @@ async def attach_question_texts(session: AsyncSession, work: EssayWork) -> Essay
                 item,
                 stem_text=stems.get(item.question_version_id, ""),
                 rubric=item.rubric or str(schema.get("rubric") or ""),
+                rubric_traits=item.rubric_traits or _traits_of(schema),
                 solution=str(steps) if isinstance(steps, str) and steps.strip() else None,
             )
         )
@@ -222,7 +229,11 @@ async def score_essays(solver: AiSolver, work: EssayWork) -> list[EssayScore]:
     Raises `AiProviderError` when the model gave no usable grade, so the caller retries later."""
     scores: dict[str, EssayScore] = {}
     to_ask: list[EssayItem] = []
+    by_traits: list[EssayItem] = []
     for item in work.items:
+        if item.student_answer and item.rubric_traits:
+            by_traits.append(item)
+            continue
         if not item.student_answer:
             scores[item.question_version_id] = EssayScore(
                 item.question_version_id, Decimal("0.00"), "Học sinh không làm bài.", item.solution
@@ -259,6 +270,8 @@ async def score_essays(solver: AiSolver, work: EssayWork) -> list[EssayScore]:
                 str(g.get("feedback") or "").strip(),
                 str(reference).strip() if isinstance(reference, str) and reference.strip() else item.solution,
             )
+    if by_traits:
+        scores.update(await score_by_traits(solver, by_traits, attempt_id=work.attempt_id))
     return [scores[i.question_version_id] for i in work.items]
 
 
@@ -297,6 +310,7 @@ async def apply_rubric_grades(
                 "status": score.status,
                 "rubric_feedback": score.feedback,
                 **({"reference_solution": score.reference_solution} if score.reference_solution else {}),
+                **dict(score.extra),
                 "graded_by_ai": score.status == RUBRIC_GRADED,
             }
         )
@@ -404,3 +418,136 @@ async def grade_pending_essays_once(
             tries.pop(item.grade_id, None)
             written += new_id is not None
     return written
+
+
+# --- IELTS Writing by rubric traits (GĐ 2A) --------------------------------------------------------------------------
+
+IELTS_TRAITS = {
+    "TA": "Task Achievement (Task 1) / Task Response (Task 2)",
+    "CC": "Coherence and Cohesion",
+    "LR": "Lexical Resource",
+    "GRA": "Grammatical Range and Accuracy",
+}
+IELTS_MIN_WORDS = {"TASK_1": 150, "TASK_2": 250}
+MAX_CORRECTIONS = 30
+MAX_TIPS = 8
+_HALF = Decimal("0.5")
+
+TRAITS_PROMPT = """You are a certified IELTS Writing examiner. Grade EACH essay below (JSON) with the public IELTS
+Writing band descriptors, one band per criterion in "traits" (0.0-9.0, step 0.5): {trait_names}.
+- "task": TASK_1 (report on a chart/process, at least 150 words) or TASK_2 (argument essay, at least 250 words);
+  "word_count" is given: an essay under the minimum is penalised in TA as the descriptors say.
+- "corrections": the most important sentence-level errors, at most {max_corrections}: {{"original": "...",
+  "corrected": "...", "error_type": "GRAMMAR|VOCABULARY|SPELLING|PUNCTUATION|COHESION|TASK", "explanation": "..."}}.
+  "explanation" in Vietnamese, the sentences in English.
+- "band_tips": up to {max_tips} concrete ways to reach the next band, in Vietnamese.
+- "feedback": a short overall comment in Vietnamese.
+Return ONLY JSON: {{"essays": [{{"item": <number>, "traits": {{"TA": 6.5, ...}}, "feedback": "...",
+"corrections": [...], "band_tips": ["..."]}}, ...]}}
+Essays: {items}"""
+
+
+def _traits_of(schema: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    raw = schema.get("rubric_traits")
+    return dict(raw) if isinstance(raw, Mapping) and raw.get("scale") == "IELTS_BAND" else None
+
+
+def trait_names(rubric_traits: Mapping[str, Any]) -> list[str]:
+    names = rubric_traits.get("traits") or list(IELTS_TRAITS)
+    return [str(n).upper() for n in names if str(n).upper() in IELTS_TRAITS] or list(IELTS_TRAITS)
+
+
+def half_band(value: Any) -> Decimal | None:
+    """A criterion band on the 0.5 grid within 0.0..9.0, or None when the model gave no number."""
+    try:
+        raw = Decimal(str(value).replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return None
+    if not raw.is_finite():
+        return None
+    band = (raw / _HALF).quantize(Decimal(1), ROUND_HALF_UP) * _HALF
+    return min(IELTS_BAND_MAX, max(Decimal("0"), band)).quantize(Decimal("0.0"))
+
+
+def band_to_points(band: Decimal, maximum: Decimal) -> Decimal:
+    """The item's points for a band: maximum x band / 9, to 0.01 (a Task 2 worth 2.00 at band 6.5 earns 1.44)."""
+    return min(maximum, (maximum * band / IELTS_BAND_MAX).quantize(_TWO, ROUND_HALF_UP))
+
+
+def _short(value: Any, limit: int = 500) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _corrections(raw: Any) -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    for c in raw if isinstance(raw, list) else []:
+        if isinstance(c, Mapping) and _short(c.get("original")) and _short(c.get("corrected")):
+            found.append({k: _short(c.get(k)) for k in ("original", "corrected", "error_type", "explanation")})
+        if len(found) >= MAX_CORRECTIONS:
+            break
+    return found
+
+
+async def score_by_traits(
+    solver: AiSolver, items: Sequence[EssayItem], *, attempt_id: uuid.UUID
+) -> dict[str, EssayScore]:
+    """One AI call for the IELTS essays of an attempt: a band per criterion, the overall band (their mean rounded the
+    IELTS way), the item's points (band / 9 of its maximum), sentence corrections and tips to reach the next band.
+    Raises `AiProviderError` when a criterion is missing, so the worker retries (then hands it to the teacher)."""
+    payload = []
+    for n, item in enumerate(items, start=1):
+        traits = item.rubric_traits or {}
+        payload.append(
+            {
+                "item": n,
+                "task": str(traits.get("task") or "TASK_2").upper(),
+                "question": item.stem_text,
+                "rubric": item.rubric,
+                "word_count": len(item.student_answer.split()),
+                "essay": item.student_answer,
+            }
+        )
+    names = sorted({name for item in items for name in trait_names(item.rubric_traits or {})})
+    prompt = TRAITS_PROMPT.format(
+        trait_names=", ".join(f"{k} = {IELTS_TRAITS[k]}" for k in names),
+        max_corrections=MAX_CORRECTIONS,
+        max_tips=MAX_TIPS,
+        items=json.dumps(payload, ensure_ascii=False),
+    )
+    parsed, _provider = await solver.ask_json(prompt)
+    by_number: dict[int, Mapping[str, Any]] = {}
+    for g in parsed.get("essays") or []:
+        try:
+            by_number[int(g["item"])] = g
+        except (KeyError, TypeError, ValueError):
+            continue
+    scores: dict[str, EssayScore] = {}
+    for n, item in enumerate(items, start=1):
+        g = by_number.get(n)
+        raw_traits = g.get("traits") if g is not None else None
+        if not isinstance(raw_traits, Mapping):
+            raise AiProviderError(f"the model did not grade IELTS essay {n} of attempt {attempt_id}")
+        bands: dict[str, str] = {}
+        for name in trait_names(item.rubric_traits or {}):
+            band = half_band(raw_traits.get(name))
+            if band is None:
+                raise AiProviderError(f"the model gave no {name} band for IELTS essay {n} of attempt {attempt_id}")
+            bands[name] = str(band)
+        overall = round_ielts_band(sum(Decimal(b) for b in bands.values()) / len(bands))
+        task = str((item.rubric_traits or {}).get("task") or "TASK_2").upper()
+        tips = [_short(t, 300) for t in (g.get("band_tips") or []) if _short(t)][:MAX_TIPS]
+        scores[item.question_version_id] = EssayScore(
+            item.question_version_id,
+            band_to_points(overall, item.max_points),
+            _short(g.get("feedback"), 2000),
+            item.solution,
+            extra={
+                "band": str(overall),
+                "trait_bands": bands,
+                "corrections": _corrections(g.get("corrections")),
+                "band_tips": tips,
+                "word_count": len(item.student_answer.split()),
+                "min_words": IELTS_MIN_WORDS.get(task),
+            },
+        )
+    return scores

@@ -28,6 +28,7 @@ class PlatformErrorCode(StrEnum):
     DAILY_AI_BUDGET_EXCEEDED = "DAILY_AI_BUDGET_EXCEEDED"
     RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED"
     VALIDATION_ERROR = "VALIDATION_ERROR"
+    VIRUS_SCAN_UNAVAILABLE = "VIRUS_SCAN_UNAVAILABLE"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -48,6 +49,7 @@ _ERROR_HTTP_SPEC: dict[PlatformErrorCode, tuple[int, str]] = {
     PlatformErrorCode.DAILY_AI_BUDGET_EXCEEDED: (429, "Tenant Daily AI Budget Exceeded"),
     PlatformErrorCode.RATE_LIMIT_EXCEEDED: (429, "Rate Limit Exceeded"),
     PlatformErrorCode.VALIDATION_ERROR: (422, "Validation Failed"),
+    PlatformErrorCode.VIRUS_SCAN_UNAVAILABLE: (503, "Virus Scan Unavailable"),
     PlatformErrorCode.INTERNAL_ERROR: (500, "Internal Server Error"),
 }
 

@@ -10,6 +10,16 @@ Design constraints:
   with `set_config('app.current_tenant_id', :tid, true)` where applicable).
 - Obeys `.importlinter` contract `ops-is-offline-tooling` (uses only stdlib, `sqlalchemy`,
   `app.config`, and `app.platform.rls.LEGACY_TABLES` — never `app.modules.*` or `app.legacy_schema`).
+  The row-by-row check (`--phase post`, Pha 4 runbook step 3) also uses the backfill's own id / slug / text
+  normalisation helpers (`app.ops.run_backfill`): it derives exactly what the backfill wrote, never a drifting copy.
+
+Row-by-row reconciliation (`row_reconciliation` in the post report; any failure fails the phase):
+- every `exams` row -> its paper (`assessments.id` = the backfill's deterministic id): title as written, and the set of
+  its questions (`LEG-<question id>` stable codes of `exam_questions`) equal to the questions of `assessment_items`;
+- every `library_documents` row -> its content item (by the backfill's slug): version 1 with the same title and the
+  same body markdown (NFC-normalised), and its stored file (`storage_key` -> `assets.object_key`) with the same
+  SHA-256 when V1 recorded a checksum.
+A V1 row the backfill skipped by design (an exam without a title) is a failure too: dropping the table would lose it.
 """
 
 from __future__ import annotations
@@ -685,6 +695,243 @@ async def run_pre_phase(conn: AsyncConnection) -> dict[str, Any]:
     }
 
 
+# --- row-by-row reconciliation (exams, library_documents) ----------------------------------------------------------
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+ROW_FAILURE_SAMPLE_LIMIT = 50
+
+
+def expected_exam_target(tenant_id: str, exam_id: Any) -> dict[str, str]:
+    """The ids the backfill gives a V1 exam (`run_backfill._run_assessments_stage`)."""
+    from app.ops.run_backfill import _det_uuid
+
+    lid = str(exam_id)
+    return {
+        "assessment_id": str(_det_uuid(f"{tenant_id}:assessment", lid)),
+        "assessment_version_id": str(_det_uuid(f"{tenant_id}:assessment_ver", f"{lid}:1")),
+    }
+
+
+def expected_document_target(doc_id: Any, title: Any, markdown: Any) -> dict[str, str]:
+    """What the backfill writes for a V1 library document (`run_backfill._run_content_stage`)."""
+    from app.ops.run_backfill import _normalize_unicode_preserve_case, _to_slug
+
+    return {
+        "slug": _to_slug(f"leg-doc-{doc_id}-{title or ''}", f"leg-doc-{doc_id}"),
+        "title": str(title or f"Document {doc_id}")[:500],
+        "markdown": _normalize_unicode_preserve_case(str(markdown or title or "")),
+    }
+
+
+def compare_exam_row(
+    *,
+    exam_id: Any,
+    legacy_title: Any,
+    legacy_question_codes: set[str],
+    target: dict[str, Any] | None,
+) -> list[str]:
+    """Problems of one V1 exam against its paper (empty list = reconciled). `target`: title + question codes."""
+    if not legacy_title or not str(legacy_title).strip():
+        return ["NOT_MIGRATED_EMPTY_TITLE"]
+    if target is None:
+        return ["ASSESSMENT_MISSING"]
+    problems = []
+    if target["title"] != str(legacy_title)[:500]:
+        problems.append("TITLE_MISMATCH")
+    missing = legacy_question_codes - target["question_codes"]
+    extra = target["question_codes"] - legacy_question_codes
+    if missing:
+        problems.append(f"QUESTIONS_MISSING:{len(missing)}")
+    if extra:
+        problems.append(f"QUESTIONS_EXTRA:{len(extra)}")
+    return problems
+
+
+def compare_document_row(
+    *,
+    expected: dict[str, str],
+    legacy_storage_key: Any,
+    legacy_checksum: Any,
+    target: dict[str, Any] | None,
+) -> list[str]:
+    """Problems of one V1 library document against its content item (empty list = reconciled)."""
+    if target is None:
+        return ["CONTENT_ITEM_MISSING"]
+    problems = []
+    if target.get("version_title") is None:
+        return ["CONTENT_VERSION_MISSING"]
+    if target["version_title"] != expected["title"]:
+        problems.append("TITLE_MISMATCH")
+    if target.get("markdown") != expected["markdown"]:
+        problems.append("BODY_MISMATCH")
+    if legacy_storage_key and str(legacy_storage_key).strip():
+        if target.get("asset_sha256") is None:
+            problems.append("RAW_FILE_MISSING")
+        else:
+            checksum = str(legacy_checksum or "").strip().lower()
+            if _SHA256_RE.fullmatch(checksum) and target["asset_sha256"].lower() != checksum:
+                problems.append("RAW_FILE_CHECKSUM_MISMATCH")
+    return problems
+
+
+def _row_summary(table: str, checked: int, failures: list[dict[str, Any]], present: bool) -> dict[str, Any]:
+    return {
+        "table": table,
+        "present": present,
+        "checked": checked,
+        "reconciled": checked - len(failures),
+        "failed": len(failures),
+        "failures": failures[:ROW_FAILURE_SAMPLE_LIMIT],
+        "passed": not failures,
+    }
+
+
+async def reconcile_legacy_exams(conn: AsyncConnection, tenant_id: str, existing: set[str]) -> dict[str, Any]:
+    if "exams" not in existing:
+        return _row_summary("exams", 0, [], present=False)
+    codes_by_exam: dict[str, set[str]] = {}
+    if "exam_questions" in existing:
+        for exam_id, question_id in (
+            await conn.execute(text("SELECT exam_id, question_id FROM exam_questions"))
+        ).fetchall():
+            codes_by_exam.setdefault(str(exam_id), set()).add(f"LEG-{question_id}")
+    failures: list[dict[str, Any]] = []
+    rows = (await conn.execute(text("SELECT id, title FROM exams ORDER BY id"))).fetchall()
+    for exam_id, title in rows:
+        ids = expected_exam_target(tenant_id, exam_id)
+        found = (
+            await conn.execute(
+                text("SELECT title FROM assessments WHERE id = CAST(:a AS uuid) AND tenant_id = CAST(:t AS uuid)"),
+                {"a": ids["assessment_id"], "t": tenant_id},
+            )
+        ).first()
+        target = None
+        if found is not None:
+            v113_codes = (
+                await conn.execute(
+                    text(
+                        "SELECT q.stable_code FROM assessment_items i "
+                        "JOIN question_versions v ON v.id = i.question_version_id "
+                        "JOIN questions q ON q.id = v.question_id "
+                        "WHERE i.assessment_version_id = CAST(:v AS uuid)"
+                    ),
+                    {"v": ids["assessment_version_id"]},
+                )
+            ).scalars()
+            target = {"title": found[0], "question_codes": set(v113_codes)}
+        problems = compare_exam_row(
+            exam_id=exam_id,
+            legacy_title=title,
+            legacy_question_codes=codes_by_exam.get(str(exam_id), set()),
+            target=target,
+        )
+        if problems:
+            failures.append({"legacy_id": str(exam_id), "assessment_id": ids["assessment_id"], "problems": problems})
+    return _row_summary("exams", len(rows), failures, present=True)
+
+
+async def reconcile_legacy_documents(conn: AsyncConnection, tenant_id: str, existing: set[str]) -> dict[str, Any]:
+    if "library_documents" not in existing:
+        return _row_summary("library_documents", 0, [], present=False)
+    cols = await _table_columns(conn, "library_documents")
+    md_expr = "content_markdown" if "content_markdown" in cols else "NULL"
+    key_expr = "storage_key" if "storage_key" in cols else "NULL"
+    chk_expr = "checksum" if "checksum" in cols else "NULL"
+    rows = (
+        await conn.execute(
+            text(f"SELECT id, title, {md_expr}, {key_expr}, {chk_expr} FROM library_documents ORDER BY id")
+        )
+    ).fetchall()
+    failures: list[dict[str, Any]] = []
+    for doc_id, title, markdown, storage_key, checksum in rows:
+        expected = expected_document_target(doc_id, title, markdown)
+        item = (
+            await conn.execute(
+                text(
+                    "SELECT ci.id, cv.title, cv.blocks_json FROM content_items ci "
+                    "LEFT JOIN content_versions cv ON cv.content_item_id = ci.id AND cv.version_no = 1 "
+                    "WHERE ci.tenant_id = CAST(:t AS uuid) AND ci.slug = :slug"
+                ),
+                {"t": tenant_id, "slug": expected["slug"]},
+            )
+        ).first()
+        target = None
+        if item is not None:
+            blocks = item[2] if isinstance(item[2], list) else json.loads(item[2] or "[]")
+            body = next(
+                (b.get("payload_json", {}).get("markdown") for b in blocks if b.get("block_type") == "THEORY_SUMMARY"),
+                None,
+            )
+            sha = None
+            if storage_key and str(storage_key).strip():
+                sha = (
+                    await conn.execute(
+                        text("SELECT sha256 FROM assets WHERE object_key = :k"), {"k": str(storage_key).strip()[:512]}
+                    )
+                ).scalar()
+            target = {"version_title": item[1], "markdown": body, "asset_sha256": sha}
+        problems = compare_document_row(
+            expected=expected, legacy_storage_key=storage_key, legacy_checksum=checksum, target=target
+        )
+        if problems:
+            failures.append({"legacy_id": str(doc_id), "slug": expected["slug"], "problems": problems})
+    return _row_summary("library_documents", len(rows), failures, present=True)
+
+
+LEGACY_CODE_PREFIX = "LEG-"
+
+
+def build_tenant_hint(
+    tenant_id: str, tenant_legacy_count: int, other_tenants: list[tuple[str, int]]
+) -> dict[str, Any] | None:
+    """A hint when the requested tenant holds no backfilled `LEG-*` question but another tenant does.
+
+    The tool never switches tenant on its own: `--tenant-id` stays the one the operator passed; the hint only names
+    the tenant(s) where the backfill landed so the operator can re-run explicitly.
+    """
+    if tenant_legacy_count > 0:
+        return None
+    others = [(t, n) for t, n in other_tenants if n > 0 and t != tenant_id]
+    if not others:
+        return None
+    best = max(others, key=lambda item: item[1])[0]
+    return {
+        "code": "LEGACY_ROWS_IN_OTHER_TENANT",
+        "requested_tenant_id": tenant_id,
+        "requested_tenant_legacy_questions": tenant_legacy_count,
+        "legacy_tenants": [{"tenant_id": t, "legacy_questions": n} for t, n in others],
+        "suggested_args": f"--tenant-id {best}",
+        "message": (
+            f"0 {LEGACY_CODE_PREFIX}* questions in tenant {tenant_id}, but {sum(n for _, n in others)} in "
+            f"{len(others)} other tenant(s). The report was NOT switched; re-run with --tenant-id {best}."
+        ),
+    }
+
+
+async def detect_tenant_hint(conn: AsyncConnection, tenant_id: str, existing: set[str]) -> dict[str, Any] | None:
+    """Count `LEG-*` questions in the requested tenant and, when there are none, in the others the connection can
+    see (a role subject to RLS sees only the requested tenant: then there is simply no hint)."""
+    if "questions" not in existing or "stable_code" not in await _table_columns(conn, "questions"):
+        return None
+    like = {"prefix": LEGACY_CODE_PREFIX + "%"}
+    in_tenant = await _count_table(
+        conn, "questions", "tenant_id = CAST(:tid AS uuid) AND stable_code LIKE :prefix", {"tid": tenant_id, **like}
+    )
+    if in_tenant:
+        return None
+    rows = (
+        await conn.execute(
+            text(
+                "SELECT tenant_id::text, count(*) FROM questions "
+                "WHERE stable_code LIKE :prefix AND tenant_id <> CAST(:tid AS uuid) "
+                "GROUP BY tenant_id ORDER BY count(*) DESC, tenant_id LIMIT 20"
+            ),
+            {"tid": tenant_id, **like},
+        )
+    ).fetchall()
+    return build_tenant_hint(tenant_id, int(in_tenant), [(str(t), int(n)) for t, n in rows])
+
+
 async def run_post_phase(
     conn: AsyncConnection, *, tenant_id: str, sample_size: int
 ) -> dict[str, Any]:
@@ -1009,6 +1256,14 @@ async def run_post_phase(
     zero_leak_ok = len(leak_violations) == 0
     answer_key_ok = len(answer_key_violations) == 0
 
+    await _set_tenant_rls(conn, tenant_id)
+    row_reconciliation = {
+        "exams": await reconcile_legacy_exams(conn, tenant_id, existing),
+        "library_documents": await reconcile_legacy_documents(conn, tenant_id, existing),
+    }
+    rows_ok = all(r["passed"] for r in row_reconciliation.values())
+    tenant_hint = await detect_tenant_hint(conn, tenant_id, existing)
+
     return {
         "phase": "post",
         "generated_at": datetime.now(UTC).isoformat(),
@@ -1017,6 +1272,8 @@ async def run_post_phase(
         "v1_counts": v1_counts,
         "v113_counts": v113_counts,
         "reconciliation": reconciliation,
+        "row_reconciliation": row_reconciliation,
+        "tenant_hint": tenant_hint,
         "question_readiness": question_readiness,
         "sampled_integrity": {
             "question_versions_sampled": qv_sampled,
@@ -1029,7 +1286,7 @@ async def run_post_phase(
             "leak_violations": leak_violations,
             "answer_key_violations": answer_key_violations,
         },
-        "passed": zero_leak_ok and answer_key_ok,
+        "passed": zero_leak_ok and answer_key_ok and rows_ok,
     }
 
 
@@ -1212,7 +1469,22 @@ def _print_console_report(report: dict[str, Any]) -> None:
         print(f"  Published No Taxonomy    : {qr['published_without_taxonomy']}")
         print(f"  Zero Answer Leak Passed  : {si['zero_answer_leak_passed']}")
         print(f"  Answer Key Int. Passed   : {si['answer_key_integrity_passed']}")
+        for name, rr in report.get("row_reconciliation", {}).items():
+            label = f"Rows {name}".ljust(24)
+            if not rr["present"]:
+                print(f"  {label} : table absent")
+            else:
+                print(f"  {label} : {rr['reconciled']}/{rr['checked']} reconciled, {rr['failed']} failed")
+                for f in rr["failures"][:10]:
+                    print(f"      - V1 id {f['legacy_id']}: {', '.join(f['problems'])}")
         print(f"  Overall Passed           : {report['passed']}")
+        hint = report.get("tenant_hint")
+        if hint:
+            print(f"  HINT [{hint['code']}] {hint['message']}")
+            for entry in hint["legacy_tenants"][:5]:
+                count = entry["legacy_questions"]
+                print(f"      - tenant {entry['tenant_id']}: {count} {LEGACY_CODE_PREFIX}* questions")
+            print(f"      re-run: python -m app.ops.v1_reconcile_report --phase post {hint['suggested_args']}")
     elif phase == "pha4-check":
         print(f"  FK violations       : {len(report['fk_violations'])}")
         print(f"  View violations     : {len(report['view_violations'])}")

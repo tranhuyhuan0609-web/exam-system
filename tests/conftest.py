@@ -7,6 +7,9 @@ from pathlib import Path
 os.environ["APP_ENV"] = "test"
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="exam-test-data-")
 os.environ["GEMINI_API_KEY"] = ""  # tests never call the real AI
+# ... whichever provider the developer's .env configures (a test that needs a model injects a fake transport)
+for _key in ("GEMINI_API_KEYS", "GROQ_API_KEY", "GROQ_API_KEYS", "OPENROUTER_API_KEY", "OPENROUTER_MODEL"):
+    os.environ[_key] = ""
 os.environ["STORAGE_BACKEND"] = "local"  # never touch a real S3 bucket from tests
 os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://exam:exam@127.0.0.1:5432/exam_test?ssl=disable"
@@ -83,6 +86,18 @@ def _database():
     asyncio.run(_ensure_database())
     asyncio.run(_drop_schema())
     _migrate()
+
+
+@pytest.fixture(autouse=True)
+def _no_clamd_in_tests(monkeypatch):
+    """No clamd in the test run: the upload route scans with the dev-only DisabledScanner (each skip is logged).
+
+    Patched on the route, not through CLAMAV_MODE, so Settings built for production in a test keep the default
+    fail-closed "clamd". tests/test_virus_scan.py overrides it with a real-protocol fake clamd."""
+    from app.modules.assets import router as assets_router
+    from app.platform.virus_scan import DisabledScanner
+
+    monkeypatch.setattr(assets_router, "get_virus_scanner", DisabledScanner)
 
 
 @pytest.fixture(autouse=True)

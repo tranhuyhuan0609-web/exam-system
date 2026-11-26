@@ -50,6 +50,16 @@ from app.modules.quality.internal.repairer import (
     clean_stem_text,
     run_repair,
 )
+from app.modules.quality.internal.sympy_eval import (
+    ATTEMPTED,
+    GATE_08_MIN_RATE,
+    MATCHED_AT_INGEST,
+    StoredExpression,
+    SympyEvalReport,
+    evaluate_stored_expressions,
+    load_stored_expressions,
+    numeric_target,
+)
 from app.modules.quality.internal.sympy_runner import (
     DISALLOWED_CHARACTER,
     DISALLOWED_IDENTIFIER,
@@ -74,6 +84,14 @@ from app.modules.quality.internal.sympy_sandbox_worker import ALLOWED_SYMPY_NAME
 from app.modules.quality.internal.vision_media_gate import VisionMediaGate, crop_image_box_1000
 
 __all__ = [
+    "ATTEMPTED",
+    "MATCHED_AT_INGEST",
+    "GATE_08_MIN_RATE",
+    "StoredExpression",
+    "SympyEvalReport",
+    "evaluate_stored_expressions",
+    "load_stored_expressions",
+    "numeric_target",
     "CONTENT_GATE_AUTO_PUBLISH_RIGHTS",
     "ContentGateBatchReport",
     "ContentGateOutcome",

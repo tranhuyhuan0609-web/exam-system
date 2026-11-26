@@ -34,8 +34,13 @@ from app.modules.questions.internal.bulk_import import (
     confirm_bulk_import,
     preview_bulk_import,
 )
-from app.modules.questions.internal.promotion import get_public_answer, guard_question_version_ids
+from app.modules.questions.internal.promotion import (
+    get_public_answer,
+    get_public_answers,
+    guard_question_version_ids,
+)
 from app.modules.questions.internal.service import (
+    MAX_PUBLIC_PRACTICE,
     OptionInput,
     PublishGateBlockedError,
     QuestionConflictError,
@@ -55,6 +60,7 @@ from app.modules.questions.internal.service import (
     list_public_questions,
     list_question_versions,
     list_questions,
+    public_practice_versions,
     publish_question_version,
     update_question_rights,
     validate_question_version,
@@ -93,15 +99,21 @@ class OptionIn(BaseModel):
 class StimulusIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    stimulus_type: Literal["READING_PASSAGE", "EXPERIMENT_CONTEXT", "DATA_TABLE", "SHARED_FIGURE"]
+    stimulus_type: Literal["READING_PASSAGE", "EXPERIMENT_CONTEXT", "DATA_TABLE", "SHARED_FIGURE", "AUDIO_CLIP"]
     body: dict[str, Any]
+    # AUDIO_CLIP only: {"segments": [{"start": 0.0, "end": 3.2, "speaker": "A", "text": "..."}]} and 1..10 plays
+    transcript: dict[str, Any] | None = None
+    max_plays: int | None = Field(default=None, ge=1, le=10)
 
 
 class CreateQuestionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stable_code: str = Field(min_length=1, max_length=100, pattern=STABLE_CODE_PATTERN)
-    item_type: Literal["SINGLE_CHOICE", "MULTIPLE_SELECT", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY", "GROUP_STEM"]
+    item_type: Literal[
+        "SINGLE_CHOICE", "MULTIPLE_SELECT", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC", "ESSAY", "GROUP_STEM",
+        "FILL_IN_BLANK", "MATCHING", "SENTENCE_ORDERING",
+    ]  # fmt: skip
     difficulty_level: Literal["NB", "TH", "VD", "VDC"] = "TH"
     stem_text: str = Field(min_length=1, max_length=50_000)
     options: list[OptionIn] = Field(default_factory=list, max_length=10)
@@ -440,6 +452,18 @@ _PUBLIC_CACHE = {"Cache-Control": "public, max-age=300"}
 _PUBLIC_ANSWER_CACHE = {"Cache-Control": "public, max-age=60"}
 
 
+class PublicPracticeResponse(BaseModel):
+    """The inline practice of one question under a lesson: the full stem, the options and, unless a school has the
+    question in an assignment open now, the public key and the solution steps (as on its own page)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stem: dict[str, Any]
+    options: list[dict[str, Any]]
+    correct_answer: dict[str, Any] | None = None
+    solution_summary: str | None = None
+
+
 class PublicQuestionEntryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -451,6 +475,7 @@ class PublicQuestionEntryResponse(BaseModel):
     stem_excerpt: str = ""
     primary_taxonomy_node_id: uuid.UUID | None = None
     curriculum_node_id: uuid.UUID | None = None
+    practice: PublicPracticeResponse | None = None  # only with include_practice=true
 
 
 class PublicQuestionListResponse(BaseModel):
@@ -516,19 +541,31 @@ class PublicQuestionDetailResponse(BaseModel):
 @router.get("/questions/published", response_model=PublicQuestionListResponse)
 async def get_public_questions(
     request: Request,
-    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
     cursor: Annotated[str | None, Query(max_length=2048)] = None,
     taxonomy_node_id: Annotated[uuid.UUID | None, Query()] = None,
     curriculum_node_id: Annotated[uuid.UUID | None, Query()] = None,
     item_type: Annotated[str | None, Query(max_length=40, pattern=r"^[A-Z_]+$")] = None,
     difficulty_level: Annotated[Literal["NB", "TH", "VD", "VDC"] | None, Query()] = None,
+    include_practice: Annotated[bool, Query()] = False,
 ) -> Any:
     """The system tenant's PUBLISHED, SYSTEM_PUBLIC, free questions, oldest first, with the start of their stem (for a
     sitemap, the question list, a lesson's practice column: `taxonomy_node_id` / `curriculum_node_id` /
     `item_type` / `difficulty_level` narrow it).
+    `include_practice=true` (a lesson's practice: one topic or lesson, at most 20 questions) adds to each entry what
+    the inline check needs (`practice`: stem, options, key and solution): one request instead of one per question.
+    The key is withheld exactly as on the question's own page (an assignment open now hides it; fail closed).
     No login and no credential is read: every caller gets the same cacheable answer. A cursor that was not issued by
     this route, was altered or has expired is a 422."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    if limit is None:  # a practice list is short by default; any other read keeps its 100
+        limit = 10 if include_practice else 100
+    if include_practice and ((taxonomy_node_id is None and curriculum_node_id is None) or limit > MAX_PUBLIC_PRACTICE):
+        return _problem(
+            PlatformErrorCode.VALIDATION_ERROR,
+            f"include_practice needs taxonomy_node_id or curriculum_node_id and limit <= {MAX_PUBLIC_PRACTICE}",
+            request, correlation_id, status_override=422,
+        )  # fmt: skip
     secret = get_settings().secret_key
     system = str(SYSTEM_PUBLIC_TENANT_ID)
     after: uuid.UUID | None = None
@@ -545,14 +582,26 @@ async def get_public_questions(
             )
             after = uuid.UUID(decoded.tie_id)
         except (CursorError, ValueError) as exc:
-            return _problem(
-                PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422
-            )
+            return _problem(PlatformErrorCode.VALIDATION_ERROR, str(exc), request, correlation_id, status_override=422)
     async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
         entries, has_more = await list_public_questions(
             session, after_id=after, limit=limit, taxonomy_node_id=taxonomy_node_id,
             curriculum_node_id=curriculum_node_id, item_type=item_type, difficulty_level=difficulty_level,
         )  # fmt: skip
+        practice: dict[uuid.UUID, PublicPracticeResponse] = {}
+        if include_practice and entries:
+            versions = await public_practice_versions(session, [e.id for e in entries])
+            answers = await get_public_answers(session, [v.version_id for v in versions.values()])
+    if include_practice and entries:
+        codes = {e.id: e.stable_code for e in entries if e.id in versions}
+        locked = await _codes_in_open_assignment(set(codes.values()))
+        for qid, v in versions.items():
+            answer = None if codes[qid] in locked else answers.get(v.version_id)
+            practice[qid] = PublicPracticeResponse(
+                stem=v.stem, options=v.options,
+                correct_answer=None if answer is None else answer.correct_answer,
+                solution_summary=None if answer is None else answer.solution_summary,
+            )  # fmt: skip
     next_cursor = (
         encode_cursor(
             sort_field=_PUBLIC_SORT,
@@ -567,14 +616,17 @@ async def get_public_questions(
         else None
     )
     page = PublicQuestionListResponse(
-        items=[PublicQuestionEntryResponse(**vars_of_entry(e)) for e in entries],
+        items=[PublicQuestionEntryResponse(**vars_of_entry(e), practice=practice.get(e.id)) for e in entries],
         next_cursor=next_cursor,
         has_more=has_more,
         limit=limit,
     )
-    return JSONResponse(
-        content=page.model_dump(mode="json"), headers={**_PUBLIC_CACHE, "X-Correlation-Id": correlation_id}
-    )
+    # a page that shows a key is cached as briefly as the question's own page
+    shows_key = any(p.correct_answer is not None or p.solution_summary is not None for p in practice.values())
+    cache = _PUBLIC_ANSWER_CACHE if shows_key else _PUBLIC_CACHE
+    # the plain list keeps its contract: `practice` appears only when it was asked for
+    content = page.model_dump(mode="json", exclude=None if include_practice else {"items": {"__all__": {"practice"}}})
+    return JSONResponse(content=content, headers={**cache, "X-Correlation-Id": correlation_id})
 
 
 def vars_of_entry(entry: Any) -> dict[str, Any]:
@@ -591,6 +643,24 @@ async def _in_open_assignment(stable_code: str) -> bool:
     except Exception:  # noqa: BLE001 - the answer stays hidden, the page itself is still served
         log.exception("public answer guard failed for %s", stable_code)
         return True
+
+
+async def _codes_in_open_assignment(stable_codes: set[str]) -> set[str]:
+    """`_in_open_assignment` for a lesson's practice list, in one `public_answer_guard` transaction: the codes whose
+    answer must stay hidden. Any failure hides every answer (fail closed)."""
+    if not stable_codes:
+        return set()
+    try:
+        async with system_job_transaction(SystemJob.PUBLIC_ANSWER_GUARD) as session:
+            locked: set[str] = set()
+            for code in sorted(stable_codes):
+                versions = await guard_question_version_ids(session, stable_code=code)
+                if await any_open_assignment(session, await assessment_versions_using(session, versions)):
+                    locked.add(code)
+            return locked
+    except Exception:  # noqa: BLE001 - the answers stay hidden, the list itself is still served
+        log.exception("public answer guard failed for a practice list")
+        return set(stable_codes)
 
 
 @router.get("/questions/published/{question_id}", response_model=PublicQuestionDetailResponse)
@@ -938,7 +1008,10 @@ async def post_question(body: CreateQuestionRequest, request: Request, credentia
                 stimulus_id=body.stimulus_id,
                 stimulus=None
                 if body.stimulus is None
-                else StimulusInput(stimulus_type=body.stimulus.stimulus_type, body=body.stimulus.body),
+                else StimulusInput(
+                    stimulus_type=body.stimulus.stimulus_type, body=body.stimulus.body,
+                    transcript=body.stimulus.transcript, max_plays=body.stimulus.max_plays,
+                ),  # fmt: skip
                 primary_taxonomy_node_id=body.primary_taxonomy_node_id,
                 curriculum_node_id=body.curriculum_node_id,
                 exam_framework_tags=body.exam_framework_tags,

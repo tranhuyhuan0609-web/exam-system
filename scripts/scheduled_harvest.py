@@ -43,10 +43,10 @@ def _patch_windows_localhost() -> None:
 
 
 def _apply_safe_env_defaults() -> None:
-    """Keep scheduled runs gentle on Gemini/Groq/OpenRouter RPM & RPD quotas unless overridden."""
-    os.environ.setdefault("AI_MAX_INFLIGHT_REQUESTS", "8")
-    os.environ.setdefault("AI_SOLVE_CONCURRENCY", "4")
-    os.environ.setdefault("AI_READ_CONCURRENCY", "2")
+    """Keep scheduled runs balanced across 13+ keys without exceeding RPM/Windows runtime."""
+    os.environ.setdefault("AI_MAX_INFLIGHT_REQUESTS", "12")
+    os.environ.setdefault("AI_SOLVE_CONCURRENCY", "8")
+    os.environ.setdefault("AI_READ_CONCURRENCY", "4")
     os.environ.setdefault("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092")
     os.environ.setdefault("GATEKEEPER_ACTOR_ID", "01a1df80-8cec-70cb-9590-b7b1ad435674")
 
@@ -54,8 +54,48 @@ def _apply_safe_env_defaults() -> None:
 DEFAULT_TENANT_ID = uuid.UUID("01a1df80-8c05-71b6-9f25-623e0d1a0148")
 DEFAULT_OPERATOR_ID = uuid.UUID("01a1df80-8cec-70cb-9590-b7b1ad435674")
 DEFAULT_STATE_FILE = _REPO_ROOT / "data" / "drive_harvest_state.json"
+DEFAULT_LOG_FILE = _REPO_ROOT / "logs" / "scheduled_harvest.log"
 DEFAULT_SCHEDULE_TIMES = ("15:15", "01:30")
 _ICT = timedelta(hours=7)
+_NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
+def _now_ict_str() -> str:
+    return (datetime.now(UTC) + _ICT).strftime("%Y-%m-%d %H:%M ICT")
+
+
+def _append_log(log_path: Path, message: str) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(message.rstrip("\n") + "\n")
+        fh.flush()
+
+
+_STDIO_REDIRECTED_TO_LOG = False
+
+
+def _ensure_stdio_for_pythonw(log_path: Path) -> None:
+    """When invoked under `pythonw.exe`, `sys.stdout`/`sys.stderr` can be None; bind them to the log file."""
+    global _STDIO_REDIRECTED_TO_LOG
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = log_path.open("a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+    _STDIO_REDIRECTED_TO_LOG = True
+
+
+def hidden_python_executable(current_exe: str | None = None) -> str:
+    """Prefer sibling `pythonw.exe` on Windows so scheduled runs never pop up an interruptible console."""
+    exe_path = Path(current_exe or sys.executable).resolve()
+    if sys.platform == "win32" and exe_path.name.lower() == "python.exe":
+        pyw = exe_path.with_name("pythonw.exe")
+        if pyw.exists():
+            return str(pyw)
+    return str(exe_path)
 
 
 def load_harvest_state(path: Path) -> dict[str, Any]:
@@ -209,6 +249,7 @@ def _check_background_daemons() -> dict[str, bool]:
             text=True,
             timeout=10,
             check=False,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         cmdlines = proc.stdout or ""
     except Exception:
@@ -325,7 +366,7 @@ def install_windows_schedule(times: Sequence[str] = DEFAULT_SCHEDULE_TIMES) -> l
     """Register daily Windows Task Scheduler tasks for unattended 100% Drive harvesting."""
     if sys.platform != "win32":
         raise RuntimeError("--install-schedule only supports Windows Task Scheduler")
-    py_exe = str(Path(sys.executable).resolve())
+    py_exe = hidden_python_executable()
     script_path = str(Path(__file__).resolve())
     workdir = str(_REPO_ROOT)
     log_dir = _REPO_ROOT / "logs"
@@ -350,6 +391,7 @@ def install_windows_schedule(times: Sequence[str] = DEFAULT_SCHEDULE_TIMES) -> l
             capture_output=True,
             text=True,
             check=False,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         results.append(
             {
@@ -363,6 +405,24 @@ def install_windows_schedule(times: Sequence[str] = DEFAULT_SCHEDULE_TIMES) -> l
             }
         )
     return results
+
+
+async def _wait_for_db(timeout_seconds: float = 120.0) -> None:
+    """Wait briefly when scheduled right at login/wake while Docker PostgreSQL finishes booting."""
+    from sqlalchemy import text
+
+    from app.db import SessionLocal
+
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    while True:
+        try:
+            async with SessionLocal() as session:
+                await session.execute(text("SELECT 1"))
+            return
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(5.0)
 
 
 async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
@@ -381,7 +441,7 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
 
     cfg = get_settings()
     if args.test_telegram:
-        now_ict = (datetime.now(UTC) + _ICT).strftime("%Y-%m-%d %H:%M ICT")
+        now_ict = _now_ict_str()
         ok = await send_telegram_message(
             (
                 f"<b>H2Edu Telegram Check OK</b>\n"
@@ -404,6 +464,11 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
 
     state = load_harvest_state(args.state_file)
     run_order = ordered_subjects(req_subjects, state.get("next_subject"))
+    _append_log(
+        DEFAULT_LOG_FILE,
+        f"\n=== START {_now_ict_str()} mode={'apply' if args.apply else 'dry-run'} order={run_order} ===",
+    )
+    await _wait_for_db(timeout_seconds=120.0)
 
     before = await _snapshot_db_counts(tenant_id)
     complete_before = set(before.pop("drive_complete_ids"))
@@ -413,9 +478,14 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
     subj_results: dict[str, Any] = {}
     stopped_overall: str | None = None
     max_new = None if args.max_new_units == 0 else args.max_new_units
+    budget_seconds = max(0.0, float(getattr(args, "max_runtime_minutes", 0) or 0) * 60.0)
 
     for idx, subj in enumerate(run_order):
         if args.apply and stopped_overall == "QUOTA_EXHAUSTED":
+            break
+        if args.apply and budget_seconds > 0 and (time.monotonic() - t0) >= budget_seconds:
+            stopped_overall = "TIME_BUDGET"
+            _append_log(DEFAULT_LOG_FILE, f"[{_now_ict_str()}] [TIME_BUDGET] stopping cleanly before {subj}")
             break
         try:
             rep = await ingest_thpt_subject(
@@ -451,12 +521,18 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                     else max(0, rep.planned_units - (already_complete + newly_complete))
                 ),
             }
-            print(
-                f"[{subj}] listed={rep.listed_files} planned={rep.planned_units} "
-                f"complete={subj_results[subj]['complete_after_run']} (+{rep.created_questions_total}q)",
-                file=sys.stderr,
-                flush=True,
+            msg_line = (
+                f"[{_now_ict_str()}] [{subj}] listed={rep.listed_files} planned={rep.planned_units} "
+                f"complete={subj_results[subj]['complete_after_run']} (+{rep.created_questions_total}q "
+                f"stop={rep.stopped_reason or 'OK'})"
             )
+            _append_log(DEFAULT_LOG_FILE, msg_line)
+            if not _STDIO_REDIRECTED_TO_LOG:
+                print(msg_line, file=sys.stderr, flush=True)
+            if args.apply:
+                state["next_subject"] = choose_next_subject(req_subjects, run_order[: idx + 1], subj_results)
+                state.setdefault("subjects", {})[subj] = subj_results[subj]
+                save_harvest_state(args.state_file, state)
             if rep.stopped_reason == "QUOTA_EXHAUSTED":
                 stopped_overall = "QUOTA_EXHAUSTED"
                 break
@@ -464,12 +540,13 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
             err_msg = f"{subj}: {type(exc).__name__}: {str(exc)[:180]}"
             errors.append(err_msg)
             subj_results[subj] = {"error": err_msg, "stopped_reason": "ERROR"}
+            _append_log(DEFAULT_LOG_FILE, f"[{_now_ict_str()}] [ERROR] {err_msg}")
         if args.apply and idx + 1 < len(run_order) and args.cooldown_seconds > 0:
             await asyncio.sleep(args.cooldown_seconds)
 
     post_steps: dict[str, Any] = {}
     if args.apply:
-        if not args.skip_flow2 and stopped_overall != "QUOTA_EXHAUSTED":
+        if not args.skip_flow2 and stopped_overall not in ("QUOTA_EXHAUSTED", "TIME_BUDGET"):
             try:
                 f2 = await run_flow2_batch_from_db(tenant_id=tenant_id, limit=args.flow2_limit, solver=solver)
                 post_steps["flow2_processed"] = len(f2)
@@ -486,7 +563,7 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 errors.append(f"backfill: {type(exc).__name__}: {str(exc)[:160]}")
 
-            if args.synthesize_limit > 0 and stopped_overall != "QUOTA_EXHAUSTED":
+            if args.synthesize_limit > 0 and stopped_overall not in ("QUOTA_EXHAUSTED", "TIME_BUDGET"):
                 try:
                     sy = await synthesize(
                         tenant_id,
@@ -605,6 +682,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="newly processed units per subject per scheduled run (0 = unlimited)",
     )
     p.add_argument("--cooldown-seconds", type=float, default=2.0)
+    p.add_argument(
+        "--max-runtime-minutes",
+        type=float,
+        default=200.0,
+        help="soft wall-clock limit before Task Scheduler 4h cutoff (0 = unlimited)",
+    )
     p.add_argument("--flow2-limit", type=int, default=25)
     p.add_argument("--synthesize-limit", type=int, default=15)
     p.add_argument(
@@ -635,15 +718,43 @@ def main() -> int:
         print(json.dumps({"installed_tasks": installed}, ensure_ascii=False, indent=2))
         return 0 if all(item["returncode"] == 0 for item in installed) else 1
 
-    log_path = _REPO_ROOT / "logs" / "scheduled_harvest.log"
+    log_path = DEFAULT_LOG_FILE
+    _ensure_stdio_for_pythonw(log_path)
+    args = build_parser().parse_args()
+
+    if args.install_schedule:
+        installed = install_windows_schedule()
+        print(json.dumps({"installed_tasks": installed}, ensure_ascii=False, indent=2))
+        return 0 if all(item["returncode"] == 0 for item in installed) else 1
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         summary = asyncio.run(run_harvest(args))
+    except (KeyboardInterrupt, asyncio.CancelledError) as exc:
+        ts_ict = _now_ict_str()
+        _append_log(log_path, f"\n=== INTERRUPTED {ts_ict}: {type(exc).__name__} ===")
+        if args.notify_telegram:
+            from app.config import get_settings
+            from app.ops.telegram_notify import send_telegram_message
+
+            cfg = get_settings()
+            asyncio.run(
+                send_telegram_message(
+                    (
+                        f"<b>H2Edu THPT Drive Harvest BỊ NGẮT GIỮA CHỪNG</b>\n"
+                        f"<i>{html.escape(ts_ict)}</i>\n"
+                        "Tiến độ các môn đã xong đã được lưu lại để lần sau chạy tiếp."
+                    ),
+                    bot_token=cfg.telegram_bot_token,
+                    chat_id=cfg.telegram_chat_id,
+                    parse_mode="HTML",
+                )
+            )
+        return 130
     except Exception as exc:
-        ts_ict = (datetime.now(UTC) + _ICT).strftime("%Y-%m-%d %H:%M ICT")
+        ts_ict = _now_ict_str()
         tb = traceback.format_exc()
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(f"\n=== FAILED {ts_ict} ===\n{tb}\n")
+        _append_log(log_path, f"\n=== FAILED {ts_ict} ===\n{tb}\n")
         if args.notify_telegram:
             from app.config import get_settings
             from app.ops.telegram_notify import send_telegram_message

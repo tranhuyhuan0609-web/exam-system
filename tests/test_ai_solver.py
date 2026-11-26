@@ -89,6 +89,7 @@ def test_a_number_its_own_expression_does_not_reproduce_is_not_trusted():
     good, _ = fake_solver({"Nghiệm": {"answer": "3", "numeric_expression": "6/2"}}, numeric_checker=checker)
     accepted = _solve(good, **stem)
     assert accepted.answer_schema == {"value": "3"} and accepted.numeric_check == "MATCH"
+    assert accepted.numeric_expression == "6/2" and accepted.numeric_expression_attempted is None
     bad, _ = fake_solver({"Nghiệm": {"answer": "4", "numeric_expression": "5-2"}}, numeric_checker=checker)
     refused = _solve(bad, **stem)
     assert refused.answer_schema is None and "NUMERIC_CHECK_MISMATCH" in refused.warnings
@@ -119,3 +120,5 @@ def test_a_numeric_check_that_cannot_run_keeps_the_answer_flagged_unverified():
     assert result.answer_schema == {"value": "3"} and result.answer_source == "AI"
     assert result.numeric_check == "UNVERIFIED:SANDBOX_WORKER_UNAVAILABLE"
     assert "NUMERIC_CHECK_UNVERIFIED:SANDBOX_WORKER_UNAVAILABLE" in result.warnings
+    # never trusted by the gate, but kept so the GATE-08 measurement counts this solve too
+    assert result.numeric_expression is None and result.numeric_expression_attempted == "6/2"

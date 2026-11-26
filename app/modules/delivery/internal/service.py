@@ -10,11 +10,18 @@ Meant to run as `ulp_exam_session_rw`, a role that cannot read an answer at all 
 * `deadline_at = started_at + duration_seconds`, by the server's clock (`now`).
 * The paper is served only to the attempt's own membership, while it is IN_PROGRESS and before the deadline.
 * Submitting is idempotent on `Idempotency-Key`; an attempt closed after its deadline is AUTO_SUBMITTED.
+* Hybrid 2-phase submit: the submit answers at once with an HMAC receipt over what was submitted (attempt, time and a
+  digest of every stored response) and says how the grade will arrive. This role cannot read an answer (H-03), so it
+  never grades: `attempt.submitted` goes through the outbox to the grading fast lane (`ulp_worker_grading`), which
+  scores every deterministic item within about a second; ESSAY items (AI rubric) and IRT/FSRS updates follow on the
+  normal lanes. The learner reads the score from `GET /api/v1/attempts/{id}/grade` under the reveal policy.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -30,6 +37,7 @@ from app.modules.assembly.public import AttemptPermutation, PermutationItemInput
 from app.modules.assignments.public import AssignmentNotFoundError, check_can_start_assignment
 from app.modules.classes.public import ClassroomPolicyError
 from app.modules.delivery.internal.models import Attempt
+from app.modules.delivery.internal.paper_cache import get_version_structure
 from app.modules.delivery.internal.sanitizer import sanitize_exam_paper
 from app.modules.outbox.public import enqueue
 
@@ -94,10 +102,46 @@ class StartResult:
     resumed: bool
 
 
+RECEIPT_VERSION = "ulp-submit-receipt-v1"
+GRADING_MODE_OBJECTIVE_ONLY = "OBJECTIVE_ONLY"  # every item deterministic: the full score comes from the fast lane
+GRADING_MODE_HYBRID = "HYBRID"  # deterministic items first, ESSAY items later (AI rubric, then the teacher)
+
+
+@dataclass(frozen=True, slots=True)
+class SubmitReceipt:
+    """Proof of what was submitted: the server signs it, the learner keeps it (appeals, a disputed submission)."""
+
+    version: str
+    attempt_id: uuid.UUID
+    tenant_id: uuid.UUID
+    membership_id: uuid.UUID
+    assessment_version_id: uuid.UUID
+    status: str
+    submitted_at: datetime
+    response_count: int
+    responses_sha256: str
+    signature: str  # hex HMAC-SHA256 over the fields above
+
+    def signed_fields(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "attempt_id": str(self.attempt_id),
+            "tenant_id": str(self.tenant_id),
+            "membership_id": str(self.membership_id),
+            "assessment_version_id": str(self.assessment_version_id),
+            "status": self.status,
+            "submitted_at": self.submitted_at.astimezone(UTC).isoformat(),
+            "response_count": self.response_count,
+            "responses_sha256": self.responses_sha256,
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class SubmitResult:
     attempt: AttemptRecord
     replayed: bool
+    receipt: SubmitReceipt | None = None
+    grading_mode: str = GRADING_MODE_HYBRID
 
 
 def _record(row: Attempt) -> AttemptRecord:
@@ -273,23 +317,11 @@ async def start_exam_session(
         )
         or 0
     ) + 1
-    items = (
-        await session.execute(
-            text(
-                "SELECT i.question_version_id, i.section_code, i.sequence_order, v.stimulus_id, q.item_type "
-                "FROM assessment_items i "
-                "JOIN question_versions v ON v.id = i.question_version_id "
-                "JOIN questions q ON q.id = v.question_id "
-                "WHERE i.assessment_version_id = :v"
-            ),
-            {"v": version.id},
-        )
-    ).all()
-    stored = await session.scalar(
-        text("SELECT count(*) FROM assessment_items WHERE assessment_version_id = :v"), {"v": version.id}
-    )
-    if not items or len(items) != stored:
+    # the locked structure comes from the paper cache (pre-warmed when the paper is assigned or published)
+    structure = await get_version_structure(session, version.id)
+    if structure is None or not structure.items or not structure.complete:
         raise DeliveryConflictError("PAPER_UNAVAILABLE", "a question of the paper is no longer available")
+    items = structure.items
     seed = derive_attempt_seed(version.base_seed, membership_id, attempt_no)
     permutation = generate_attempt_permutation(
         [
@@ -361,44 +393,11 @@ async def get_attempt_paper(
         raise DeliveryForbiddenError("ATTEMPT_DEADLINE_EXPIRED", "the deadline of the attempt has passed")
 
     ids = list(attempt.question_order_ids)
-    questions = (
-        await session.execute(
-            text(
-                "SELECT v.id AS question_version_id, q.item_type, i.section_code, v.stimulus_id, v.stem_json, "
-                "       v.numeric_parse_policy_json "
-                "FROM assessment_items i "
-                "JOIN question_versions v ON v.id = i.question_version_id "
-                "JOIN questions q ON q.id = v.question_id "
-                "WHERE i.assessment_version_id = :av AND v.id = ANY(:ids)"
-            ),
-            {"av": attempt.assessment_version_id, "ids": ids},
-        )
-    ).all()
-    options = (
-        await session.execute(
-            text(
-                "SELECT question_version_id, option_key, content_json, sequence_order "
-                "FROM question_options WHERE question_version_id = ANY(:ids)"
-            ),
-            {"ids": ids},
-        )
-    ).all()
-    options_by_question: dict[uuid.UUID, list[dict[str, Any]]] = {}
-    for o in options:
-        options_by_question.setdefault(o.question_version_id, []).append(
-            {"option_key": o.option_key, "content_json": o.content_json, "sequence_order": o.sequence_order}
-        )
-    stimulus_ids = sorted({q.stimulus_id for q in questions if q.stimulus_id is not None}, key=str)
-    stimuli: Mapping[uuid.UUID, Mapping[str, Any]] = {}
-    if stimulus_ids:
-        stimuli = {
-            r.id: r.body_json
-            for r in (
-                await session.execute(
-                    text("SELECT id, body_json FROM question_stimuli WHERE id = ANY(:ids)"), {"ids": stimulus_ids}
-                )
-            ).all()
-        }
+    # answer-free, pre-sanitized structure of the locked version (paper cache); sanitized again below
+    structure = await get_version_structure(session, attempt.assessment_version_id)
+    if structure is None:
+        raise DeliveryConflictError("PAPER_UNAVAILABLE", "the paper of the attempt is no longer readable")
+    wanted = set(ids)
     raw_questions = [
         {
             "question_version_id": q.question_version_id,
@@ -407,10 +406,12 @@ async def get_attempt_paper(
             "stimulus_id": q.stimulus_id,
             "stem_json": q.stem_json,
             "numeric_parse_policy_json": q.numeric_parse_policy_json,
-            "options": options_by_question.get(q.question_version_id, []),
+            "options": list(q.options),
         }
-        for q in questions
+        for q in structure.items
+        if q.question_version_id in wanted
     ]
+    stimuli: Mapping[uuid.UUID, Mapping[str, Any]] = structure.stimuli
     permutation = AttemptPermutation(
         ordered_question_ids=tuple(ids),
         option_permutations={k: tuple(v) for k, v in (attempt.option_permutations_json or {}).items()},
@@ -485,6 +486,78 @@ async def _close(
     return row
 
 
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+
+
+def _receipt_key() -> bytes:
+    """A key of its own, derived from SECRET_KEY with a fixed label (never the raw session/JWT secret)."""
+    from app.config import get_settings
+
+    return hmac.new(get_settings().secret_key.encode("utf-8"), RECEIPT_VERSION.encode(), hashlib.sha256).digest()
+
+
+def sign_receipt_fields(fields: Mapping[str, Any], *, key: bytes | None = None) -> str:
+    return hmac.new(key or _receipt_key(), _canonical(dict(fields)), hashlib.sha256).hexdigest()
+
+
+def verify_submit_receipt(fields: Mapping[str, Any], signature: str, *, key: bytes | None = None) -> bool:
+    """True when `signature` is the server's signature of exactly these receipt fields (constant-time compare).
+
+    `submitted_at` may come back in any ISO 8601 spelling of the same instant ("Z" or "+00:00")."""
+    normalized = {**fields}
+    raw_time = normalized.get("submitted_at")
+    try:
+        moment = raw_time if isinstance(raw_time, datetime) else datetime.fromisoformat(str(raw_time))
+        if moment.tzinfo is None:
+            return False
+        normalized["submitted_at"] = moment.astimezone(UTC).isoformat()
+    except ValueError:
+        return False
+    expected = sign_receipt_fields(normalized, key=key)
+    return hmac.compare_digest(expected, str(signature).strip().lower())
+
+
+async def _build_receipt(session: AsyncSession, attempt: Attempt) -> SubmitReceipt:
+    """Deterministic: a closed attempt's responses no longer change, so a replay signs the same receipt."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT question_version_id, current_revision_no, response_payload FROM responses "
+                "WHERE attempt_id = :a ORDER BY question_version_id"
+            ),
+            {"a": attempt.id},
+        )
+    ).all()
+    entries = [
+        [str(r.question_version_id), r.current_revision_no, hashlib.sha256(_canonical(r.response_payload)).hexdigest()]
+        for r in rows
+    ]
+    digest = hashlib.sha256(_canonical(entries)).hexdigest()
+    assert attempt.submitted_at is not None
+    unsigned = SubmitReceipt(
+        version=RECEIPT_VERSION,
+        attempt_id=attempt.id,
+        tenant_id=attempt.tenant_id,
+        membership_id=attempt.membership_id,
+        assessment_version_id=attempt.assessment_version_id,
+        status=attempt.status,
+        submitted_at=attempt.submitted_at,
+        response_count=len(rows),
+        responses_sha256=digest,
+        signature="",
+    )
+    return SubmitReceipt(**{**{f: getattr(unsigned, f) for f in SubmitReceipt.__dataclass_fields__},
+                            "signature": sign_receipt_fields(unsigned.signed_fields())})  # fmt: skip
+
+
+async def _grading_mode(session: AsyncSession, version_id: uuid.UUID) -> str:
+    structure = await get_version_structure(session, version_id)
+    if structure is not None and structure.is_objective_only:
+        return GRADING_MODE_OBJECTIVE_ONLY
+    return GRADING_MODE_HYBRID
+
+
 async def submit_attempt(
     session: AsyncSession,
     attempt_id: uuid.UUID,
@@ -499,7 +572,17 @@ async def submit_attempt(
     attempt = await _own_attempt(session, attempt_id, membership_id, lock=True)
     if attempt.status != "IN_PROGRESS":
         if idempotency_key is not None and attempt.submit_idempotency_key == _stored_key(attempt.id, idempotency_key):
-            return SubmitResult(_record(attempt), replayed=True)
+            return SubmitResult(
+                _record(attempt),
+                replayed=True,
+                receipt=await _build_receipt(session, attempt),
+                grading_mode=await _grading_mode(session, attempt.assessment_version_id),
+            )
         raise DeliveryConflictError("ATTEMPT_ALREADY_SUBMITTED_OR_CLOSED", f"the attempt is already {attempt.status}")
     closed = await _close(session, attempt, moment, key=idempotency_key, correlation_id=correlation_id)
-    return SubmitResult(_record(closed), replayed=False)
+    return SubmitResult(
+        _record(closed),
+        replayed=False,
+        receipt=await _build_receipt(session, closed),
+        grading_mode=await _grading_mode(session, closed.assessment_version_id),
+    )

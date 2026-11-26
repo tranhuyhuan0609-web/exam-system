@@ -1,6 +1,6 @@
 # Hồ sơ Kiểm kê Gỡ bỏ V1 — Pha 3 (`PHA3_V1_REMOVAL_INVENTORY.md`)
 
-**Ngày:** 2026-11-17 · **Nhánh:** `chore/lazy-legacy-routers` · **Trạng thái:** **Đợt 1, 2, 3 ĐÃ GỠ** (mục 4, 6, 7) · crawler theo site **ĐÃ PORT** (mục 5) · **chưa DROP bảng** (Pha 4, sau E2E Pha 2).
+**Ngày:** 2026-11-17 · **Nhánh:** `chore/lazy-legacy-routers` · **Trạng thái:** **Đợt 1, 2, 3 ĐÃ GỠ** (mục 4, 6, 7) · crawler theo site **ĐÃ PORT** (mục 5) · **chưa DROP bảng** (Pha 4: đã soạn migration nháp + runbook ngày 2026-11-26, chờ 6 bước xác minh trên DB thật).
 **Căn cứ:** [`V1_TO_V11_3_CONSOLIDATION_PLAN.md`](V1_TO_V11_3_CONSOLIDATION_PLAN.md) (Pha 3, Pha 4).
 
 > [!IMPORTANT]
@@ -297,6 +297,9 @@ opentrivia, phân loại môn/độ khó của câu cào V1.
 - Gỡ cờ `LEGACY_HTML_ENABLED` (`app/config.py`, `docker-compose.pilot.yml`), `app/security.py` (không còn người dùng),
   `scripts/inventory_v1_tests.py` (công cụ kiểm kê dùng một lần).
 - **Còn lại cho Pha 4:** `app/legacy_schema.py` + migration DROP 23 bảng (6 bước xác minh của kế hoạch).
+  → **2026-11-26: đã soạn, chưa kích hoạt** — xem [`pha4/PHA4_RUNBOOK.md`](pha4/PHA4_RUNBOOK.md). Kiểm lại DB dev: bảng V1
+  **không còn rỗng** (72 dòng: `categories` 17, `exam_questions` 20, `exams` 3, `legacy_questions` 20,
+  `library_documents` 12; 20/20 câu hỏi đã backfill `LEG-*`), `pha4-check` đạt (0 FK/view/trigger/function).
 - **Cấu hình có thể thừa, chưa gỡ (cần bạn duyệt):** `session_https_only`, `session_max_age_seconds` (không còn cookie
   phiên; nhưng validator production còn đụng `session_https_only`), `gemini_extract_models`, `gemini_extract_thinking`,
   `soffice_path`, `crawler_configs_dir`, `drive_configs_dir`, `free_exams_per_day`, `free_docs_per_day`,

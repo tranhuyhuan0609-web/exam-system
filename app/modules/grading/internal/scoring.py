@@ -6,9 +6,10 @@ No I/O, no floats in score arithmetic. All monetary/score math uses Decimal.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Literal
 
 from app.contracts.enums import QuestionItemType
@@ -56,7 +57,41 @@ class ShortNumericAnswerKey:
     policy: NumericParsePolicy = NumericParsePolicy()
 
 
-AnswerKey = SingleChoiceAnswerKey | ClusterTrueFalseAnswerKey | ShortNumericAnswerKey
+@dataclass(frozen=True)
+class MultipleSelectAnswerKey:
+    correct_keys: frozenset[str]
+    # ALL_OR_NOTHING: the exact set; PER_OPTION (IELTS "Choose TWO"): (right picks - wrong picks) / correct, min 0
+    scoring: Literal["ALL_OR_NOTHING", "PER_OPTION"] = "ALL_OR_NOTHING"
+
+
+@dataclass(frozen=True)
+class FillInBlankAnswerKey:
+    blanks: Mapping[str, tuple[str, ...]]  # blank number -> accepted answers (spelling variants)
+    case_sensitive: bool = False
+    max_words: int | None = None
+    typo_tolerance: int = 0  # edits allowed on a word of TYPO_MIN_LENGTH+ letters
+
+
+@dataclass(frozen=True)
+class MatchingAnswerKey:
+    pairs: Mapping[str, str]  # prompt -> choice
+
+
+@dataclass(frozen=True)
+class SentenceOrderingAnswerKey:
+    order: tuple[str, ...]
+    scoring: Literal["ALL_OR_NOTHING", "PER_POSITION"] = "ALL_OR_NOTHING"
+
+
+AnswerKey = (
+    SingleChoiceAnswerKey
+    | ClusterTrueFalseAnswerKey
+    | ShortNumericAnswerKey
+    | MultipleSelectAnswerKey
+    | FillInBlankAnswerKey
+    | MatchingAnswerKey
+    | SentenceOrderingAnswerKey
+)
 
 
 @dataclass(frozen=True)
@@ -74,7 +109,35 @@ class ShortNumericResponse:
     text_value: str = ""
 
 
-StudentResponse = SingleChoiceResponse | ClusterTrueFalseResponse | ShortNumericResponse
+@dataclass(frozen=True)
+class MultipleSelectResponse:
+    selected_keys: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class FillInBlankResponse:
+    blanks: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class MatchingResponse:
+    pairs: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class SentenceOrderingResponse:
+    order: tuple[str, ...] = ()
+
+
+StudentResponse = (
+    SingleChoiceResponse
+    | ClusterTrueFalseResponse
+    | ShortNumericResponse
+    | MultipleSelectResponse
+    | FillInBlankResponse
+    | MatchingResponse
+    | SentenceOrderingResponse
+)
 
 
 @dataclass(frozen=True)
@@ -240,6 +303,10 @@ def grade_item(item: GradingItemInput) -> ItemGradeResult:
             parsed_value=parsed.value,
         )
 
+    language = _grade_language_item(item)
+    if language is not None:
+        return language
+
     return ItemGradeResult(
         item_id=item.item_id,
         item_type=item.item_type,
@@ -248,6 +315,121 @@ def grade_item(item: GradingItemInput) -> ItemGradeResult:
         is_correct=False,
         status="REQUIRES_RUBRIC_GRADING",
     )
+
+
+# --- language items (GĐ 2A): MULTIPLE_SELECT, FILL_IN_BLANK, MATCHING, SENTENCE_ORDERING --------------------------
+
+TYPO_MIN_LENGTH = 5
+_QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+_EDGE_PUNCT = " \t\r\n.,;:!?\"'()[]"
+
+
+def normalize_answer_text(raw: str, *, case_sensitive: bool = False) -> str:
+    """The form a typed answer is compared in: Unicode NFC, curly quotes and dashes straightened, whitespace collapsed,
+    punctuation around the answer dropped, lower-cased unless the key is case sensitive."""
+    text = unicodedata.normalize("NFC", str(raw or "")).translate(_QUOTES)
+    text = " ".join(text.split()).strip(_EDGE_PUNCT)
+    text = re.sub(r"\s*-\s*", "-", text)  # "well - known" == "well-known"
+    return text if case_sensitive else text.casefold()
+
+
+def _edit_distance_at_most(a: str, b: str, limit: int) -> bool:
+    """Levenshtein distance of a and b <= limit (banded, early exit)."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        current = [i] + [0] * len(b)
+        for j, cb in enumerate(b, start=1):
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
+
+
+def blank_matches(answer: str, accepted: Sequence[str], key: FillInBlankAnswerKey) -> bool:
+    """Is a typed blank one of its accepted answers (after normalisation, within the word limit and the allowed
+    typos)? A typo is forgiven only word by word, on words of TYPO_MIN_LENGTH+ letters, and never on a number."""
+    given = normalize_answer_text(answer, case_sensitive=key.case_sensitive)
+    if not given:
+        return False
+    if key.max_words is not None and len(given.split()) > key.max_words:
+        return False
+    for option in accepted:
+        expected = normalize_answer_text(option, case_sensitive=key.case_sensitive)
+        if given == expected:
+            return True
+        if key.typo_tolerance <= 0:
+            continue
+        given_words, expected_words = given.split(), expected.split()
+        if len(given_words) != len(expected_words):
+            continue
+        if all(
+            g == e
+            or (
+                len(e) >= TYPO_MIN_LENGTH
+                and not any(ch.isdigit() for ch in e)
+                and _edit_distance_at_most(g, e, key.typo_tolerance)
+            )
+            for g, e in zip(given_words, expected_words, strict=True)
+        ):
+            return True
+    return False
+
+
+def _partial(item: GradingItemInput, matched: int, total: int) -> ItemGradeResult:
+    # multiply first: 3.00 x 1 / 3 is 1.00, where 3.00 x (1 / 3) would round down to 0.99
+    earned = ((item.max_points * matched) / total if total else Decimal("0")).quantize(
+        Decimal("0.01"), rounding=ROUND_DOWN
+    )
+    return ItemGradeResult(
+        item_id=item.item_id,
+        item_type=item.item_type,
+        earned_points=earned,
+        max_points=item.max_points,
+        is_correct=total > 0 and matched == total,
+        matched_sub_items=matched,
+    )
+
+
+def _grade_language_item(item: GradingItemInput) -> ItemGradeResult | None:
+    key, response = item.answer_key, item.student_response
+    if item.item_type == QuestionItemType.MULTIPLE_SELECT:
+        if not isinstance(key, MultipleSelectAnswerKey) or not isinstance(response, MultipleSelectResponse):
+            raise TypeError("MULTIPLE_SELECT requires MultipleSelectAnswerKey and MultipleSelectResponse")
+        picked = frozenset(k.strip().upper() for k in response.selected_keys)
+        right = len(picked & key.correct_keys)
+        if key.scoring == "PER_OPTION":
+            return _partial(item, max(0, right - len(picked - key.correct_keys)), len(key.correct_keys))
+        exact = picked == key.correct_keys
+        return _partial(item, len(key.correct_keys) if exact else 0, len(key.correct_keys))
+
+    if item.item_type == QuestionItemType.FILL_IN_BLANK:
+        if not isinstance(key, FillInBlankAnswerKey) or not isinstance(response, FillInBlankResponse):
+            raise TypeError("FILL_IN_BLANK requires FillInBlankAnswerKey and FillInBlankResponse")
+        matched = sum(
+            1 for n, accepted in key.blanks.items() if blank_matches(response.blanks.get(n, ""), accepted, key)
+        )
+        return _partial(item, matched, len(key.blanks))
+
+    if item.item_type == QuestionItemType.MATCHING:
+        if not isinstance(key, MatchingAnswerKey) or not isinstance(response, MatchingResponse):
+            raise TypeError("MATCHING requires MatchingAnswerKey and MatchingResponse")
+        matched = sum(
+            1 for prompt, choice in key.pairs.items() if str(response.pairs.get(prompt, "")).strip().upper() == choice
+        )
+        return _partial(item, matched, len(key.pairs))
+
+    if item.item_type == QuestionItemType.SENTENCE_ORDERING:
+        if not isinstance(key, SentenceOrderingAnswerKey) or not isinstance(response, SentenceOrderingResponse):
+            raise TypeError("SENTENCE_ORDERING requires SentenceOrderingAnswerKey and SentenceOrderingResponse")
+        given = tuple(str(k).strip().upper() for k in response.order)
+        if key.scoring == "PER_POSITION":
+            in_place = sum(1 for i, k in enumerate(key.order) if i < len(given) and given[i] == k)
+            return _partial(item, in_place, len(key.order))
+        return _partial(item, len(key.order) if given == key.order else 0, len(key.order))
+    return None
 
 
 def grade_assessment(items: Sequence[GradingItemInput]) -> AssessmentGradeResult:

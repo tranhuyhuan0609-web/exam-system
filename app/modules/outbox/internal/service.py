@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -135,9 +136,11 @@ async def run_outbox_relay(
     *,
     registry: ConsumerRegistry | None = None,
     retry: RetryPolicy | None = None,
+    event_types: Sequence[str] | None = None,
 ) -> RelayStats:
-    """Run one relay pass under `system_job_transaction(SystemJob.OUTBOX_RELAY)` (`ulp_system_scheduler`)."""
-    return await relay_once(batch_size, registry=registry, retry=retry)
+    """Run one relay pass under `system_job_transaction(SystemJob.OUTBOX_RELAY)` (`ulp_system_scheduler`);
+    `event_types` restricts it to one lane."""
+    return await relay_once(batch_size, registry=registry, retry=retry, event_types=event_types)
 
 
 async def get_outbox_stats(session: AsyncSession) -> OutboxStats:

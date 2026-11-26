@@ -68,7 +68,12 @@ _FUNCTION_RE = re.compile(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-zA-Z_]
 _GRANT_REVOKE_RE = re.compile(
     r"\b(GRANT|REVOKE)\s+(.*?)\s+ON\s+(.*?)\s+(TO|FROM)\s+([^;]*);", re.IGNORECASE | re.DOTALL
 )
-_INITPLAN_RE = re.compile(r"\(\s*SELECT\s+(?:current_app_tenant_id|app_system_job)\s*\(\s*\)\s*\)", re.IGNORECASE)
+# A session-GUC reader wrapped as an InitPlan (evaluated once per statement, not per row). Tenant isolation of each
+# table is still required separately (`_TENANT_INITPLAN_RE` in at least one of its policies); a membership-scoped
+# RESTRICTIVE policy (e.g. LEARNER_PRIVATE papers) only narrows what that isolation already allows.
+_INITPLAN_RE = re.compile(
+    r"\(\s*SELECT\s+(?:current_app_tenant_id|app_system_job|current_app_membership_id)\s*\(\s*\)\s*\)", re.IGNORECASE
+)
 _TENANT_INITPLAN_RE = re.compile(r"\(\s*SELECT\s+current_app_tenant_id\s*\(\s*\)\s*\)", re.IGNORECASE)
 _BARE_TENANT_FN_RE = re.compile(r"(?<!SELECT )(?<!SELECT\s)\bcurrent_app_tenant_id\s*\(\s*\)", re.IGNORECASE)
 _USING_TRUE_RE = re.compile(r"\b(?:USING|WITH\s+CHECK)\s*\(\s*true\s*\)", re.IGNORECASE)

@@ -46,7 +46,22 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
+      # pytest runs the GATE-10 drill end to end on PostgreSQL (tests/test_ops_dr_drill_db.py).
       - run: pytest -q
+      # Gate 6 / GATE-09: CycloneDX SBOMs of what ships (backend requirement closure + frontend runtime lockfile,
+      # read-only `npm sbom --package-lock-only`) and the ADR-010 licence audit; an AGPL/SSPL component fails the job.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: CycloneDX SBOMs and licence audit (GATE-09)
+        run: python -m app.ops.sbom_export --out dist/sbom
+      - name: Upload the SBOMs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: dist/sbom/
+          if-no-files-found: warn
 
   frontend:
     runs-on: ubuntu-latest

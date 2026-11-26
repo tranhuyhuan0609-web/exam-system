@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import sys
 import time
 import uuid
 import zipfile
@@ -444,8 +443,11 @@ def test_verification_checks_input_status_tenant_and_role(client, world, monkeyp
     assert late.status_code == 409 and late.json()["reason"] == "NOT_PENDING"
 
 
-@pytest.mark.skipif(sys.platform == "linux", reason="the sandbox worker really runs on Linux")
-def test_without_the_worker_the_check_fails_closed_and_leaves_the_candidate_unchecked(client, world) -> None:
+def test_without_the_worker_the_check_fails_closed_and_leaves_the_candidate_unchecked(
+    client, world, monkeypatch, tmp_path
+) -> None:
+    # H-02: a missing worker file is SANDBOX_WORKER_UNAVAILABLE on every platform (no in-process fallback)
+    monkeypatch.setattr("app.modules.quality.internal.sympy_runner.WORKER_PATH", tmp_path / "missing_worker.py")
     admin = _headers(world["a"], world["admin_a"])
     cand = _first_candidate(client, admin)
     data = _verify(client, admin, cand).json()

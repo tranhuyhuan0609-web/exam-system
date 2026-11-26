@@ -40,6 +40,7 @@ from app.platform.http_auth import OptionalBearer, problem_json, verify_actor
 from app.platform.models import SYSTEM_PUBLIC_TENANT_ID
 from app.platform.pagination import resolve_correlation_id
 from app.platform.tenancy import DbRole, tenant_transaction
+from app.platform.virus_scan import VirusScanUnavailableError, get_virus_scanner
 
 router = APIRouter(prefix="/api/v1/assets", tags=["assets"])
 
@@ -74,6 +75,8 @@ class FinalizeAssetRequest(BaseModel):
     observed_sha256: str | None = None
     observed_mime_type: str | None = None
     observed_size_bytes: int | None = None
+    # Advisory only: the server scans the bytes itself (ClamAV). "INFECTED" from a client pre-scan is honoured
+    # (stricter); "CLEAN"/"PENDING" never skips the server scan.
     scan_status: Literal["PENDING", "CLEAN", "INFECTED"] = "CLEAN"
     page_count: int | None = None
     content_base64: str | None = None
@@ -323,7 +326,15 @@ async def post_finalize_asset(
                 page_count=body.page_count,
                 raw_bytes=raw_bytes,
                 correlation_id=correlation_id,
+                virus_scanner=get_virus_scanner(),
             )
+    except VirusScanUnavailableError as exc:
+        return _problem_response(
+            code=PlatformErrorCode.VIRUS_SCAN_UNAVAILABLE,
+            detail=str(exc),
+            request=request,
+            correlation_id=correlation_id,
+        )
     except AssetNotFoundError as exc:
         return _problem_response(
             code=PlatformErrorCode.NOT_FOUND,

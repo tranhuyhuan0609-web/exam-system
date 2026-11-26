@@ -176,13 +176,12 @@ def validate_blueprint(
             )
             continue
 
-        if actual_sec.item_type != ref_sec.item_type:
+        if actual_sec.item_type not in ref_sec.item_types or not set(actual_sec.item_types) <= set(ref_sec.item_types):
+            expected = "/".join(t.value for t in ref_sec.item_types)
             errors.append(
                 BlueprintValidationError(
                     code="INVALID_SECTION_ITEM_TYPE",
-                    message=(
-                        f"Section {code} expected item_type {ref_sec.item_type.value}, got {actual_sec.item_type.value}"
-                    ),
+                    message=f"Section {code} expected item_type {expected}, got {actual_sec.item_type.value}",
                     field=f"sections.{code}.item_type",
                 )
             )
@@ -233,23 +232,31 @@ def validate_blueprint(
         )
 
     if blueprint.matrix_cells:
-        section_counts_by_type: dict[QuestionItemType, int] = defaultdict(int)
+        # a section holding several item types (a language skill) is one bucket: its matrix cells of any of those
+        # types together must add up to its question count; a THPTQG section is the bucket of its one type
+        def bucket_of(itype: QuestionItemType) -> tuple[QuestionItemType, ...]:
+            for sec in blueprint.sections:
+                if len(sec.item_types) > 1 and itype in sec.item_types:
+                    return tuple(sorted(sec.item_types, key=lambda t: t.value))
+            return (itype,)
+
+        section_counts: dict[tuple[QuestionItemType, ...], int] = defaultdict(int)
         for sec in blueprint.sections:
-            section_counts_by_type[sec.item_type] += sec.question_count
+            section_counts[bucket_of(sec.item_type)] += sec.question_count
 
-        matrix_counts_by_type: dict[QuestionItemType, int] = defaultdict(int)
+        matrix_counts: dict[tuple[QuestionItemType, ...], int] = defaultdict(int)
         for cell in blueprint.matrix_cells:
-            matrix_counts_by_type[cell.item_type] += cell.required_count
+            matrix_counts[bucket_of(cell.item_type)] += cell.required_count
 
-        all_types = set(section_counts_by_type) | set(matrix_counts_by_type)
-        for itype in sorted(all_types, key=lambda t: t.value):
-            sec_cnt = section_counts_by_type.get(itype, 0)
-            mat_cnt = matrix_counts_by_type.get(itype, 0)
+        for bucket in sorted(set(section_counts) | set(matrix_counts), key=lambda b: [t.value for t in b]):
+            sec_cnt = section_counts.get(bucket, 0)
+            mat_cnt = matrix_counts.get(bucket, 0)
             if sec_cnt != mat_cnt:
+                label = "/".join(t.value for t in bucket)
                 errors.append(
                     BlueprintValidationError(
                         code="MATRIX_ITEM_COUNT_MISMATCH",
-                        message=(f"Matrix requests {mat_cnt} items of {itype.value}, but sections specify {sec_cnt}"),
+                        message=f"Matrix requests {mat_cnt} items of {label}, but sections specify {sec_cnt}",
                         field="matrix_cells",
                     )
                 )

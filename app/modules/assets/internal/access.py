@@ -22,6 +22,10 @@ ALLOWED_MIME_TYPES: frozenset[str] = frozenset(
         "image/jpeg",
         "image/webp",
         "audio/mpeg",
+        "audio/mp4",
+        "audio/wav",
+        "audio/ogg",
+        "audio/webm",
     }
 )
 

@@ -83,6 +83,11 @@ CREATE OR REPLACE FUNCTION current_app_tenant_id() RETURNS uuid AS $$
     SELECT NULLIF(current_setting('app.current_tenant_id', true), '')::uuid;
 $$ LANGUAGE sql STABLE;
 
+-- C04/C05 (Alembic b9c0d1e2f3a4): membership hiện tại, dùng cho policy RESTRICTIVE của đề LEARNER_PRIVATE.
+CREATE OR REPLACE FUNCTION current_app_membership_id() RETURNS uuid AS $$
+    SELECT NULLIF(current_setting('app.current_membership_id', true), '')::uuid;
+$$ LANGUAGE sql STABLE;
+
 CREATE OR REPLACE FUNCTION system_public_tenant_id() RETURNS uuid AS $$
     SELECT '00000000-0000-0000-0000-000000000000'::uuid;
 $$ LANGUAGE sql IMMUTABLE;
@@ -859,7 +864,8 @@ CREATE TABLE question_candidates (
     acquisition_method VARCHAR(40) NOT NULL
         CHECK (acquisition_method IN ('DOCUMENT_IMPORT', 'WEB_CRAWL', 'DRIVE_SYNC', 'AI_GENERATED', 'MANUAL_AUTHOR')),
     item_type VARCHAR(40) NOT NULL
-        CHECK (item_type IN ('SINGLE_CHOICE', 'MULTIPLE_SELECT', 'CLUSTER_TRUE_FALSE', 'SHORT_NUMERIC', 'ESSAY', 'GROUP_STEM')),
+        CHECK (item_type IN ('SINGLE_CHOICE', 'MULTIPLE_SELECT', 'CLUSTER_TRUE_FALSE', 'SHORT_NUMERIC', 'ESSAY', 'GROUP_STEM',
+                              'FILL_IN_BLANK', 'MATCHING', 'SENTENCE_ORDERING')), -- GĐ 2A (Alembic 4e5f6a7b8c9d): dạng câu ngoại ngữ
     payload_json JSONB NOT NULL,
     content_hash CHAR(64) NOT NULL,
     structural_hash CHAR(64) NOT NULL,
@@ -901,7 +907,8 @@ CREATE TABLE questions (
         CHECK (visibility_scope IN ('SYSTEM_PUBLIC', 'TENANT_PRIVATE', 'SHARED_PARTNER')),
     stable_code VARCHAR(100) NOT NULL,
     item_type VARCHAR(40) NOT NULL
-        CHECK (item_type IN ('SINGLE_CHOICE', 'MULTIPLE_SELECT', 'CLUSTER_TRUE_FALSE', 'SHORT_NUMERIC', 'ESSAY', 'GROUP_STEM')),
+        CHECK (item_type IN ('SINGLE_CHOICE', 'MULTIPLE_SELECT', 'CLUSTER_TRUE_FALSE', 'SHORT_NUMERIC', 'ESSAY', 'GROUP_STEM',
+                              'FILL_IN_BLANK', 'MATCHING', 'SENTENCE_ORDERING')), -- GĐ 2A (Alembic 4e5f6a7b8c9d): dạng câu ngoại ngữ
     primary_taxonomy_node_id UUID REFERENCES taxonomy_nodes(id),
     curriculum_node_id UUID REFERENCES curriculum_nodes(id),
     exam_framework_tags VARCHAR(50)[] NOT NULL DEFAULT '{SGK_KNTT}',
@@ -935,10 +942,16 @@ CREATE TABLE question_stimuli (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     stimulus_type VARCHAR(40) NOT NULL
-        CHECK (stimulus_type IN ('READING_PASSAGE', 'EXPERIMENT_CONTEXT', 'DATA_TABLE', 'SHARED_FIGURE')),
+        CHECK (stimulus_type IN ('READING_PASSAGE', 'EXPERIMENT_CONTEXT', 'DATA_TABLE', 'SHARED_FIGURE', 'AUDIO_CLIP')),
     body_json JSONB NOT NULL,
+    -- GĐ 2A (Alembic 4e5f6a7b8c9d): AUDIO_CLIP = đoạn nghe (asset audio trong body_json.media), transcript theo mốc thời
+    -- gian (là "đáp án" của bài nghe: ulp_exam_session_rw KHÔNG được đọc cột này) và số lượt nghe tối đa (1 cho thi thử).
+    transcript_json JSONB,
+    max_plays SMALLINT CONSTRAINT ck_question_stimuli_max_plays CHECK (max_plays IS NULL OR max_plays BETWEEN 1 AND 10),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (id, tenant_id)
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ck_question_stimuli_audio_only_fields
+        CHECK (stimulus_type = 'AUDIO_CLIP' OR (transcript_json IS NULL AND max_plays IS NULL))
 );
 
 CREATE TABLE question_versions (
@@ -1106,8 +1119,12 @@ CREATE TABLE blueprints (
 CREATE TABLE assessments (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    -- C04/C05 (Alembic b9c0d1e2f3a4): đề riêng của giáo viên (TEACHER_PRIVATE) / học sinh tự luyện (LEARNER_PRIVATE)
     visibility_scope VARCHAR(20) NOT NULL DEFAULT 'TENANT_PRIVATE'
-        CHECK (visibility_scope IN ('SYSTEM_PUBLIC', 'TENANT_PRIVATE')),
+        CONSTRAINT ck_assessments_visibility_scope
+        CHECK (visibility_scope IN ('SYSTEM_PUBLIC', 'TENANT_PRIVATE', 'TEACHER_PRIVATE', 'LEARNER_PRIVATE')),
+    owner_membership_id UUID,
+    share_code VARCHAR(20), -- mã chia sẻ ngắn (link/mã đề), duy nhất trong tenant không phân biệt hoa thường
     title VARCHAR(500) NOT NULL,
     subject_code VARCHAR(50) NOT NULL,
     grade_band VARCHAR(30) NOT NULL,
@@ -1130,10 +1147,18 @@ CREATE TABLE assessments (
     CONSTRAINT chk_assessment_publish_gate CHECK (
         publication_status <> 'PUBLISHED'
         OR (verification_status = 'VERIFIED' AND rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE') AND current_version_id IS NOT NULL)
-    )
+    ),
+    CONSTRAINT ck_assessments_private_owner
+        CHECK (visibility_scope NOT IN ('TEACHER_PRIVATE', 'LEARNER_PRIVATE') OR owner_membership_id IS NOT NULL),
+    CONSTRAINT fk_assessments_owner_membership_tenant
+        FOREIGN KEY (owner_membership_id, tenant_id) REFERENCES memberships(id, tenant_id) ON DELETE RESTRICT
 );
 -- SEO P1: URL của đề công khai (/de-thi/<slug>), duy nhất trong tenant
 CREATE UNIQUE INDEX uq_assessments_tenant_slug ON assessments (tenant_id, slug) WHERE slug IS NOT NULL;
+-- C05 (Alembic b9c0d1e2f3a4): tra đề theo mã chia sẻ & danh sách "đề của tôi"
+CREATE UNIQUE INDEX uq_assessments_tenant_share_code ON assessments (tenant_id, upper(share_code)) WHERE share_code IS NOT NULL;
+CREATE INDEX ix_assessments_owner_membership ON assessments (tenant_id, owner_membership_id, created_at DESC)
+    WHERE owner_membership_id IS NOT NULL;
 
 -- Tách hoàn toàn structure_snapshot_json (không đáp án) và bảng assessment_answer_keys (ADR-005 & Runbook 9)
 CREATE TABLE assessment_versions (
@@ -1446,12 +1471,26 @@ CREATE TABLE remediation_tasks (
 CREATE TABLE flashcard_decks (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     tenant_id UUID NOT NULL,
-    membership_id UUID NOT NULL,
+    membership_id UUID, -- GĐ 2A: NULL chỉ cho bộ thẻ công khai của tenant hệ thống (ck_flashcard_decks_owner)
     title VARCHAR(255) NOT NULL,
+    -- GĐ 2A (Alembic 4e5f6a7b8c9d): bộ thẻ công khai SYSTEM_PUBLIC; học sinh "đăng ký" = nhân bản sang tenant của mình
+    -- (source_deck_id = bộ gốc, tối đa 1 bản sao mỗi học sinh), giữ nguyên composite-FK tenancy của revision_schedules.
+    visibility_scope VARCHAR(20) NOT NULL DEFAULT 'TENANT_PRIVATE'
+        CONSTRAINT ck_flashcard_decks_visibility_scope CHECK (visibility_scope IN ('SYSTEM_PUBLIC', 'TENANT_PRIVATE')),
+    access_tier VARCHAR(20) NOT NULL DEFAULT 'FREE'
+        CONSTRAINT ck_flashcard_decks_access_tier
+        CHECK (access_tier IN ('FREE', 'STUDENT_PRO', 'TEACHER_PRO', 'SCHOOL_ENTERPRISE')),
+    description TEXT,
+    pack_code VARCHAR(60), -- EN_THPT, IELTS_ACADEMIC, TOEIC_LR ...
+    source_deck_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (id, tenant_id),
-    FOREIGN KEY (membership_id, tenant_id) REFERENCES memberships(id, tenant_id) ON DELETE CASCADE
+    FOREIGN KEY (membership_id, tenant_id) REFERENCES memberships(id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ck_flashcard_decks_owner CHECK (membership_id IS NOT NULL OR visibility_scope = 'SYSTEM_PUBLIC')
 );
+CREATE UNIQUE INDEX uq_flashcard_decks_membership_source ON flashcard_decks (membership_id, source_deck_id)
+    WHERE source_deck_id IS NOT NULL;
+CREATE INDEX ix_flashcard_decks_public ON flashcard_decks (tenant_id, visibility_scope, pack_code);
 
 CREATE TABLE flashcards (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
@@ -1460,10 +1499,23 @@ CREATE TABLE flashcards (
     front_md TEXT NOT NULL,
     back_md TEXT NOT NULL,
     source_question_version_id UUID REFERENCES question_versions(id),
+    -- GĐ 2A (Alembic 4e5f6a7b8c9d): thẻ từ vựng. Cột thật để lọc/đánh index/FK; phần mô tả trong lexical_json
+    -- {phonetic_ipa, meaning_vi, example_sentence, example_translation}.
+    headword VARCHAR(120),
+    part_of_speech VARCHAR(30),
+    cefr_level VARCHAR(2) CONSTRAINT ck_flashcards_cefr_level
+        CHECK (cefr_level IS NULL OR cefr_level IN ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')),
+    audio_asset_id UUID REFERENCES assets(id) ON DELETE SET NULL,
+    lexical_json JSONB NOT NULL DEFAULT '{}' CONSTRAINT ck_flashcards_lexical_json_object
+        CHECK (jsonb_typeof(lexical_json) = 'object'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (id, tenant_id),
     FOREIGN KEY (deck_id, tenant_id) REFERENCES flashcard_decks(id, tenant_id) ON DELETE CASCADE
 );
+CREATE INDEX ix_flashcards_deck ON flashcards (tenant_id, deck_id);
+CREATE INDEX ix_flashcards_headword ON flashcards (tenant_id, lower(headword)) WHERE headword IS NOT NULL;
+-- GĐ 2A: ulp_app_rw sửa nội dung thẻ (GRANT UPDATE theo cột front_md, back_md, headword, part_of_speech, cefr_level,
+-- audio_asset_id, lexical_json; không đổi deck_id/tenant_id) và xóa thẻ/bộ thẻ của chính học sinh (GRANT DELETE).
 
 CREATE TABLE revision_schedules (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
@@ -1753,6 +1805,9 @@ CREATE TABLE outbox_events (
 );
 -- Phục vụ truy vấn nhận việc của Relay: dòng PENDING đã đến hạn, cũ nhất trước (next_attempt_at lọc phần dư).
 CREATE INDEX ix_outbox_events_pending ON outbox_events (created_at, event_id) WHERE status = 'PENDING';
+-- Làn chấm nhanh (Alembic 5f6a7b8c9d0e, tạo CONCURRENTLY): worker chỉ nhận attempt.submitted / attempt.expired,
+-- cũ nhất trước, không phải duyệt qua backlog PENDING của các loại sự kiện khác.
+CREATE INDEX ix_outbox_events_pending_type ON outbox_events (event_type, created_at) WHERE status = 'PENDING';
 
 -- Bảng Inbox cho Idempotent Event Consumers (Khắc phục lỗi thiếu Consumer Idempotency)
 CREATE TABLE inbox_events (
@@ -1983,6 +2038,10 @@ CREATE POLICY hybrid_read_policy ON assessments FOR SELECT USING (
         AND publication_status = 'PUBLISHED'
         AND rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE'))
 );
+-- C04/C05 (Alembic b9c0d1e2f3a4): RESTRICTIVE (AND với mọi policy permissive) — đề LEARNER_PRIVATE chỉ chủ sở hữu đọc/ghi.
+CREATE POLICY learner_private_owner_policy ON assessments AS RESTRICTIVE FOR ALL
+    USING (visibility_scope <> 'LEARNER_PRIVATE' OR owner_membership_id = (SELECT current_app_membership_id()))
+    WITH CHECK (visibility_scope <> 'LEARNER_PRIVATE' OR owner_membership_id = (SELECT current_app_membership_id()));
 
 CREATE POLICY hybrid_read_policy ON content_versions FOR SELECT USING (
     tenant_id = (SELECT current_app_tenant_id())
@@ -2355,9 +2414,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE ulp_migrator IN SCHEMA public REVOKE ALL ON TA
 
 -- 5b. Role Phòng Thi (ulp_exam_session_rw): Ghi được bài làm Autosave nhưng bị chặn tuyệt đối đọc bảng đáp án
 GRANT SELECT ON
-    v_public_question_versions, questions, question_versions, question_options, question_stimuli, question_assets,
+    v_public_question_versions, questions, question_versions, question_options, question_assets,
     assets, assessments, assessment_versions, assessment_items, assessment_assignments, memberships
 TO ulp_exam_session_rw;
+-- GĐ 2A (Alembic 4e5f6a7b8c9d): question_stimuli đọc theo cột, KHÔNG có transcript_json (đáp án của bài nghe).
+GRANT SELECT (id, tenant_id, stimulus_type, body_json, max_plays, created_at) ON question_stimuli TO ulp_exam_session_rw;
 -- C05/F02: bắt đầu bài theo assignment kiểm tra học sinh là thành viên ACTIVE của lớp (chỉ danh sách lớp, không có đáp án).
 GRANT SELECT ON classes, class_members TO ulp_exam_session_rw;
 GRANT SELECT, INSERT ON attempts TO ulp_exam_session_rw;

@@ -53,6 +53,9 @@ class QuestionItemType(StrEnum):
     SHORT_NUMERIC = "SHORT_NUMERIC"
     ESSAY = "ESSAY"
     GROUP_STEM = "GROUP_STEM"
+    FILL_IN_BLANK = "FILL_IN_BLANK"  # one or several blanks, each with its accepted spellings
+    MATCHING = "MATCHING"  # prompts matched to options (an option may serve several prompts)
+    SENTENCE_ORDERING = "SENTENCE_ORDERING"  # put the segments in order
 
 
 class AcquisitionMethod(StrEnum):

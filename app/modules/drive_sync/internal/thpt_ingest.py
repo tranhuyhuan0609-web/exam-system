@@ -1372,7 +1372,20 @@ async def ingest_thpt_subject(
             )
         )
         new_units_processed += 1
-        if len(prepared_pairs) >= 4 and created_q == 0 and dup_q == 0 and unresolved_q >= 4:
+        quota_429_q = sum(
+            1
+            for _, pq in prepared_pairs
+            if "429" in str(pq.skipped_reason or "")
+            or "429" in str(getattr(pq.solve, "unresolved_reason", None) or "")
+        )
+        ai_ok_q = sum(
+            1
+            for _, pq in prepared_pairs
+            if pq.solve is not None and pq.solve.answer_schema is not None and pq.solve.answer_source == "AI"
+        )
+        all_failed_unit = len(prepared_pairs) >= 4 and created_q == 0 and dup_q == 0 and unresolved_q >= 4
+        quota_stalled_unit = quota_429_q >= 3 and ai_ok_q == 0
+        if all_failed_unit or quota_stalled_unit:
             consecutive_all_failed += 1
         else:
             consecutive_all_failed = 0

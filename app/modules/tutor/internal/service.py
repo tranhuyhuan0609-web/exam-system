@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.search.public import search_documents_fts
 from app.modules.tutor.internal.guard import (
     LearnerAttemptSnapshot,
     RetrievalCandidate,
@@ -126,10 +127,14 @@ async def _retrieve_grounded_context(
     context_content_version_id: uuid.UUID | None,
     context_question_version_id: uuid.UUID | None,
     limit: int = 5,
+    query_text: str | None = None,
 ) -> tuple[GroundedCitation, ...]:
-    """Fetch strictly PUBLISHED + immutable RAG context rows visible to the tenant."""
+    """Fetch strictly PUBLISHED + immutable RAG context rows visible to the tenant: the pinned lesson / question
+    first, then (GĐ 2A) the lessons and questions the learner's message matches in `search_documents` (Vietnamese
+    FTS), then the newest ones."""
     candidates: list[RetrievalCandidate] = []
     meta_by_id: dict[str, tuple[str, str, Decimal]] = {}
+    hit_items, hit_questions = await _search_hits(session, query_text)
 
     content_rows = (
         await session.execute(
@@ -144,13 +149,14 @@ async def _retrieve_grounded_context(
                   AND cv.is_immutable IS TRUE
                   AND ci.rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE')
                   AND (cv.tenant_id = :tenant_id OR ci.visibility_scope = 'SYSTEM_PUBLIC')
-                ORDER BY (cv.id = :pinned_cv_id) DESC, cv.created_at DESC
+                ORDER BY (cv.id = :pinned_cv_id) DESC, (ci.id = ANY(:hit_items)) DESC, cv.created_at DESC
                 LIMIT :limit
                 """
             ),
             {
                 "tenant_id": tenant_id,
                 "pinned_cv_id": context_content_version_id,
+                "hit_items": hit_items,
                 "limit": limit,
             },
         )
@@ -203,13 +209,14 @@ async def _retrieve_grounded_context(
                       AND qv.is_immutable IS TRUE
                       AND q.rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE')
                       AND (qv.tenant_id = :tenant_id OR qv.visibility_scope = 'SYSTEM_PUBLIC')
-                    ORDER BY (qv.id = :pinned_qv_id) DESC, qv.created_at DESC
+                    ORDER BY (qv.id = :pinned_qv_id) DESC, (q.id = ANY(:hit_questions)) DESC, qv.created_at DESC
                     LIMIT :limit
                     """
                 ),
                 {
                     "tenant_id": tenant_id,
                     "pinned_qv_id": context_question_version_id,
+                    "hit_questions": hit_questions,
                     "limit": limit,
                 },
             )
@@ -243,6 +250,22 @@ async def _retrieve_grounded_context(
             )
         )
     return tuple(citations)
+
+
+async def _search_hits(session: AsyncSession, query_text: str | None) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """(content item ids, question ids) the message matches, best first; none when the search fails (in a
+    savepoint: a failed search never aborts the tutor's transaction)."""
+    words = (query_text or "").strip()
+    if len(words) < 3:
+        return [], []
+    try:
+        async with session.begin_nested():
+            page = await search_documents_fts(session, query_text=words[:200], limit=10)
+    except Exception:  # noqa: BLE001 - retrieval falls back to the newest published rows
+        return [], []
+    items = [h.entity_id for h in page.items if h.doc_type == "CONTENT"]
+    questions = [h.entity_id for h in page.items if h.doc_type == "QUESTION"]
+    return items, questions
 
 
 async def _load_answer_schema_for_shield(
