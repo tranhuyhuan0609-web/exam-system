@@ -34,9 +34,57 @@ export interface PublishedQuestionEntry {
 /** A practice question of a lesson with what the inline check needs (from the public detail; no answer while the
  * question is in an open exam). */
 export interface LessonPracticeQuestion extends PublishedQuestionEntry {
+  /** the full stem (the list gives only its start) */
+  readonly stem_text?: string;
   readonly options?: readonly { readonly key: string; readonly text: string }[];
-  readonly correct_option?: string | null;
+  readonly correct_option?: string | null; // SINGLE_CHOICE
+  readonly correct_value?: string | null; // SHORT_NUMERIC
+  readonly correct_statements?: Readonly<Partial<Record<"a" | "b" | "c" | "d", boolean>>> | null; // CLUSTER_TRUE_FALSE
   readonly solution_summary?: string | null;
+}
+
+/** The `practice` part of a `/questions/published?include_practice=true` entry (null keys while an exam is open). */
+export interface PublicPracticePayload {
+  readonly stem?: { readonly text?: unknown } | null;
+  readonly options?: readonly { readonly key?: unknown; readonly text?: unknown }[] | null;
+  readonly correct_answer?: {
+    readonly correct_option?: unknown;
+    readonly value?: unknown;
+    readonly statements?: unknown;
+  } | null;
+  readonly solution_summary?: unknown;
+}
+
+/** A list entry and its practice payload as the inline check reads it; anything malformed is left out (the
+ * question then stays a plain link to its page). */
+export function toLessonPracticeQuestion(
+  entry: PublishedQuestionEntry,
+  practice: PublicPracticePayload | null | undefined,
+): LessonPracticeQuestion {
+  if (!practice) return entry;
+  const options = (practice.options ?? [])
+    .filter((o) => typeof o.key === "string" && typeof o.text === "string")
+    .map((o) => ({ key: o.key as string, text: o.text as string }));
+  const key = practice.correct_answer ?? null;
+  const rawStatements = key?.statements;
+  const statements =
+    rawStatements && typeof rawStatements === "object" && !Array.isArray(rawStatements)
+      ? Object.fromEntries(
+          Object.entries(rawStatements as Record<string, unknown>).filter(
+            ([k, v]) => ["a", "b", "c", "d"].includes(k) && typeof v === "boolean",
+          ),
+        )
+      : null;
+  const value = key?.value;
+  return {
+    ...entry,
+    ...(typeof practice.stem?.text === "string" && practice.stem.text.trim() ? { stem_text: practice.stem.text } : {}),
+    options,
+    correct_option: typeof key?.correct_option === "string" ? key.correct_option : null,
+    correct_value: typeof value === "string" || typeof value === "number" ? String(value) : null,
+    correct_statements: statements && Object.keys(statements).length === 4 ? statements : null,
+    solution_summary: typeof practice.solution_summary === "string" ? practice.solution_summary : null,
+  };
 }
 
 // --- slugs ---------------------------------------------------------------------------------------------------------

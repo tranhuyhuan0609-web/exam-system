@@ -36,6 +36,7 @@ import {
   type SubmitAttemptResponse,
 } from "@/lib/exam-submission";
 import { ServerClock } from "@/lib/server-clock";
+import { isDemoFallbackAllowed } from "@/lib/runtime-mode";
 import {
   resolveWorkspaceUiState,
   type WorkspaceUiInput,
@@ -248,6 +249,7 @@ export function ExamRoomShell({
   const isLocalDemoExam =
     !fetchFn &&
     !injectedStore &&
+    isDemoFallbackAllowed() &&
     (Boolean(isDemoMode) || hasDemoQueryFlag() || !isUuid(attemptId));
   const answersRef = useRef<AnswerMap>(answers);
   answersRef.current = answers;
@@ -432,6 +434,15 @@ export function ExamRoomShell({
             submission_id?: string;
             submitted_at_server_iso?: string;
             submitted_at?: string;
+            receipt?: {
+              receipt_id?: string;
+              signature?: string;
+              submitted_at?: string;
+            } | null;
+            grading?: {
+              mode?: "OBJECTIVE_ONLY" | "HYBRID";
+              result_url?: string;
+            } | null;
           };
           const normalizedStatus =
             typeof body.status === "string" ? body.status.toLowerCase() : "submitted";
@@ -441,9 +452,19 @@ export function ExamRoomShell({
               : "submitted";
           return {
             status: mappedStatus,
-            receiptId: body.receipt_id ?? body.submission_id ?? `RCPT-${attemptId.slice(0, 8)}`,
+            receiptId:
+              body.receipt?.receipt_id ??
+              body.receipt_id ??
+              body.submission_id ??
+              `RCPT-${attemptId.slice(0, 8)}`,
+            receiptSignature: body.receipt?.signature,
+            gradingMode: body.grading?.mode,
+            resultUrl: body.grading?.result_url,
             submittedAtServerIso:
-              body.submitted_at_server_iso ?? body.submitted_at ?? new Date().toISOString(),
+              body.receipt?.submitted_at ??
+              body.submitted_at_server_iso ??
+              body.submitted_at ??
+              new Date().toISOString(),
           };
         } catch {
           return {
@@ -858,26 +879,26 @@ export function ExamRoomShell({
 
   return (
     <ErrorBoundary onRetry={() => void loadAttempt()}>
-      <div className="min-h-screen bg-slate-50">
-        {/* Sticky Exam Room Header */}
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+      <div className="min-h-screen bg-[var(--bg-canvas)]">
+        {/* Sticky Deep Navy Exam Room Header */}
+        <header className="sticky top-0 z-30 border-b border-slate-800/40 bg-[var(--bg-exam-bar)] text-white shadow-sm backdrop-blur-xs">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
             <div className="flex items-center gap-3">
               <Link href="/" className="flex items-center gap-2">
                 <img
                   src="/img/logo_transparent_128.png"
                   alt="H2Edu Logo"
-                  className="h-8 w-8 rounded-lg object-contain"
+                  className="h-8 w-8 rounded-lg bg-white/95 object-contain p-0.5"
                 />
-                <span className="inline-flex items-center rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
+                <span className="inline-flex items-center rounded-lg bg-teal-600 px-2.5 py-1 text-xs font-extrabold tracking-wide text-white">
                   H2Edu
                 </span>
               </Link>
               <div>
-                <h1 className="text-sm font-bold text-slate-900 sm:text-base">
+                <h1 className="text-sm font-bold text-white sm:text-base">
                   {attempt?.title ?? `Phòng thi ${attemptId}`}
                 </h1>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-200/85">
                   Học thông minh - Thi bứt phá • {attempt?.subjectName ?? "THPTQG 2025"}
                 </p>
               </div>

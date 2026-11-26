@@ -17,8 +17,7 @@ import {
   contentNodeId,
   fetchCurriculumVersions,
   fetchFreeLessons,
-  fetchPublicQuestionDetail,
-  fetchPublishedQuestions,
+  fetchPublicPractice,
   findVersionOfNode,
   jsonLdScript,
   lessonBreadcrumbJsonLd,
@@ -28,7 +27,6 @@ import {
   PublicBackendUnavailableError,
   type PublicCurriculumVersion,
   type PublishedContentEntry,
-  type PublishedQuestionEntry,
   readPublicJson,
   resolveSiteUrl,
   subjectHref,
@@ -162,32 +160,11 @@ async function practiceQuestionsFor(item: NonNullable<BackendContentBySlugRespon
     item.curriculum_node_id ? { curriculumNodeId: item.curriculum_node_id } : null,
   ]) {
     if (!filter) continue;
-    const read = await fetchPublishedQuestions({ limit: PRACTICE_QUESTIONS, ...filter });
-    if (read.status === "ok" && read.data.items.length > 0) return withInlineCheck(read.data.items);
+    // one request: each entry comes with its stem, options and (unless an exam is open) key and solution
+    const read = await fetchPublicPractice({ limit: PRACTICE_QUESTIONS, ...filter });
+    if (read.status === "ok" && read.data.length > 0) return read.data;
   }
   return [];
-}
-
-/** Each practice question with what the inline check needs: its options and, unless it is in an exam open now (the
- * API then gives no answer), its key and solution. A detail that cannot be read leaves the question a plain link. */
-async function withInlineCheck(items: readonly PublishedQuestionEntry[]): Promise<LessonPracticeQuestion[]> {
-  return Promise.all(
-    items.map(async (q): Promise<LessonPracticeQuestion> => {
-      if (q.item_type !== "SINGLE_CHOICE") return q;
-      const detail = await fetchPublicQuestionDetail(q.id);
-      if (detail.status !== "ok") return q;
-      const options = (detail.data.shown_version?.options ?? [])
-        .filter((o) => typeof o.key === "string" && typeof o.text === "string")
-        .map((o) => ({ key: o.key as string, text: o.text as string }));
-      const key = detail.data.correct_answer?.correct_option;
-      return {
-        ...q,
-        options,
-        correct_option: typeof key === "string" ? key : null,
-        solution_summary: detail.data.solution_summary ?? null,
-      };
-    }),
-  );
 }
 
 /** Everything the page renders, read once per request (`cache`): the lesson (404 -> `notFound()`, a failure -> 5xx),

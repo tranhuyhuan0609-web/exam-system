@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import React from "react";
+import { describe, expect, it, vi } from "vitest";
+import { RegisterShell } from "@/components/auth/RegisterShell";
+import { PricingPlansShell } from "@/components/billing/PricingPlansShell";
+import { StudentBentoDashboard } from "@/components/dashboard/StudentBentoDashboard";
+import { FlashcardFsrsShell, type DueCardDto } from "@/components/flashcards/FlashcardFsrsShell";
+import { LanguageStudioShell } from "@/components/language/LanguageStudioShell";
+import { NotificationsShell } from "@/components/notifications/NotificationsShell";
+import { PrivacySecurityShell } from "@/components/privacy/PrivacySecurityShell";
+import { DgnlHubShell } from "@/components/higher-ed/DgnlHubShell";
+import { HigherEdHubShell } from "@/components/higher-ed/HigherEdHubShell";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+describe("B2B2C New Pages: /tong-quan, /flashcards, /ngoai-ngu, /dang-ky, /tai-khoan/bao-mat, /goi-dich-vu, /thong-bao", () => {
+  it("FlashcardFsrsShell flips card and submits FSRS v5 rating", async () => {
+    const dueCard: DueCardDto = {
+      schedule_id: "sched-1",
+      deck_title: "IELTS Core Vocabulary",
+      reps: 1,
+      lapses: 0,
+      due_at: "2026-11-26T00:00:00Z",
+      is_new: false,
+      card: {
+        id: "card-1",
+        deck_id: "deck-1",
+        front_md: "What does **ubiquitous** mean?",
+        back_md: "Có mặt ở khắp mọi nơi.",
+        headword: "ubiquitous",
+        part_of_speech: "adj",
+        cefr_level: "C1",
+        lexical: {
+          phonetic_ipa: "/juːˈbɪk.wɪ.təs/",
+          example_sentence: "Smartphones have become ubiquitous in modern classrooms.",
+        },
+      },
+    };
+
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ next_review_date: "2026-11-29" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    render(<FlashcardFsrsShell initialDueCards={[dueCard]} fetchFn={mockFetch} />);
+
+    expect(screen.getAllByText("ubiquitous").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("/juːˈbɪk.wɪ.təs/")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("fsrs-flip-btn"));
+    expect(screen.getByTestId("fsrs-card-back")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("fsrs-rate-3"));
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/flashcards/card-1/review"),
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("StudentBentoDashboard renders Bento KPIs and published papers", async () => {
+    const mockFetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("due-today")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ due_count: 14 }), { status: 200, headers: { "Content-Type": "application/json" } }),
+        );
+      }
+      if (url.includes("published")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [{ id: "p1", slug: "de-toan-1", title: "Đề Toán Sở HN 2025", subject_code: "MATH" }] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+
+    render(<StudentBentoDashboard fetchFn={mockFetch} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("14")).toBeTruthy();
+      expect(screen.getByText("Đề Toán Sở HN 2025")).toBeTruthy();
+    });
+  });
+
+  it("LanguageStudioShell renders 4 skills and public decks", () => {
+    render(
+      <LanguageStudioShell
+        initialDecks={[
+          {
+            id: "d1",
+            title: "3000 Từ vựng THPTQG",
+            description: "Tổng hợp từ vựng trọng tâm",
+            visibility_scope: "SYSTEM_PUBLIC",
+            access_tier: "FREE",
+            card_count: 120,
+            due_count: 0,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Từ vựng Thông minh")).toBeTruthy();
+    expect(screen.getByText("Luyện Nghe (Listening)")).toBeTruthy();
+    expect(screen.getByText("3000 Từ vựng THPTQG")).toBeTruthy();
+  });
+
+  it("RegisterShell shows under-16 parental consent box when birth year < 16 years ago", () => {
+    render(<RegisterShell />);
+    fireEvent.change(screen.getByTestId("reg-birth-year"), { target: { value: "2014" } });
+    expect(screen.getByTestId("under-16-consent-box")).toBeTruthy();
+  });
+
+  it("PrivacySecurityShell calls data-erasure-requests on exact confirmation phrase", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ certificate_id: "CERT-999", key_destroyed: true }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    render(<PrivacySecurityShell fetchFn={mockFetch} />);
+    fireEvent.change(screen.getByTestId("erase-confirm-input"), { target: { value: "XOA TAI KHOAN" } });
+    fireEvent.click(screen.getByTestId("erase-submit-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("erasure-certificate")).toBeTruthy();
+    });
+  });
+
+  it("PricingPlansShell and NotificationsShell render plans and mark read", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    render(<PricingPlansShell />);
+    expect(screen.getByText("Học sinh Bứt phá PRO")).toBeTruthy();
+
+    render(
+      <NotificationsShell
+        initialItems={[{ id: "n1", title: "Bài thi Toán đã có điểm", is_read: false }]}
+        fetchFn={mockFetch}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("mark-read-n1"));
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/inbox/n1/read"),
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("DgnlHubShell and HigherEdHubShell render DGNL frameworks and 3 Higher-Ed groups", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ blueprint_templates: [{ id: "m1" }, { id: "m2" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    render(<DgnlHubShell initialFrameworks={[{ code: "DGNL_HSA", name: "ĐGNL ĐHQG Hà Nội (HSA)" }]} fetchFn={mockFetch} />);
+    fireEvent.click(screen.getByTestId("inspect-fw-DGNL_HSA"));
+    await waitFor(() => {
+      expect(screen.getByTestId("dgnl-matrix-detail").textContent).toContain("2 mẫu ma trận");
+    });
+
+    render(<HigherEdHubShell />);
+    expect(screen.getByText("Giải tích 1")).toBeTruthy();
+    expect(screen.getByText("Cấu trúc dữ liệu & Giải thuật")).toBeTruthy();
+    expect(screen.getByText("Kinh tế học Vi mô")).toBeTruthy();
+  });
+});

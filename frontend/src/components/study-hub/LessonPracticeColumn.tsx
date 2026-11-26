@@ -15,32 +15,32 @@ const BLOCK_STYLES: Record<
   { readonly wrapper: string; readonly badge: string; readonly label: string }
 > = {
   THEORY_SUMMARY: {
-    wrapper: "border-slate-200 bg-white",
-    badge: "bg-slate-100 text-slate-700",
+    wrapper: "bento-card border-slate-200/90 bg-white",
+    badge: "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200/70",
     label: "Tóm tắt lý thuyết",
   },
   FORMULA_BOX: {
-    wrapper: "border-blue-300 bg-blue-50/70 ring-1 ring-blue-100",
-    badge: "bg-blue-700 text-white",
+    wrapper: "formula-accent-bar border-teal-200/90 ring-1 ring-teal-100",
+    badge: "bg-teal-700 text-white shadow-xs",
     label: "Hộp công thức",
   },
   METHOD_STEPS: {
-    wrapper: "border-indigo-200 bg-indigo-50/40",
+    wrapper: "bento-card border-indigo-200/80 bg-indigo-50/35",
     badge: "bg-indigo-100 text-indigo-800",
     label: "Các bước giải",
   },
   TIP_WARNING: {
-    wrapper: "border-amber-300 bg-amber-50/70",
-    badge: "bg-amber-100 text-amber-900",
+    wrapper: "bento-card border-amber-300/90 bg-amber-50/60",
+    badge: "bg-amber-100 text-amber-900 ring-1 ring-amber-200",
     label: "Chú ý / Bẫy hay sai",
   },
   WORKED_EXAMPLE: {
-    wrapper: "border-emerald-200 bg-white",
+    wrapper: "bento-card border-emerald-200/90 bg-white",
     badge: "bg-emerald-100 text-emerald-800",
     label: "Ví dụ mẫu",
   },
   TEXTBOOK_EXERCISE_QA: {
-    wrapper: "border-teal-200 bg-white",
+    wrapper: "bento-card border-teal-200/90 bg-white",
     badge: "bg-teal-100 text-teal-900",
     label: "Giải bài tập SGK",
   },
@@ -81,6 +81,7 @@ export function LessonPracticeColumn({
 }: LessonPracticeColumnProps) {
   const showPublicPractice = practiceQuestions !== undefined && practiceItems.length === 0;
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
+  const [copiedFormulaId, setCopiedFormulaId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PracticeTabType>("SINGLE_CHOICE");
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [checkedItems, setCheckedItems] = useState<Record<string, { correct: boolean; message: string }>>({});
@@ -218,17 +219,22 @@ export function LessonPracticeColumn({
       className="min-w-0 w-full max-w-[760px] flex-1 space-y-6"
     >
       {/* Lesson header card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+      <div className="bento-card rounded-2xl p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-700">
-              <span className="rounded-full bg-blue-50 px-2.5 py-0.5">{bookSeries}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-indigo-700">
+              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 ring-1 ring-indigo-200/70">{bookSeries}</span>
               <span>·</span>
               <span>{subjectLabel}</span>
               <span>·</span>
               <span>{gradeLabel}</span>
             </div>
-            <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">{title}</h1>
+            <h1 className="mt-2.5 text-2xl font-extrabold tracking-tight text-slate-900">{title}</h1>
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500">
+              <span>{blocks.length} phần kiến thức</span>
+              <span>·</span>
+              <span>~{Math.max(3, blocks.length * 2)} phút đọc</span>
+            </div>
           </div>
           <ContentPreviewPdfButton
             contentItemId={contentItemId}
@@ -250,12 +256,27 @@ export function LessonPracticeColumn({
             <article
               key={block.id}
               data-testid={`study-block-${block.kind}`}
-              className={`rounded-2xl border p-5 shadow-xs ${style.wrapper}`}
+              className={`rounded-2xl border p-5 transition-shadow hover:shadow-sm ${style.wrapper}`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${style.badge}`}>
                   {style.label}
                 </span>
+                {block.kind === "FORMULA_BOX" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== "undefined" && navigator.clipboard) {
+                        void navigator.clipboard.writeText(block.content);
+                        setCopiedFormulaId(block.id);
+                        setTimeout(() => setCopiedFormulaId((cur) => (cur === block.id ? null : cur)), 1800);
+                      }
+                    }}
+                    className="rounded-lg border border-teal-200 bg-white/85 px-2.5 py-1 text-[11px] font-bold text-teal-800 transition hover:bg-teal-50"
+                  >
+                    {copiedFormulaId === block.id ? "Đã chép LaTeX" : "Chép công thức"}
+                  </button>
+                )}
               </div>
               <h2 className="mt-2 text-base font-bold text-slate-900">{block.title}</h2>
               <div className="mt-2 text-sm leading-relaxed text-slate-800">

@@ -14,7 +14,10 @@ import {
   lessonHref,
   paperHref,
   questionHref,
+  toLessonPracticeQuestion,
   type LessonNeighbors,
+  type LessonPracticeQuestion,
+  type PublicPracticePayload,
   type PublishedContentEntry,
   type PublishedQuestionEntry,
 } from "@/lib/public-seo-links";
@@ -571,21 +574,31 @@ export function fetchPublicPaper(slugOrId: string): Promise<PublicRead<PublicPap
   return readPublicJson<PublicPaperDetail>(`/api/v1/assessments/published/${encodeURIComponent(slugOrId)}`);
 }
 
-// --- one public question (lesson practice) --------------------------------------------------------------------------
+// --- a lesson's practice questions (inline check) -----------------------------------------------------------------
 
-export interface PublicQuestionDetail {
-  readonly question: { readonly id: string; readonly item_type: string };
-  readonly shown_version: { readonly options?: readonly { readonly key?: string; readonly text?: string }[] } | null;
-  readonly correct_answer?: PublicCorrectAnswer | null;
-  readonly solution_summary?: string | null;
-}
-
-/** A question's detail for a lesson's inline practice. Revalidated every 60 s, as the answer page itself: an
- * assignment opened meanwhile hides the answer again within a minute. */
-export function fetchPublicQuestionDetail(id: string): Promise<PublicRead<PublicQuestionDetail>> {
-  return readPublicJson<PublicQuestionDetail>(`/api/v1/questions/published/${encodeURIComponent(id)}`, {
-    revalidate: 60,
-  });
+/** The public questions of one topic or lesson with what the inline check needs (stem, options, key, solution) in ONE
+ * request (`include_practice=true`, at most 20). Revalidated every 60 s, as an answer page: an assignment opened
+ * meanwhile hides the keys again within a minute (the backend withholds them, fail closed). */
+export async function fetchPublicPractice(params: {
+  readonly limit?: number;
+  readonly taxonomyNodeId?: string | null;
+  readonly curriculumNodeId?: string | null;
+}): Promise<PublicRead<LessonPracticeQuestion[]>> {
+  const qs = new URLSearchParams({ limit: String(Math.min(params.limit ?? 10, 20)), include_practice: "true" });
+  if (params.taxonomyNodeId) qs.set("taxonomy_node_id", params.taxonomyNodeId);
+  else if (params.curriculumNodeId) qs.set("curriculum_node_id", params.curriculumNodeId);
+  else return { status: "ok", data: [] };
+  const read = await readPublicJson<Page<PublishedQuestionEntry & { readonly practice?: PublicPracticePayload | null }>>(
+    `/api/v1/questions/published?${qs}`,
+    { revalidate: 60 },
+  );
+  if (read.status !== "ok") return read;
+  return {
+    status: "ok",
+    data: (read.data.items ?? [])
+      .filter((q) => typeof q.id === "string" && q.id.trim().length > 0)
+      .map(({ practice, ...entry }) => toLessonPracticeQuestion(entry, practice)),
+  };
 }
 
 export function durationLabel(seconds: number): string {

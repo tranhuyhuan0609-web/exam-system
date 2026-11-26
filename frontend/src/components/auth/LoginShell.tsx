@@ -19,6 +19,7 @@ import {
   type DemoAccountPreset,
   type LoginPayloadLike,
 } from "@/lib/auth-client";
+import { isDemoFallbackAllowed } from "@/lib/runtime-mode";
 
 export interface LoginShellProps {
   fetchFn?: typeof fetch;
@@ -47,7 +48,10 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
   useEffect(() => {
     setCurrentSession(getAuthSession());
     const search = typeof window !== "undefined" ? window.location.search : "";
-    setShowDemoShortcuts(Boolean(demoMode) || hasDemoQueryFlag(search) || isDevAuthShortcutsEnabled(search));
+    setShowDemoShortcuts(
+      isDemoFallbackAllowed(search) &&
+        (Boolean(demoMode) || hasDemoQueryFlag(search) || isDevAuthShortcutsEnabled(search)),
+    );
   }, [demoMode]);
 
   const completeLogin = (session: AuthSession, message: string) => {

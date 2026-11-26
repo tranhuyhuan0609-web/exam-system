@@ -539,11 +539,14 @@ export function hasDemoQueryFlag(search?: string): boolean {
 }
 
 export function isDemoModeClient(propDemo?: boolean, search?: string): boolean {
+  if (process.env.NEXT_PUBLIC_ALLOW_DEMO_FALLBACK === "false") return false;
   if (propDemo) return true;
   return hasDemoQueryFlag(search);
 }
 
 export function isDevAuthShortcutsEnabled(search?: string): boolean {
+  if (process.env.NEXT_PUBLIC_ALLOW_DEMO_FALLBACK === "false") return false;
+  if (process.env.NEXT_PUBLIC_ALLOW_DEMO_FALLBACK === "true") return true;
   if (hasDemoQueryFlag(search)) return true;
   if (process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN === "1") return true;
   return process.env.NODE_ENV !== "production";

@@ -66,6 +66,22 @@ export function ExamSubmitModal({
                   <dd className="font-mono">{submissionState.receiptId}</dd>
                 </div>
               )}
+              {submissionState.receiptSignature && (
+                <div className="flex justify-between gap-2">
+                  <dt className="font-semibold">Chữ ký HMAC:</dt>
+                  <dd className="font-mono">{submissionState.receiptSignature.slice(0, 16)}…</dd>
+                </div>
+              )}
+              {submissionState.gradingMode && (
+                <div className="flex justify-between gap-2">
+                  <dt className="font-semibold">Trạng thái chấm:</dt>
+                  <dd className="font-semibold text-teal-800">
+                    {submissionState.gradingMode === "HYBRID"
+                      ? "Đã ghi nhận • Tự luận đang chấm nền"
+                      : "Trắc nghiệm • Chấm nhanh hoàn tất"}
+                  </dd>
+                </div>
+              )}
               {submissionState.submittedAtServerIso && (
                 <div className="flex justify-between gap-2">
                   <dt className="font-semibold">Thời gian máy chủ:</dt>

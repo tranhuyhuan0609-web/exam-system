@@ -11,12 +11,15 @@ import { CurriculumTreeSidebar } from "@/components/study-hub/CurriculumTreeSide
 import { LessonPublicPractice } from "@/components/study-hub/LessonPublicPractice";
 import { TextbookExerciseBlock } from "@/components/study-hub/TextbookExerciseBlock";
 import { orderStudyBlocks, type CurriculumTreeNode, type StudyBlock } from "@/components/study-hub/types";
+import { checkClusterTrueFalse, checkShortNumeric } from "@/lib/practice-check";
+import { fetchPublicPractice } from "@/lib/public-seo";
 import {
   balancedMathSnippet,
   cleanLessonTitle,
   isPublicPaperSlug,
   questionHref,
   questionIdFromParam,
+  toLessonPracticeQuestion,
   vietnameseSlug,
 } from "@/lib/public-seo-links";
 
@@ -359,7 +362,10 @@ describe("inline practice under a lesson", () => {
     let feedback = screen.getByTestId(`lesson-feedback-${Q_ID}`);
     expect(feedback.getAttribute("data-correct")).toBe("false");
     expect(feedback.textContent).toContain("đáp án là B");
-    expect(feedback.textContent).toContain("Áp dụng");
+    // the short solution is one click away (try first, then read)
+    expect(screen.queryByTestId(`lesson-solution-${Q_ID}`)).toBeNull();
+    fireEvent.click(screen.getByTestId(`lesson-solution-toggle-${Q_ID}`));
+    expect(screen.getByTestId(`lesson-solution-${Q_ID}`).textContent).toContain("Áp dụng");
 
     fireEvent.click(screen.getByTestId(`lesson-retry-${Q_ID}`));
     expect(screen.queryByTestId(`lesson-feedback-${Q_ID}`)).toBeNull();
@@ -382,5 +388,128 @@ describe("inline practice under a lesson", () => {
     cleanup();
     render(<LessonPublicPractice questions={[]} />);
     expect(screen.getByTestId("lesson-public-practice-empty")).toBeTruthy();
+  });
+
+  const numeric = {
+    ...base,
+    id: "ffffffff-ffff-4fff-8fff-ffffffffff11",
+    item_type: "SHORT_NUMERIC",
+    stem_excerpt: "Giá trị của $\\log_2 \\sqrt{2}$ là",
+    stem_text: "Giá trị của $\\log_2 \\sqrt{2}$ là bao nhiêu? (viết dưới dạng số thập phân)",
+    correct_value: "0.5",
+    solution_summary: "$\\log_2 2^{1/2} = 0{,}5$.",
+  };
+
+  it("checks a short-numeric answer with the THPTQG input rules (comma or dot, 4 characters, 0,01 tolerance)", () => {
+    render(<LessonPublicPractice questions={[numeric]} />);
+    const item = screen.getByTestId(`lesson-question-${numeric.id}`);
+    expect(item.getAttribute("data-practice")).toBe("NUMERIC");
+    expect(item.textContent).toContain("bao nhiêu"); // the full stem, not the excerpt
+    const input = screen.getByTestId(`lesson-numeric-${numeric.id}`) as HTMLInputElement;
+    const check = () => screen.getByTestId(`lesson-check-${numeric.id}`) as HTMLButtonElement;
+
+    fireEvent.change(input, { target: { value: "1.000" } });
+    expect(screen.getByTestId(`lesson-numeric-warning-${numeric.id}`).textContent).toContain("hàng nghìn");
+    expect(check().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "0,51" } });
+    expect(screen.queryByTestId(`lesson-numeric-warning-${numeric.id}`)).toBeNull();
+    fireEvent.click(check());
+    expect(screen.getByTestId(`lesson-feedback-${numeric.id}`).getAttribute("data-correct")).toBe("true"); // |0.51-0.5| <= 0.01
+
+    fireEvent.click(screen.getByTestId(`lesson-retry-${numeric.id}`));
+    fireEvent.change(screen.getByTestId(`lesson-numeric-${numeric.id}`), { target: { value: "0,6" } });
+    fireEvent.click(check());
+    const feedback = screen.getByTestId(`lesson-feedback-${numeric.id}`);
+    expect(feedback.getAttribute("data-correct")).toBe("false");
+    expect(feedback.textContent).toContain("đáp số là 0,5");
+  });
+
+  const tf = {
+    ...base,
+    id: "ffffffff-ffff-4fff-8fff-ffffffffff22",
+    item_type: "CLUSTER_TRUE_FALSE",
+    stem_excerpt: "Xét tính đúng sai",
+    options: [
+      { key: "a", text: "$2$ là số nguyên tố" },
+      { key: "b", text: "$\\sqrt{2}$ là số hữu tỉ" },
+      { key: "c", text: "$0$ là số tự nhiên" },
+      { key: "d", text: "$-1 > 0$" },
+    ],
+    correct_statements: { a: true, b: false, c: true, d: false },
+    solution_summary: "Chỉ a và c đúng.",
+  };
+
+  it("grades the four Đúng/Sai statements once all are answered, on the THPTQG 2025 scale", () => {
+    render(<LessonPublicPractice questions={[tf]} />);
+    expect(screen.getByTestId(`lesson-question-${tf.id}`).getAttribute("data-practice")).toBe("TRUE_FALSE");
+    const pick = (k: string, v: "Đúng" | "Sai") => fireEvent.click(screen.getByRole("radio", { name: `Ý ${k}: ${v}` }));
+    pick("a", "Đúng");
+    pick("b", "Đúng"); // wrong
+    expect(screen.getByTestId(`lesson-tf-progress-${tf.id}`).textContent).toContain("2/4");
+    expect((screen.getByTestId(`lesson-check-${tf.id}`) as HTMLButtonElement).disabled).toBe(true);
+    pick("c", "Đúng");
+    pick("d", "Sai");
+    fireEvent.click(screen.getByTestId(`lesson-check-${tf.id}`));
+    const feedback = screen.getByTestId(`lesson-feedback-${tf.id}`);
+    expect(feedback.getAttribute("data-correct")).toBe("false");
+    expect(feedback.textContent).toContain("Đúng 3/4 ý");
+    expect(feedback.textContent).toContain("0,5 điểm");
+    expect(screen.getByTestId(`lesson-tf-mark-${tf.id}-b`).getAttribute("data-ok")).toBe("false");
+    expect(screen.getByTestId(`lesson-tf-mark-${tf.id}-b`).textContent).toContain("Sai");
+    expect(screen.getByTestId(`lesson-tf-mark-${tf.id}-a`).getAttribute("data-ok")).toBe("true");
+  });
+});
+
+describe("inline practice: pure checks and the one-request payload", () => {
+  it("scores like the server", () => {
+    expect(checkShortNumeric("-2", "-2")).toMatchObject({ status: "CHECKED", correct: true });
+    expect(checkShortNumeric("0.3", "0,3")).toMatchObject({ status: "CHECKED", correct: true });
+    expect(checkShortNumeric("12345", "1")).toMatchObject({ status: "INVALID" });
+    const key = { a: true, b: false, c: true, d: false } as const;
+    expect(checkClusterTrueFalse({ a: true }, key)).toEqual({ status: "INCOMPLETE", answered: 1 });
+    const scale = [0, 1, 2, 3, 4].map((wrong) => {
+      const answers = { a: true, b: false, c: true, d: false };
+      (["a", "b", "c", "d"] as const).slice(0, wrong).forEach((k) => (answers[k] = !answers[k]));
+      const r = checkClusterTrueFalse(answers, key);
+      return r.status === "CHECKED" ? r.share : -1;
+    });
+    expect(scale).toEqual([1, 0.5, 0.25, 0.1, 0]);
+  });
+
+  it("reads the include_practice payload, a withheld key leaves a plain link", () => {
+    const entry = { id: Q_ID, stable_code: "S", item_type: "CLUSTER_TRUE_FALSE", difficulty_level: "TH", stem_excerpt: "x" };
+    const full = toLessonPracticeQuestion(entry, {
+      stem: { text: "Đề đầy đủ" },
+      options: [{ key: "a", text: "1" }, { key: "b", text: "2" }, { key: "c", text: "3" }, { key: "d", text: "4" }, { key: 5 }],
+      correct_answer: { statements: { a: true, b: false, c: true, d: true, e: true } },
+      solution_summary: "Giải",
+    });  // prettier-ignore
+    expect(full.stem_text).toBe("Đề đầy đủ");
+    expect(full.options).toHaveLength(4);
+    expect(full.correct_statements).toEqual({ a: true, b: false, c: true, d: true });
+    expect(toLessonPracticeQuestion({ ...entry, item_type: "SHORT_NUMERIC" }, { correct_answer: { value: 4 } }).correct_value).toBe("4");
+    const withheld = toLessonPracticeQuestion(entry, { stem: { text: "Đề" }, options: [], correct_answer: null });
+    expect(withheld.correct_statements).toBeNull();
+    expect(toLessonPracticeQuestion(entry, null)).toBe(entry);
+  });
+
+  it("asks the backend once for a lesson's practice (include_practice), never once per question", async () => {
+    const fetchMock = routedFetch([
+      ["include_practice=true", {
+        items: [{ id: Q_ID, stable_code: "S", item_type: "SINGLE_CHOICE", difficulty_level: "NB", stem_excerpt: "Đề",
+                  practice: { stem: { text: "Đề" }, options: [{ key: "A", text: "1" }], correct_answer: { correct_option: "A" },
+                              solution_summary: null } }],
+        next_cursor: null, has_more: false,
+      }],
+    ]);  // prettier-ignore
+    vi.stubGlobal("fetch", fetchMock);
+    const read = await fetchPublicPractice({ limit: 50, taxonomyNodeId: "tax-1", curriculumNodeId: "les-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.searchParams.get("limit")).toBe("20"); // the backend's cap
+    expect(url.searchParams.get("taxonomy_node_id")).toBe("tax-1");
+    expect(url.searchParams.get("curriculum_node_id")).toBeNull();
+    expect(read.status === "ok" && read.data[0]?.correct_option).toBe("A");
+    noAuthHeader(fetchMock);
   });
 });

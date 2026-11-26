@@ -37,6 +37,9 @@ export interface SubmitAttemptResponse {
   status: "submitted" | "already_submitted" | "retryable_error" | "sequence_conflict" | "rejected";
   submittedAtServerIso?: string;
   receiptId?: string;
+  receiptSignature?: string;
+  gradingMode?: "OBJECTIVE_ONLY" | "HYBRID";
+  resultUrl?: string;
   errorCode?: string;
   errorMessage?: string;
 }
@@ -51,6 +54,9 @@ export interface SubmissionStateSnapshot {
   nextRetryDelayMs: number | null;
   pendingCount: number;
   receiptId: string | null;
+  receiptSignature?: string | null;
+  gradingMode?: "OBJECTIVE_ONLY" | "HYBRID" | null;
+  resultUrl?: string | null;
   submittedAtServerIso: string | null;
   errorCode: string | null;
   errorMessage: string | null;
@@ -340,6 +346,9 @@ export class ExamSubmissionCoordinator {
           nextRetryDelayMs: null,
           pendingCount: 0,
           receiptId: submitResp.receiptId ?? idempotencyKey,
+          receiptSignature: submitResp.receiptSignature ?? null,
+          gradingMode: submitResp.gradingMode ?? null,
+          resultUrl: submitResp.resultUrl ?? null,
           submittedAtServerIso: submitResp.submittedAtServerIso ?? null,
           errorCode: null,
           errorMessage: null,
