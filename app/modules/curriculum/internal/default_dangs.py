@@ -71,6 +71,10 @@ DEFAULT_KNTT_DANGS: dict[str, tuple[tuple[str, str], ...]] = {
         ("d1", "Dạng 1: Xác định góc giữa hai vectơ và tính tích vô hướng"),
         ("d2", "Dạng 2: Chứng minh vuông góc và ứng dụng tích vô hướng"),
     ),
+    "k12.math.toan_10.c5.b12a": (
+        ("d1", "Dạng 1: Số gần đúng, sai số tuyệt đối và sai số tương đối"),
+        ("d2", "Dạng 2: Quy tròn số gần đúng và xác định chữ số chắc"),
+    ),
     "k12.math.toan_10.c5.b12": (
         ("d1", "Dạng 1: Xác định số trung bình và trung vị của mẫu số liệu không ghép nhóm"),
         ("d2", "Dạng 2: Xác định tứ phân vị và mốt của mẫu số liệu không ghép nhóm"),
@@ -144,8 +148,12 @@ DEFAULT_KNTT_DANGS: dict[str, tuple[tuple[str, str], ...]] = {
         ("d3", "Dạng 3: Chứng minh đẳng thức, rút gọn biểu thức và ứng dụng thực tế"),
     ),
     "k12.math.toan_11.c1.b3": (
-        ("d1", "Dạng 1: Tập xác định, tính chẵn lẻ và chu kì của hàm số lượng giác"),
-        ("d2", "Dạng 2: GTLN, GTNN và sự biến thiên, đồ thị hàm số lượng giác"),
+        ("d1", "Dạng 1: Tìm tập xác định và điều kiện của hàm số lượng giác"),
+        ("d2", "Dạng 2: Xét tính tuần hoàn và tìm chu kì của hàm số lượng giác"),
+        ("d3", "Dạng 3: Xét tính chẵn, lẻ của hàm số lượng giác"),
+        ("d4", "Dạng 4: Xét sự biến thiên (tính đơn điệu) của hàm số lượng giác"),
+        ("d5", "Dạng 5: Tìm tập giá trị, giá trị lớn nhất và nhỏ nhất của hàm số lượng giác"),
+        ("d6", "Dạng 6: Nhận diện và đọc đồ thị của hàm số lượng giác"),
     ),
     "k12.math.toan_11.c1.b4": (
         ("d1", "Dạng 1: Phương trình tương đương và điều kiện xác định"),

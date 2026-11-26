@@ -29,3 +29,54 @@ TESTED); VERIFIED cần chạy trên hạ tầng thật và đính kèm kết qu
 Ghi chú test `tests/test_ops_dr_drill_db.py`: bước PITR được tái hiện bằng cách đưa hàng `users`,
 `user_pii_encryption_keys` và `erasure_certificates` về đúng trạng thái trước khi xóa; mọi bước còn lại chạy code
 thật trên schema thật (migrations, RLS, trigger).
+
+## Staging Linux — một bộ lệnh dựng stack và chạy bằng chứng `GATE-05` / `GATE-06b` / `GATE-08` / `GATE-10`
+
+Stack = `docker-compose.pilot.yml` + `docker-compose.vault.yml` (Vault Transit thật) + `docker-compose.staging.yml`
+(clamd, `TRUSTED_PROXIES`, tắt demo fallback). Máy Linux x86_64, Docker Compose ≥ 2.24 (overlay dùng `env_file: !override .env.staging`), DNS của `PILOT_DOMAIN` đã trỏ về máy.
+
+### Profile biến môi trường (`.env.staging`, không commit)
+
+| Biến | Giá trị Staging | Vì sao |
+|------|-----------------|--------|
+| `APP_ENV` | `staging` (overlay đặt sẵn) | không phải dev/test ⇒ `Settings` bật mọi chốt chặn production |
+| `CLAMAV_MODE` | **`clamd`** (overlay đặt sẵn) | chế độ *bắt buộc quét*. **Không có giá trị `enforce`**: `app/config.py` chỉ nhận `clamd`/`disabled` và từ chối `disabled` ngoài dev/test — đặt `enforce` thì API không khởi động |
+| `CLAMAV_HOST` / `CLAMAV_PORT` | `clamav` / `3310` (overlay) | pilot không chạy clamd ⇒ mọi upload fail-closed; overlay thêm dịch vụ `clamav` |
+| `STAGING_TRUSTED_PROXIES` | CIDR của reverse proxy / LB trước API (mặc định `172.16.0.0/12`, mạng Docker) | API chỉ đọc `X-Forwarded-For` khi peer nằm trong dải này (`app/platform/client_ip.py`) |
+| `NEXT_PUBLIC_ALLOW_DEMO_FALLBACK` | `false` (overlay, container `frontend`) | không bao giờ hiện payload `DEMO_*` |
+| `KEY_SERVICE_BACKEND` / `VAULT_TOKEN` | `vault` / token chính sách `ulp-transit` | crypto-shredding thật (GATE-09) |
+| `POSTGRES_PASSWORD`, `RUNTIME_DB_PASSWORD`, `SECRET_KEY`, `PII_MASTER_KEY`, `PILOT_DOMAIN`, `GEMINI_*` | như `.env.pilot.example` | |
+
+Lưu ý `NEXT_PUBLIC_*`: Next.js nhúng giá trị lúc `next build`; `frontend/Dockerfile` chưa khai báo `ARG` cho biến này nên
+bundle phía trình duyệt dựa vào `NODE_ENV=production` của `next build` (`runtime-mode.ts` trả `false`). Kiểm chứng ở bước 4.
+
+### Lệnh
+
+```bash
+# 0. cấu hình
+cp .env.pilot.example .env.staging          # điền đủ; thêm VAULT_TOKEN= (bước 2) và STAGING_TRUSTED_PROXIES=
+export COMPOSE_FILE=docker-compose.pilot.yml:docker-compose.vault.yml:docker-compose.staging.yml
+C="docker compose --env-file .env.staging"
+
+# 1. Vault trước (khởi tạo / unseal / transit / token: docs/pilot/PRODUCTION_HARDENING.md, mục Vault)
+$C up -d vault
+# 2. ghi VAULT_TOKEN vào .env.staging, rồi dựng toàn bộ (clamav cần ~5 phút tải chữ ký lần đầu)
+$C up -d --build
+$C ps                                       # clamav healthy, migration exited 0, app/worker/frontend/caddy up
+$C --profile tools run --rm seed            # tài khoản + đề mẫu
+$C exec app python -m app.cli seed-language --apply   # bộ thẻ EN_THPT / IELTS / TOEIC công khai (idempotent)
+
+# 3. chốt cấu hình đang chạy
+$C exec app python -c "from app.config import Settings as S; s=S(); print(s.app_env, s.clamav_mode, s.clamav_host, s.trusted_proxies, s.key_service_backend)"
+# 4. bundle frontend không còn nhánh demo bật
+$C exec frontend sh -c 'grep -rl "NEXT_PUBLIC_ALLOW_DEMO_FALLBACK" .next/static || echo "inlined: OK"'
+
+# 5. bằng chứng (SHA = git rev-parse --short HEAD; thư mục artifacts/release-gates/$SHA/)
+SHA=$(git rev-parse --short HEAD); OUT=artifacts/release-gates/$SHA; mkdir -p $OUT
+python -m app.ops.release_readiness --run-tests --run-checks --write $OUT/release-readiness.md
+```
+
+Các lệnh của từng cổng (GATE-05 k6 5.000 CCU, GATE-06b 41 đề S3, GATE-08 SymPy rlimit POSIX, GATE-10 Patroni failover +
+tombstone) được in ở mục **"Runs left for Linux Staging"** của `release-readiness.md` (nguồn: `STAGING_COMMANDS` trong
+`app/ops/release_readiness.py`), để báo cáo và runbook không lệch nhau. GATE-10 failover cần cụm Patroni thật (3 nút,
+`synchronous_mode_strict`); stack compose ở trên là một nút PostgreSQL nên **không** thay được bước đó.

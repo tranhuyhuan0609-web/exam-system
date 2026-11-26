@@ -28,3 +28,4 @@ pilot-out/
 # release evidence written by app.ops.sbom_export / app.ops.dr_drill (CI uploads it as artifacts)
 /dist/sbom/
 /dist/dr/
+/artifacts/release-gates/

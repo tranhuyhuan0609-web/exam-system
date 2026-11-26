@@ -164,7 +164,16 @@ _MATH_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("menh de",), "c1.b1"),
     (("tap hop",), "c1.b2"),
     (("he bat phuong trinh", "he bpt"), "c2.b4"),
-    (("bat phuong trinh bac nhat hai an", "bat phuong trinh bac nhat 2 an", "bpt bac nhat 2 an"), "c2.b3"),
+    (
+        (
+            "bat phuong trinh bac nhat hai an",
+            "bat phuong trinh bac nhat 2 an",
+            "bat phuong trinh bat nhat hai an",
+            "bpt bac nhat hai an",
+            "bpt bac nhat 2 an",
+        ),
+        "c2.b3",
+    ),
     (("gia tri luong giac", "gtlg"), "c3.b5"),
     (("dinh li cosin", "dinh ly cosin", "dinh li sin", "he thuc luong"), "c3.b6"),
     (("dien tich tam giac", "giai tam giac"), "c3.b7"),
@@ -179,7 +188,7 @@ _MATH_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
         "c4.b10",
     ),
     (("tong va hieu", "tong hieu"), "c4.b9"),
-    (("vecto trong mat phang toa do", "toa do cua vecto"), "c7.b17"),
+    (("vecto trong mat phang toa do", "toa do cua vecto", "toa do vecto"), "c7.b17"),
     (("khai niem mo dau", "khai niem vecto", "phuong, huong, do dai"), "c4.b8"),
     (
         (
@@ -193,14 +202,48 @@ _MATH_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
         ),
         "c5.b13",
     ),
-    (("so gan dung", "sai so", "trung binh", "trung vi", "xu the trung tam", "mau so lieu"), "c5.b12"),
+    (("so gan dung", "sai so"), "c5.b12a"),
+    (
+        (
+            "trung binh",
+            "trung vi",
+            "xu the trung tam",
+            "mau so lieu",
+            "mo ta va bieu dien du lieu",
+            "mo ta va bie dien du kieu",
+            "mo ta va bieu dien du kieu",
+        ),
+        "c5.b12",
+    ),
     (("ba duong conic", "phuong trinh parabol", "elip", "hyperbol", "hypebol"), "c7.b21"),
     (("ham so bac hai", "parabol"), "c6.b15"),
-    (("tam thuc bac hai", "dau cua ttb2", "quy ve phuong trinh bac hai", "pt quy ve b"), "c6.b16"),
+    (
+        (
+            "tam thuc bac hai",
+            "tam thuc bac 2",
+            "dau cua ttb2",
+            "bat phuong trinh bac hai",
+            "bpt bac hai",
+            "bpt bac 2",
+            "quy ve phuong trinh bac hai",
+            "quy ve bac hai",
+            "quy ve pt bac 2",
+            "pt quy ve b",
+        ),
+        "c6.b16",
+    ),
     (("ham so",), "c6.b14"),
-    (("phuong trinh duong thang",), "c7.b18"),
+    (("phuong trinh duong thang", "pt duong thang"), "c7.b18"),
     (("vi tri tuong doi cua duong tron", "duong tron"), "c7.b20"),
-    (("vi tri tuong doi", "goc va khoang cach", "khoang cach"), "c7.b19"),
+    (
+        (
+            "vi tri tuong doi",
+            "vt tuong doi",
+            "goc va khoang cach",
+            "khoang cach",
+        ),
+        "c7.b19",
+    ),
     (("ba duong conic", "elip", "hyperbol", "parabol"), "c7.b21"),
     (("nhi thuc newton", "nhi thuc niuton"), "c8.b24"),
     (("hoan vi", "chinh hop", "to hop"), "c8.b23"),
@@ -242,7 +285,7 @@ _MATH_11_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 _MATH_12_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("don dieu",), "c1.b1"),
+    (("don dieu", "uddh"), "c1.b1"),
     (("cuc tri",), "c1.b2"),
     (("gtln", "gtnn", "gia tri lon nhat", "gia tri nho nhat"), "c1.b3"),
     (("tiem can",), "c1.b4"),
@@ -251,8 +294,8 @@ _MATH_12_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("he toa do", "he truc toa do", "toa do hoa", "oxyz"), "c2.b7"),
     (("vecto trong khong gian", "vec to trong khong gian"), "c2.b6"),
     (("phuong sai", "do lech chuan"), "c3.b10"),
-    (("khoang bien thien", "khoang tu phan vi"), "c3.b9"),
-    (("ung dung tich phan", "udtp", "dien tich hinh phang", "the tich vat the"), "c4.b13"),
+    (("khoang bien thien", "khoang tu phan vi", "so trung binh", "trung vi", "tu phan vi"), "c3.b9"),
+    (("ung dung tich phan", "udtp", "dien tich hinh phang", "the tich vat the", "the tich"), "c4.b13"),
     (("tich phan",), "c4.b12"),
     (("nguyen ham",), "c4.b11"),
     (("mat phang",), "c5.b14"),
@@ -301,14 +344,14 @@ _PHYS_10_LESSON_MAP: dict[int, str] = {
 }
 
 _PHYS_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("khai quat", "lam quen voi vat li"), "c1.b1"),
+    (("khai quat", "lam quen voi vat li", "lam quen voi vat ly"), "c1.b1"),
     (("an toan", "sai so"), "c1.b2"),
-    (("do thi dich chuyen", "toc do va van toc", "van toc"), "c2.b3"),
+    (("do thi dich chuyen", "toc do va van toc", "do dich chuyen", "quang duong", "do toc do", "van toc"), "c2.b3"),
     (("roi tu do",), "c2.b5"),
     (("bien doi deu", "gia toc"), "c2.b4"),
     (("chuyen dong nem", "bi nem"), "c2.b6"),
-    (("tong hop", "phan tich luc", "momen", "moment", "can bang"), "c3.b7"),
-    (("dinh luat 1 newton", "dinh luat 2 newton", "dinh luat 3 newton", "newton"), "c3.b8"),
+    (("tong hop", "phan tich luc", "momen", "moment", "can bang", "tinh hoc"), "c3.b7"),
+    (("dinh luat 1 newton", "dinh luat 2 newton", "dinh luat 3 newton", "newton", "niu ton", "niu-ton"), "c3.b8"),
     (("trong luc", "luc cang", "ma sat", "luc can", "luc nang"), "c3.b9"),
     (("cong suat", "cong co hoc", "nang luong. cong"), "c4.b10"),
     (("dong nang", "the nang"), "c4.b11"),
@@ -319,6 +362,8 @@ _PHYS_10_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("chuyen dong tron deu",), "c6.b15"),
     (("bien dang", "hooke"), "c7.b17"),
     (("khoi luong rieng", "ap suat chat long"), "c7.b18"),
+    (("dong luc hoc",), "c3"),
+    (("dong hoc",), "c2"),
 )
 
 _PHYS_11_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -330,13 +375,13 @@ _PHYS_11_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("song dien tu",), "c2.b7"),
     (("giao thoa",), "c2.b8"),
     (("song dung",), "c2.b9"),
-    (("mo ta song", "song ngang", "song doc", "song co"), "c2.b6"),
+    (("mo ta song", "song ngang", "song doc", "song co", "song am", "toc do truyen am"), "c2.b6"),
     (("cu-long", "coulomb", "tuong tac giua hai dien tich"), "c3.b10"),
     (("cuong do dien truong", "khai niem dien truong", "dien truong deu"), "c3.b11"),
     (("the nang dien", "dien the"), "c3.b12"),
     (("tu dien",), "c3.b13"),
     (("do suat dien dong",), "c4.b17"),
-    (("suat dien dong", "nguon dien"), "c4.b16"),
+    (("suat dien dong", "nguon dien", "nang luong dien", "cong suat dien", "nang luong va cong suat dien"), "c4.b16"),
     (("dien tro", "dinh luat ohm", "om"), "c4.b15"),
     (("cuong do dong dien", "dong dien"), "c4.b14"),
 )
@@ -346,10 +391,23 @@ _PHYS_12_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("noi nang", "dinh luat i", "dinh luat 1"), "c1.b2"),
     (("nhiet do", "thang nhiet do"), "c1.b3"),
     (("nhiet dung rieng", "nong chay", "hoa hoi"), "c1.b4"),
-    (("mo hinh dong hoc phan tu",), "c2.b5"),
-    (("boi-lo", "boyle", "sac lo", "charles", "phuong trinh trang thai"), "c2.b6"),
+    (("mo hinh dong hoc phan tu", "bai tap ve khi ly tuong", "bai tap ve khi li tuong"), "c2.b5"),
+    (
+        (
+            "boi-lo",
+            "boyle",
+            "sac lo",
+            "charles",
+            "phuong trinh trang thai",
+            "dang tich",
+            "dang nhiet",
+            "dang ap",
+            "do thi chat khi",
+        ),
+        "c2.b6",
+    ),
     (("ap suat khi",), "c2.b7"),
-    (("xoay chieu",), "c3.b11"),
+    (("xoay chieu", "dien tu truong", "song dien tu"), "c3.b11"),
     (("cam ung dien tu", "faraday", "may phat dien"), "c3.b10"),
     (("luc tu", "lorentz"), "c3.b9"),
     (("cam ung tu", "chu de 1 - tu truong", "chu de 1 tu truong"), "c3.b8"),
@@ -451,6 +509,8 @@ def _resolve_node_code(subject_key: str, folder_path: str, filename: str) -> str
     if subject_key == "MATH_10":
         if kw := _match_file_then_dir(norm_file, norm_dir, _MATH_10_KEYWORDS):
             return kw
+        if "chan troi sang tao" in norm_dir and "chuong-vi" in norm_dir:
+            return "c5"
         ch = _math10_chapter_num(norm_file) or _math10_chapter_num(norm_dir)
         if ch is not None:
             if ch == 9:
@@ -611,11 +671,32 @@ def classify_drive_item(
     mime_type: str,
 ) -> MappedDriveTarget:
     doc_role = _detect_doc_role(folder_path, filename, mime_type)
-    # Skip wrong-grade cross-uploads sitting inside MATH_12 root (e.g. "[TOÁN 11] - HỆ THỐNG...")
+    # Skip wrong-grade or non-Math cross-uploads sitting inside MATH_12 root
     norm_file = strip_accents_lower(filename)
-    if spec.key == "MATH_12" and "[toan 11]" in norm_file:
-        doc_role = "SKIP"
-    if spec.key == "PHYS_12" and ("0. dong gop" in strip_accents_lower(folder_path)):
+    spaced_file = re.sub(r"[-_]+", " ", norm_file)
+    norm_dir = strip_accents_lower(folder_path)
+    if spec.key == "MATH_12":
+        non_math_subjects = (
+            "vat ly",
+            "vat li",
+            "hoa hoc",
+            "ngu van",
+            "sinh hoc",
+            "tieng anh",
+            "lich su",
+            "dia li",
+        )
+        if (
+            "[toan 11]" in norm_file
+            or "hsg 11-" in norm_file
+            or "lop 11" in spaced_file
+            or "/11-tap " in norm_dir
+            or "giai de hsg 11" in norm_dir
+        ):
+            doc_role = "SKIP"
+        elif any(k in spaced_file for k in non_math_subjects) and "toan" not in spaced_file:
+            doc_role = "SKIP"
+    if spec.key == "PHYS_12" and ("0. dong gop" in norm_dir):
         doc_role = "SKIP"
 
     node_code = _resolve_node_code(spec.key, folder_path, filename)

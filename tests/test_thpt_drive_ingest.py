@@ -1800,4 +1800,66 @@ def test_drive_manifest_parabol_niuton_roi_tu_do_and_gtln_keyword_matching() -> 
     )
     assert t_kgm.skill_code_path == "k12.math.toan_10.c8.b25.d1"
 
+    # Số gần đúng / sai số -> c5.b12a; CTST Chương VI / C7 Tam thức bậc 2 -> exact KNTT lesson
+    t_ss = classify_drive_item(
+        spec10,
+        folder_path="/MATH_10/Chương 5/Bài 01. Số gần đúng và sai số",
+        filename="Bài 01_Số gần đúng và sai số_GV.pdf",
+        mime_type="application/pdf",
+    )
+    assert t_ss.taxonomy_code_path == "k12.math.toan_10.c5.b12a"
+    t_ctst = classify_drive_item(
+        spec10,
+        folder_path="/MATH_10/BỘ 5. CĐ DẠY THÊM TOÁN 10 (New 2026)",
+        filename="C7-B1-DẤU CỦA TAM THỨC BẬC 2-P1.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert t_ctst.taxonomy_code_path == "k12.math.toan_10.c6.b16"
+
+    # MATH_12 skips misplaced Grade 11 folders and non-Math DGNL samples
+    spec12 = THPT_PRIORITY_ROOTS["MATH_12"]
+    m11_in_12 = classify_drive_item(
+        spec12,
+        folder_path="/MATH_12/TRỌN BỘ CĐ/11-TAP 1- CĐ DẠY THÊM CTM 2025/CHUONG 5",
+        filename="C5-B1-GIOI HAN CUA DAY SO.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert m11_in_12.doc_role == "SKIP"
+    phys_dgnl = classify_drive_item(
+        spec12,
+        folder_path="/MATH_12/Bộ 2. CĐ Tài liệu luyện thi DGNL 2025/ĐH Cần thơ",
+        filename="2.-DE-MINH-HOA-VAT-LI_2025.pdf",
+        mime_type="application/pdf",
+    )
+    assert phys_dgnl.doc_role == "SKIP"
+
+    # Physics 10 & 12 keyword coverage (làm quen với vật lý, độ dịch chuyển, đẳng tích, điện từ trường)
+    p10 = THPT_PRIORITY_ROOTS["PHYS_10"]
+    assert classify_drive_item(
+        p10,
+        folder_path="/PHYS_10",
+        filename="CHỦ ĐỀ 1 - LÀM QUEN VỚI VẬT LÝ - GV.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ).taxonomy_code_path == "k12.physics.vat_li_10.c1.b1"
+    assert classify_drive_item(
+        p10,
+        folder_path="/PHYS_10",
+        filename="CHỦ ĐỀ 4 - ĐỘ DỊCH CHUYỂN VÀ QUÃNG ĐƯỜNG ĐI ĐƯỢC - GV.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ).taxonomy_code_path == "k12.physics.vat_li_10.c2.b3"
+
+    p12 = THPT_PRIORITY_ROOTS["PHYS_12"]
+    assert classify_drive_item(
+        p12,
+        folder_path="/PHYS_12/CHƯƠNG 2 - KHÍ LÍ TƯỞNG",
+        filename="chủ đề 4 - QUÁ TRÌNH ĐẲNG TÍCH - GV.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ).taxonomy_code_path == "k12.physics.vat_li_12.c2.b6"
+    assert classify_drive_item(
+        p12,
+        folder_path="/PHYS_12/CHƯƠNG 3 - TỪ TRƯỜNG",
+        filename="Chương 3 - Chủ đề 6 - Điện từ trường. Mô hình sóng điện từ - GV.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ).taxonomy_code_path == "k12.physics.vat_li_12.c3.b11"
+
 

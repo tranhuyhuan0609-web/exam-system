@@ -3176,6 +3176,7 @@ def get_master_k12_catalog():
                             "id": "c5",
                             "title": "Chương 5: Các số đặc trưng đo xu thế trung tâm và độ phân tán của mẫu số liệu",
                             "lessons": [
+                                {"id": "b12a", "title": "Bài 12a: Số gần đúng và sai số"},
                                 {"id": "b12", "title": "Bài 12: Số trung bình, trung vị, tứ phân vị, mốt"},
                                 {
                                     "id": "b13",

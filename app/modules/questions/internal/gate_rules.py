@@ -37,7 +37,7 @@ PLACEHOLDER_ONLY_OPTION_RE: Final = re.compile(
 )
 BARE_OPTION_LETTER_RE: Final = re.compile(r"^\s*\$?\s*[A-Da-d]\s*\.?\s*\$?\s*$")
 FIG_OPTION_PLACEHOLDER_RE: Final = re.compile(
-    r"^\s*(?:Hình|Đồ\s*thị|Bảng|Sơ\s+đồ)\s+[A-D1-4]\s*\.?\s*$",
+    r"^\s*(?:Hình|Đồ\s*thị|Bảng|Phương\s+án)\s+[A-D1-4]\s*\.?\s*$",
     re.IGNORECASE,
 )
 INLINE_FLATTENED_SCI_RE: Final = re.compile(

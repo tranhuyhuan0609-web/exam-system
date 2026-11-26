@@ -388,3 +388,15 @@ def test_real_blow_ups_end_in_an_error_not_a_hang(expr):
         "SANDBOX_PARSE_ERROR",
         "SANDBOX_WORKER_CRASHED",
     }
+
+
+def test_build_worker_command_prefers_console_python_over_pythonw(monkeypatch, tmp_path):
+    """Under pythonw.exe on Windows, spawn sibling python.exe so stdout pipes work cleanly."""
+    pyw = tmp_path / "pythonw.exe"
+    py = tmp_path / "python.exe"
+    pyw.write_text("", encoding="utf-8")
+    py.write_text("", encoding="utf-8")
+    monkeypatch.setattr(runner.sys, "platform", "win32")
+    monkeypatch.setattr(runner.sys, "executable", str(pyw))
+    cmd = runner.build_worker_command(WORKER_FILE)
+    assert cmd == [str(py), "-I", str(WORKER_FILE)]

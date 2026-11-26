@@ -175,7 +175,8 @@ def test_the_language_seed_is_idempotent():
                 )
             ).one()
 
-    assert tuple(run(counts())) == (3, 3, 3, 2, 1)
+    assert tuple(run(counts())) == (3, 3, 3, len(PUBLIC_VOCAB_DECKS), 1)
+    assert {d.pack_code for d in PUBLIC_VOCAB_DECKS} == {"EN_THPT", "IELTS_ACADEMIC", "TOEIC_LR"}
 
 
 # --- vocabulary --------------------------------------------------------------------------------------------------

@@ -1,8 +1,9 @@
-"""GĐ 2A: two FREE public vocabulary decks of the system tenant, to try the vocabulary flow end to end.
+"""GĐ 2A: three FREE public vocabulary decks of the system tenant (EN_THPT, IELTS_ACADEMIC, TOEIC_LR), to try the
+vocabulary flow end to end without signing in.
 
 The words are common English vocabulary (Tiếng Anh 10 topics; sublist 1 of the Academic Word List, a public research
-list); the meanings, IPA and example sentences are written for H2Edu, not copied from a textbook. Idempotent: a deck
-that already exists (same title, system tenant) is left as it is.
+list; everyday office and trade words); the meanings, IPA and example sentences are written for H2Edu, not copied
+from a textbook. Idempotent: a deck that already exists (same title, system tenant) is left as it is.
 """
 
 from __future__ import annotations
@@ -73,6 +74,34 @@ IELTS_AWL_WORDS: tuple[Word, ...] = (
      "Giá cả khác nhau giữa các vùng."),
 )  # fmt: skip
 
+TOEIC_BUSINESS_WORDS: tuple[Word, ...] = (
+    ("invoice", "noun", "B1", "/ˈɪnvɔɪs/", "hóa đơn", "Please send the invoice to the accounts department.",
+     "Vui lòng gửi hóa đơn cho phòng kế toán."),
+    ("deadline", "noun", "B1", "/ˈdedlaɪn/", "hạn chót", "The deadline for the report is Friday at noon.",
+     "Hạn nộp báo cáo là trưa thứ Sáu."),
+    ("schedule", "verb", "B1", "/ˈʃedjuːl/", "lên lịch", "The meeting has been scheduled for 10 a.m.",
+     "Cuộc họp đã được lên lịch lúc 10 giờ sáng."),
+    ("applicant", "noun", "B2", "/ˈæplɪkənt/", "người nộp đơn, ứng viên", "Each applicant must submit two references.",
+     "Mỗi ứng viên phải nộp hai thư giới thiệu."),
+    ("reimburse", "verb", "C1", "/ˌriːɪmˈbɜːs/", "hoàn trả (chi phí)",
+     "The company will reimburse your travel expenses.",
+     "Công ty sẽ hoàn trả chi phí đi lại cho bạn."),
+    ("shipment", "noun", "B2", "/ˈʃɪpmənt/", "lô hàng; việc vận chuyển", "The shipment arrived two days late.",
+     "Lô hàng đến muộn hai ngày."),
+    ("inventory", "noun", "B2", "/ˈɪnvəntri/", "hàng tồn kho", "We check the inventory at the end of every month.",
+     "Chúng tôi kiểm kê hàng tồn kho vào cuối mỗi tháng."),
+    ("warranty", "noun", "B2", "/ˈwɒrənti/", "giấy bảo hành", "The printer comes with a one-year warranty.",
+     "Máy in được bảo hành một năm."),
+    ("postpone", "verb", "B2", "/pəˈspəʊn/", "hoãn lại", "The launch was postponed until next quarter.",
+     "Buổi ra mắt bị hoãn đến quý sau."),
+    ("refund", "noun", "B1", "/ˈriːfʌnd/", "tiền hoàn lại", "Customers can ask for a full refund within 30 days.",
+     "Khách hàng có thể yêu cầu hoàn tiền toàn bộ trong vòng 30 ngày."),
+    ("itinerary", "noun", "B2", "/aɪˈtɪnərəri/", "lịch trình chuyến đi", "Your itinerary includes a stop in Singapore.",
+     "Lịch trình của bạn có một điểm dừng ở Singapore."),
+    ("headquarters", "noun", "B1", "/ˌhedˈkwɔːtəz/", "trụ sở chính", "The firm's headquarters are in Ho Chi Minh City.",
+     "Trụ sở chính của công ty đặt tại Thành phố Hồ Chí Minh."),
+)  # fmt: skip
+
 
 @dataclass(frozen=True)
 class SeedDeck:
@@ -94,6 +123,12 @@ PUBLIC_VOCAB_DECKS: tuple[SeedDeck, ...] = (
         "12 từ học thuật hay gặp trong IELTS Reading và Writing Task 1, có ví dụ theo văn phong học thuật.",
         "IELTS_ACADEMIC",
         IELTS_AWL_WORDS,
+    ),
+    SeedDeck(
+        "TOEIC Core: Từ vựng công sở & thương mại",
+        "12 từ hay gặp trong TOEIC Listening & Reading (email, hóa đơn, lịch họp, vận chuyển), có phiên âm và ví dụ.",
+        "TOEIC_LR",
+        TOEIC_BUSINESS_WORDS,
     ),
 )
 

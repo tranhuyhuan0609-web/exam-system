@@ -75,7 +75,14 @@ class AnswerCheck:
 
 def build_worker_command(worker_path: Path) -> list[str]:
     """The exact argv used to start the worker: ``python -I <worker>``."""
-    return [sys.executable, "-I", str(worker_path)]
+    exe = Path(sys.executable)
+    if sys.platform == "win32" and exe.name.lower() == "pythonw.exe":
+        # GUI-subsystem `pythonw.exe` cannot reliably pipe stdout back to the runner;
+        # use sibling `python.exe` instead (hidden via CREATE_NO_WINDOW in _platform_spawn_kwargs).
+        console_exe = exe.with_name("python.exe")
+        if console_exe.is_file():
+            exe = console_exe
+    return [str(exe), "-I", str(worker_path)]
 
 
 def _platform_spawn_kwargs() -> dict[str, Any]:

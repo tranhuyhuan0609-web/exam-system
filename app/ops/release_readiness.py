@@ -119,6 +119,37 @@ GATE_PLANS: dict[str, GatePlan] = {
     ),
 }
 
+# What only the Linux Staging stack (docker-compose.staging.yml; runbook: docs/architecture/GATE_09_10_CHECKLIST.md)
+# can produce. Printed in the report so the operator runs exactly these; their output is the evidence to attach.
+STAGING_COMMANDS: dict[str, tuple[str, ...]] = {
+    "GATE-05": (
+        "DATABASE_URL=<staging owner url> LOAD_TEST_JWT_SECRET=<staging SECRET_KEY> "
+        "python tests/load/seed_attempts.py --materialize --count 5000 --out tests/load/data/sessions.json",
+        "k6 run -e API_BASE_URL=https://<staging host> --summary-export artifacts/release-gates/<sha>/k6-summary.json "
+        "tests/load/k6_exam_5000ccu.js   # defaults: PEAK_VUS=5000, SUBMIT_VUS=3000",
+    ),
+    "GATE-06b": (
+        "python -m app.ops.golden_corpus --manifest <corpus.json> --fixtures-uri s3://ulp-qa-golden-private/corpus/ "
+        "--observations <runs.json> --gate all   # needs QA_S3_ENDPOINT, QA_S3_ACCESS_KEY, QA_S3_SECRET_KEY",
+    ),
+    "GATE-08": (
+        "python -m pytest -q tests/test_sympy_sandbox.py tests/test_sympy_eval.py   "
+        "# POSIX RLIMIT_AS / RLIMIT_CPU paths",
+        "python -m app.cli eval-sympy --json-out artifacts/release-gates/<sha>/eval-sympy.json   "
+        "# >= 0.95 on rows with numeric_expression_attempted, not only MATCHED_AT_INGEST",
+    ),
+    "GATE-09": (
+        "python -m app.ops.sbom_export --out artifacts/release-gates/<sha>/sbom",
+    ),
+    "GATE-10": (
+        "patronictl -c /etc/patroni.yml failover --candidate <replica> --force   "
+        "# time RTO < 30 s, then patronictl list",
+        "python -m app.ops.dr_drill export-tombstones --out <worm>/tombstones.jsonl",
+        "python -m app.ops.dr_drill reapply --tombstones <worm>/tombstones.jsonl --database-url <restored> --apply "
+        "--json-out artifacts/release-gates/<sha>/dr-drill.json",
+    ),
+}  # fmt: skip
+
 CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ruff check .", ("-m", "ruff", "check", ".")),
     ("lint-imports", ("@lint-imports",)),
@@ -318,6 +349,16 @@ def render(
         )
     for violation in installed.warnings:
         out.append(f"  - WARNING `{violation.package_name}` {violation.version}: {violation.license_id}")
+    out += [
+        "",
+        "## Runs left for Linux Staging",
+        "",
+        "Stack: `docker-compose.pilot.yml` + `docker-compose.vault.yml` + `docker-compose.staging.yml` "
+        "(runbook: `docs/architecture/GATE_09_10_CHECKLIST.md`). Attach each output to the gate before raising it "
+        "above TESTED.",
+    ]
+    for gate_id, commands in STAGING_COMMANDS.items():
+        out += ["", f"### {gate_id}", "", "```bash", *commands, "```"]
     out += [
         "",
         "## What is not covered here",

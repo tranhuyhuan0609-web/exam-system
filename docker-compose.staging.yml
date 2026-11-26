@@ -1,0 +1,58 @@
+# Linux Staging overlay (GATE-05 / GATE-08 / GATE-09 / GATE-10 evidence runs), stacked on the pilot and Vault files:
+#
+#   cp .env.pilot.example .env.staging          # fill every value, plus VAULT_TOKEN and STAGING_TRUSTED_PROXIES
+#   export COMPOSE_FILE=docker-compose.pilot.yml:docker-compose.vault.yml:docker-compose.staging.yml
+#   docker compose --env-file .env.staging up -d --build
+#
+# The full one-command runbook (Vault init/unseal, seed, the gate runs) is docs/architecture/GATE_09_10_CHECKLIST.md,
+# section "Staging Linux". What this overlay adds to docker-compose.pilot.yml:
+#  * clamav (clamd): APP_ENV=production only accepts CLAMAV_MODE=clamd (app/config.py), and the pilot runs no clamd,
+#    so every upload would fail closed. Note: the enforcing value is `clamd`; there is no `enforce` value (the settings
+#    refuse anything but `clamd` / `disabled`, and `disabled` is refused outside dev/test);
+#  * TRUSTED_PROXIES from the environment (the CIDR of the reverse proxy / load balancer in front of the API);
+#  * NEXT_PUBLIC_ALLOW_DEMO_FALLBACK=false on the frontend container: no hardcoded DEMO_* payload on staging. A
+#    NEXT_PUBLIC_* value is inlined at `next build`; frontend/Dockerfile declares no ARG for it, so the build relies on
+#    `next build` running with NODE_ENV=production (frontend/src/lib/runtime-mode.ts returns false then). The runtime
+#    value below covers the server-rendered code; check the built bundle with the command in the runbook.
+
+x-staging-env: &staging-env
+  APP_ENV: staging
+  CLAMAV_MODE: clamd
+  CLAMAV_HOST: clamav
+  CLAMAV_PORT: "3310"
+  TRUSTED_PROXIES: ${STAGING_TRUSTED_PROXIES:-172.16.0.0/12}
+
+services:
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    volumes:
+      - clamavdata:/var/lib/clamav
+    healthcheck:
+      # freshclam downloads the signatures on the first start (a few minutes); clamd answers PONG once they load
+      test: ["CMD", "clamdcheck.sh"]  # shipped in clamav/clamav (PING -> PONG on clamd)
+      interval: 30s
+      timeout: 5s
+      retries: 20
+      start_period: 300s
+
+  app:
+    env_file: !override .env.staging  # the pilot file names .env.pilot; staging keeps its own (Compose >= 2.24)
+    environment: *staging-env
+    depends_on:
+      clamav:
+        condition: service_healthy
+
+  worker:
+    env_file: !override .env.staging
+    environment: *staging-env
+    depends_on:
+      clamav:
+        condition: service_healthy
+
+  frontend:
+    environment:
+      NEXT_PUBLIC_ALLOW_DEMO_FALLBACK: "false"
+
+volumes:
+  clamavdata:

@@ -57,3 +57,17 @@ def test_the_release_dependency_closure_has_no_blocking_licence():
     assert requirements.passed, requirements.blocking_violations
     assert closure.passed, closure.blocking_violations
     assert closure.scanned_components >= requirements.scanned_components
+
+
+def test_the_report_lists_the_linux_staging_runs_of_the_gates_a_workstation_cannot_close():
+    from app.ops.release_readiness import ROOT, STAGING_COMMANDS
+
+    assert set(STAGING_COMMANDS) <= {g.gate_id for g in CANONICAL_RELEASE_GATES}
+    assert {"GATE-05", "GATE-06b", "GATE-08", "GATE-10"} <= set(STAGING_COMMANDS)
+    joined = "\n".join(c for cmds in STAGING_COMMANDS.values() for c in cmds)
+    for path in ("tests/load/k6_exam_5000ccu.js", "tests/load/seed_attempts.py"):
+        assert path in joined and (ROOT / path).exists()
+    records = {g.gate_id: evidence_for(g.gate_id, None) for g in CANONICAL_RELEASE_GATES}
+    text = render(records, dict.fromkeys(records), None, audit_licences())
+    assert "## Runs left for Linux Staging" in text and "docker-compose.staging.yml" in text
+    assert (ROOT / "docker-compose.staging.yml").exists()

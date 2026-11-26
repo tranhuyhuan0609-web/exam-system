@@ -98,8 +98,17 @@ def test_thpt_ingest_skips_libreoffice_for_text_only_word_files(monkeypatch: pyt
             return raw
 
     class FakeSession:
+        """An empty database: no earlier document version, content item or question code for this file.
+
+        `_prepare_unit` reads its dedup rows as `.mappings().first()`, `.scalar_one_or_none()` and `.scalars().all()`.
+        """
+
         async def execute(self, *args, **kwargs):
-            return SimpleNamespace(scalar_one_or_none=lambda: None)
+            return SimpleNamespace(
+                scalar_one_or_none=lambda: None,
+                mappings=lambda: SimpleNamespace(first=lambda: None, all=lambda: []),
+                scalars=lambda: SimpleNamespace(all=lambda: [], first=lambda: None),
+            )
 
     from contextlib import asynccontextmanager
 
@@ -110,7 +119,9 @@ def test_thpt_ingest_skips_libreoffice_for_text_only_word_files(monkeypatch: pyt
     monkeypatch.setattr(thpt_ingest, "tenant_transaction", fake_tx)
 
     async def fake_solve_each(solver, items, **kw):
-        return []
+        # `solve_each` returns one prepared question per (question, hints) item, in order (`_solve_by_dang` zips them
+        # strictly with the pending indices); the content is not under test here, only that no LibreOffice ran.
+        return [SimpleNamespace(raw=rq) for rq, _hints in items]
 
     monkeypatch.setattr(thpt_ingest, "solve_each", fake_solve_each)
 
