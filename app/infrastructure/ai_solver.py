@@ -212,9 +212,12 @@ def digits_agree(text_layer: str, latex: str) -> bool:
         return True
     # When the source layer dropped formulas/numerators (`y = .`) or split stacked PDF fractions,
     # Vision recovering all original digits plus the missing ones is valid recovery, not drift.
+    # Glyph artefacts (`uuur` arrows, `s i n`, `¡`) garble a formula but keep its digits: they alone never excuse
+    # a digit the model added, so they are removed before asking whether the layer lost digits.
+    without_glyphs = _TEXT_LAYER_ARTEFACT_RE.sub(" ", layer_text)
     broken_pdf_math = bool(
-        _MISSING_FORMULA_HOLE_RE.search(layer_text)
-        or text_layer_artefacts(layer_text)
+        _MISSING_FORMULA_HOLE_RE.search(without_glyphs)
+        or text_layer_artefacts(without_glyphs)
         or ("\n" in layer_text and looks_mathematical(cleaned_latex))
     )
     if broken_pdf_math and len(read) >= len(layer):

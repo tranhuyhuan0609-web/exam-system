@@ -123,5 +123,6 @@ def test_with_an_ai_reading_the_page_the_question_is_stored_as_latex(client, wor
     assert made.status_code == 201, made.text
     assert (made.json()["question_count"], made.json()["skipped_question_count"]) == (3, 0), made.json()
     stems = {r["t"] for r in _q("SELECT stem_json->>'text' AS t FROM question_versions")}
-    assert "Cho tứ diện $ABCD$. Vectơ $\\vec{AB}$ bằng:" in stems
+    # `\vec{AB}` as read, in the canonical form of a multi-letter vector (`_upgrade_multi_letter_vectors`)
+    assert "Cho tứ diện $ABCD$. Vectơ $\\overrightarrow{AB}$ bằng:" in stems
     assert "Phương trình $5^{2x^2+5x+4}=25$ có tổng các nghiệm bằng:" in stems

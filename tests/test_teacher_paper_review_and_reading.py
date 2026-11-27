@@ -136,7 +136,8 @@ def test_printed_keys_and_solutions_are_read_in_batches_and_checked(client, worl
     assert len(gemini.calls) == 2, "two batched calls for seven questions, no call per question"
     assert gemini.image_counts == [READ_BATCH, 1]
     stems = [q["stem_text"] for q in draft["questions"]]
-    assert all("\\vec{" in s and "uuur" not in s for s in stems), "stored as the model read the pictures"
+    # the model's `\vec{AB}` is stored in the canonical form of a multi-letter vector (app/domain/latex.py)
+    assert all("\\overrightarrow{A" in s and "uuur" not in s for s in stems), "stored as the model read the pictures"
     flagged = [q["position"] for q in draft["questions"] if q["needs_review"]]
     assert flagged == [3, 5], "a digit that appeared (3) and an answer that differs from the printed key (5)"
     assert all(q["answer"] == {"correct_option": "B"} for q in draft["questions"]), "the printed key still wins"
