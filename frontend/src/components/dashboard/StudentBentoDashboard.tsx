@@ -1,10 +1,23 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { H2EduHeader } from "@/components/study-hub/H2EduHeader";
 import { hasAuthToken } from "@/lib/auth-client";
 import { workspaceCall } from "@/lib/workspace-api";
+
+const TopicRadarChart = dynamic(
+  () => import("./TopicRadarChart").then((m) => m.TopicRadarChart),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-64 items-center justify-center rounded-2xl bg-slate-50 text-xs text-slate-400">
+        Đang tải biểu đồ năng lực...
+      </div>
+    ),
+  },
+);
 
 export interface StudentBentoDashboardProps {
   fetchFn?: typeof fetch;
@@ -193,6 +206,64 @@ export function StudentBentoDashboard({ fetchFn, apiBase = "" }: StudentBentoDas
                   </Link>
                 ))
               )}
+            </div>
+          </section>
+        </div>
+
+        {/* Bento Row 3: Topic Radar Chart + Higher-Ed & DGNL Quick Access */}
+        <div className="grid gap-5 lg:grid-cols-12">
+          <section className="bento-card rounded-3xl p-6 lg:col-span-6">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                  Biểu đồ Radar Năng lực
+                </span>
+                <h2 className="text-base font-extrabold text-slate-900">Độ thành thạo theo 6 Chuyên đề</h2>
+              </div>
+              <Link href="/lo-trinh" className="text-xs font-bold text-teal-700 hover:underline">
+                Xem Sơ đồ DAG →
+              </Link>
+            </div>
+            <div className="mt-3">
+              <TopicRadarChart />
+            </div>
+          </section>
+
+          <section className="bento-card flex flex-col justify-between rounded-3xl p-6 lg:col-span-6">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-teal-700">
+                Mở rộng Chương trình Học
+              </span>
+              <h2 className="mt-1 text-base font-extrabold text-slate-900">
+                Luyện thi ĐGNL &amp; Học phần Đại học Đại cương
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Chuyển nhanh sang ma trận chuẩn HSA (ĐHQGHN), V-ACT (ĐHQG-HCM), TSA (Bách Khoa) hoặc 11 học phần Đại học đại cương.
+              </p>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <Link
+                  href="/dgnl"
+                  className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 transition hover:border-indigo-400 hover:bg-indigo-50"
+                >
+                  <div className="text-xs font-extrabold text-indigo-900">ĐGNL HSA · V-ACT · TSA</div>
+                  <div className="mt-1 text-[11px] text-slate-600">Ma trận chuẩn &amp; quy đổi thang điểm</div>
+                </Link>
+                <Link
+                  href="/dai-hoc"
+                  className="rounded-2xl border border-teal-200 bg-teal-50/50 p-4 transition hover:border-teal-400 hover:bg-teal-50"
+                >
+                  <div className="text-xs font-extrabold text-teal-900">Đại học Đại cương</div>
+                  <div className="mt-1 text-[11px] text-slate-600">Toán-Kỹ thuật, CNTT &amp; Kinh tế</div>
+                </Link>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-3 text-xs font-bold">
+              <Link href="/goi-dich-vu" className="text-indigo-700 hover:underline">
+                Xem Gói Dịch vụ →
+              </Link>
+              <Link href="/tai-khoan/bao-mat" className="text-slate-600 hover:underline">
+                Quyền riêng tư &amp; Bảo mật
+              </Link>
             </div>
           </section>
         </div>

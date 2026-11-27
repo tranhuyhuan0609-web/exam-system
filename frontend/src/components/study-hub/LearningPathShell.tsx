@@ -1,7 +1,20 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
+
+const SkillTreeGraph = dynamic(
+  () => import("./SkillTreeGraph").then((m) => m.SkillTreeGraph),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-[460px] items-center justify-center rounded-2xl border border-slate-700/80 bg-[#0b1120] text-xs text-slate-400">
+        Đang khởi tạo bản đồ cây kỹ năng DAG...
+      </div>
+    ),
+  },
+);
 import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import { WorkspaceApiAlert } from "@/components/workspace/WorkspaceApiAlert";
 import {
@@ -59,6 +72,7 @@ export function LearningPathShell({
 }: LearningPathShellProps) {
   const [userTier, setUserTier] = useState<UserTier>(initialUserTier);
   const [tasks, setTasks] = useState<readonly LearningPathTaskItem[]>(initialTasks);
+  const [viewMode, setViewMode] = useState<"list" | "graph">("list");
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
   const [recalculatedNotice, setRecalculatedNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -154,14 +168,24 @@ export function LearningPathShell({
                   Mọi nhiệm vụ gợi ý đều kèm giải thích minh bạch (rationale_text) và không ghi đè bài tập bắt buộc của Giáo viên.
                 </p>
               </div>
-              <button
-                type="button"
-                data-testid="recalculate-plan-btn"
-                onClick={handleRecalculate}
-                className="rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-teal-500"
-              >
-                Cập nhật lại lộ trình
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="toggle-dag-view-btn"
+                  onClick={() => setViewMode((m) => (m === "list" ? "graph" : "list"))}
+                  className="rounded-xl border border-slate-600 bg-slate-800 px-3.5 py-2.5 text-xs font-bold text-slate-100 transition hover:bg-slate-700"
+                >
+                  {viewMode === "list" ? "Xem Sơ đồ Cây DAG" : "Xem Danh sách"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="recalculate-plan-btn"
+                  onClick={handleRecalculate}
+                  className="rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-teal-500"
+                >
+                  Cập nhật lại lộ trình
+                </button>
+              </div>
             </div>
 
             {apiError && (
@@ -182,7 +206,17 @@ export function LearningPathShell({
               </div>
             )}
 
-            <ol className="space-y-4">
+            {viewMode === "graph" ? (
+              <SkillTreeGraph
+                tasks={tasks}
+                onSelectTask={(slug) => {
+                  if (typeof window !== "undefined") {
+                    window.location.assign(`/hoc-lieu/${encodeURIComponent(slug)}`);
+                  }
+                }}
+              />
+            ) : (
+              <ol className="space-y-4">
               {tasks.map((task) => {
                 const mastery = resolveMasteryIndicator({
                   masteryRatio: task.mastery.masteryRatio,
@@ -268,6 +302,7 @@ export function LearningPathShell({
                 );
               })}
             </ol>
+            )}
           </main>
         )}
       </div>

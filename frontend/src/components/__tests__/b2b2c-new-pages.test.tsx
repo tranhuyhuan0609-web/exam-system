@@ -8,9 +8,12 @@ import { StudentBentoDashboard } from "@/components/dashboard/StudentBentoDashbo
 import { FlashcardFsrsShell, type DueCardDto } from "@/components/flashcards/FlashcardFsrsShell";
 import { LanguageStudioShell } from "@/components/language/LanguageStudioShell";
 import { NotificationsShell } from "@/components/notifications/NotificationsShell";
+import { ParentalConsentShell } from "@/components/auth/ParentalConsentShell";
 import { PrivacySecurityShell } from "@/components/privacy/PrivacySecurityShell";
 import { DgnlHubShell } from "@/components/higher-ed/DgnlHubShell";
 import { HigherEdHubShell } from "@/components/higher-ed/HigherEdHubShell";
+import { LiveProctorPanel } from "@/components/teacher-lms/LiveProctorPanel";
+import { parseSseBlock } from "@/lib/sse-client";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -175,5 +178,46 @@ describe("B2B2C New Pages: /tong-quan, /flashcards, /ngoai-ngu, /dang-ky, /tai-k
     expect(screen.getByText("Giải tích 1")).toBeTruthy();
     expect(screen.getByText("Cấu trúc dữ liệu & Giải thuật")).toBeTruthy();
     expect(screen.getByText("Kinh tế học Vi mô")).toBeTruthy();
+  });
+
+  it("parseSseBlock parses SSE frames cleanly and ignores keep-alives", () => {
+    expect(parseSseBlock(": keep-alive")).toBeNull();
+    const frame = parseSseBlock('id: 3\nevent: snapshot\ndata: {"counts":{"in_progress":12,"submitted":4}}');
+    expect(frame).toEqual({
+      event: "snapshot",
+      id: "3",
+      data: { counts: { in_progress: 12, submitted: 4 } },
+    });
+  });
+
+  it("ParentalConsentShell and LiveProctorPanel render and handle actions", async () => {
+    const consentFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: "pc-123" }), { status: 201, headers: { "Content-Type": "application/json" } }),
+    );
+    render(<ParentalConsentShell fetchFn={consentFetch} />);
+    fireEvent.change(screen.getByTestId("pc-learner-id"), { target: { value: "01a1df80-8cec-70cb-9590-b7b1ad435674" } });
+    fireEvent.change(screen.getByTestId("pc-guardian-email"), { target: { value: "phuhuynh@h2edu.vn" } });
+    fireEvent.click(screen.getByTestId("pc-submit-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("parental-consent-success").textContent).toContain("pc-123");
+    });
+
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: snapshot\ndata: {"counts":{"in_progress":7,"submitted":3,"overdue":0,"expired":0}}\n\n'));
+        controller.enqueue(encoder.encode('event: end\ndata: {"reason":"FINAL"}\n\n'));
+        controller.close();
+      },
+    });
+    const sseFetch = vi.fn().mockResolvedValue(
+      new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    );
+    render(<LiveProctorPanel assessmentId="01a1df80-8cec-70cb-9590-b7b1ad435674" fetchFn={sseFetch} />);
+    fireEvent.click(screen.getByTestId("live-proctor-toggle"));
+    await waitFor(() => {
+      expect(screen.getByText("Đang thi")).toBeTruthy();
+      expect(screen.getByText("7")).toBeTruthy();
+    });
   });
 });

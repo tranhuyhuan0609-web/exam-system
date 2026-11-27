@@ -21,6 +21,7 @@ import {
   workspaceCall,
 } from "@/lib/workspace-api";
 import { TeacherHeader } from "./TeacherHeader";
+import { LiveProctorPanel } from "./LiveProctorPanel";
 import {
   createDemoTeacherClassData,
   createEmptyTeacherClassData,
@@ -687,6 +688,17 @@ export function TeacherClassLmsShell({
             </div>
           </section>
         )}
+
+        {canAssignLive && isUuid(classData.activeAssignmentId) && (() => {
+          const activeAssignment = classAssignments.find((a) => a.id === classData.activeAssignmentId);
+          return activeAssignment?.assessment_id ? (
+            <LiveProctorPanel
+              assessmentId={activeAssignment.assessment_id}
+              fetchFn={fetchFn}
+              apiBase={apiBase}
+            />
+          ) : null;
+        })()}
 
         {/* Distribution + Unsubmitted Students */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

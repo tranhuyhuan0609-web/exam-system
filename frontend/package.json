@@ -12,13 +12,16 @@
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",
+    "@xyflow/react": "^13.0.3",
     "dexie": "^4.0.11",
     "katex": "^0.19.1",
+    "lucide-react": "^1.81.0",
     "next": "^15.5.29",
     "postcss": "^8.5.33",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
+    "recharts": "^3.11.1",
     "remark-gfm": "^4.0.1",
     "tailwindcss": "^4.3.5"
   },
