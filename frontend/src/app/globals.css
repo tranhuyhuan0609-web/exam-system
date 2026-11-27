@@ -1,8 +1,10 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
-  /* Light Mode — Calm Focus & Academic Bento */
+  /* Light Mode — Modern EdTech Clean UI */
   --bg-canvas: #f8fafc;
   --bg-card: #ffffff;
   --bg-subtle: #f1f5f9;
@@ -16,22 +18,31 @@
   --bg-pdf-slate: #1e293b;
 
   /* Brand & Semantic Accents */
-  --accent-primary: #4f46e5;
-  --accent-teal: #0d9488;
+  --accent-primary: #2563eb;
+  --accent-teal: #10b981;
   --accent-gold: #f59e0b;
 
   /* Study Block Surfaces */
   --block-theory: #eef2ff;
-  --block-formula: #f0fdfa;
-  --block-example: #ecfdf5;
+  --block-formula: #ecfdf5;
+  --block-example: #eff6ff;
   --block-warn: #fffbeb;
+}
+
+.dark {
+  --bg-canvas: #0b1120;
+  --bg-card: #111827;
+  --bg-subtle: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --border-hairline: rgba(51, 65, 85, 0.8);
 }
 
 @layer base {
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-jakarta), var(--font-vietnam), "Inter", "Segoe UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -44,12 +55,34 @@
 .bento-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-hairline);
-  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 12px -2px rgba(15, 23, 42, 0.05);
 }
 
 .formula-accent-bar {
   border-left: 4px solid var(--accent-teal);
-  background: linear-gradient(135deg, #f0fdfa 0%, #eef2ff 100%);
+  background: linear-gradient(135deg, #ecfdf5 0%, #eff6ff 100%);
+}
+
+.dark .formula-accent-bar {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(37, 99, 235, 0.14) 100%);
+}
+
+/* 3D Flashcard Flip Helpers */
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
 }
 
 .katex-display {

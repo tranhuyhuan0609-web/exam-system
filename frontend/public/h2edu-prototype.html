@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="vi" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>H2Edu — Siêu nền tảng Học tập Phổ thông 1–12 &amp; Ngoại ngữ Tương tác</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', '"Be Vietnam Pro"', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            brandBlue: '#2563EB',
+            brandEmerald: '#10B981',
+            brandAmber: '#F59E0B',
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { font-family: 'Plus Jakarta Sans', 'Be Vietnam Pro', system-ui, sans-serif; }
+    .perspective-1000 { perspective: 1000px; }
+    .preserve-3d { transform-style: preserve-3d; }
+    .backface-hidden { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+    .rotate-y-180 { transform: rotateY(180deg); }
+  </style>
+</head>
+<body class="min-h-screen bg-[#F8FAFC] text-slate-900 antialiased transition-colors duration-200 dark:bg-[#0B1120] dark:text-slate-100">
+
+  <!-- HEADER -->
+  <header class="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 xl:flex-nowrap">
+      <a href="#" class="flex shrink-0 items-center gap-2.5">
+        <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#2563EB] to-[#10B981] font-extrabold text-white shadow-sm">
+          H2
+        </div>
+        <div>
+          <div class="text-base font-extrabold tracking-tight">H2Edu</div>
+          <p class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Học thông minh · Thi bứt phá</p>
+        </div>
+      </a>
+
+      <!-- Center Search -->
+      <div class="order-3 flex w-full items-center gap-2 md:order-none md:min-w-[260px] md:flex-1 md:max-w-sm">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"></i>
+          <input id="headerSearchInput" type="search" placeholder="Tìm bài học, công thức, từ vựng..." class="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#2563EB] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white" />
+        </div>
+      </div>
+
+      <!-- 4 Grouped Menus -->
+      <nav class="hidden items-center gap-4 whitespace-nowrap text-xs font-bold text-slate-700 lg:flex dark:text-slate-200">
+        <a href="#k12-section" class="inline-flex items-center gap-1.5 hover:text-[#2563EB]"><i data-lucide="book-open" class="h-4 w-4 text-[#2563EB]"></i> Phổ thông Lớp 1-12</a>
+        <a href="#language-hub" class="inline-flex items-center gap-1.5 hover:text-[#10B981]"><i data-lucide="globe-2" class="h-4 w-4 text-[#10B981]"></i> Ngoại ngữ &amp; Chứng chỉ</a>
+        <a href="#exam-arena" class="inline-flex items-center gap-1.5 hover:text-[#2563EB]"><i data-lucide="file-text" class="h-4 w-4 text-indigo-500"></i> Đề thi &amp; Tài liệu</a>
+        <a href="#ai-gamification" class="inline-flex items-center gap-1.5 hover:text-[#F59E0B]"><i data-lucide="bot" class="h-4 w-4 text-[#F59E0B]"></i> Trợ lý AI</a>
+      </nav>
+
+      <!-- Theme Toggle + Login -->
+      <div class="flex shrink-0 items-center gap-2">
+        <button id="themeToggleBtn" type="button" title="Chuyển chế độ Sáng/Tối" class="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-amber-300">
+          <i id="themeIconMoon" data-lucide="moon" class="h-4 w-4"></i>
+          <i id="themeIconSun" data-lucide="sun" class="hidden h-4 w-4"></i>
+        </button>
+        <a href="/dang-nhap" class="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700">
+          Hồ sơ / Đăng nhập
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-7xl space-y-10 px-4 py-8 sm:px-6">
+
+    <!-- HERO SECTION -->
+    <section class="relative overflow-hidden rounded-3xl border border-slate-200/90 bg-white p-7 shadow-sm sm:p-12 dark:border-slate-800 dark:bg-slate-900">
+      <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-blue-100/70 blur-3xl dark:bg-blue-900/30"></div>
+      <div class="pointer-events-none absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-emerald-100/60 blur-3xl dark:bg-emerald-900/20"></div>
+
+      <div class="relative mx-auto max-w-3xl text-center">
+        <span class="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3.5 py-1 text-xs font-bold text-[#2563EB] dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+          <i data-lucide="sparkles" class="h-3.5 w-3.5 text-[#F59E0B]"></i>
+          Siêu nền tảng học tập không quảng cáo · VietJack + Duolingo Experience
+        </span>
+        <h1 class="mt-4 text-3xl font-extrabold tracking-tight sm:text-5xl sm:leading-[1.15]">
+          Học sâu hiểu bản chất. <span class="bg-gradient-to-r from-[#2563EB] to-[#10B981] bg-clip-text text-transparent">Chinh phục mọi kỳ thi.</span>
+        </h1>
+        <p class="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
+          Tra cứu giải bài tập SGK Lớp 1–12, luyện đề THPT Quốc gia &amp; ĐGNL, kết hợp học từ vựng FSRS, luyện nghe-nói và thi thử IELTS, TOEIC, HSK, JLPT trên một không gian duy nhất.
+        </p>
+
+        <!-- Hero Search -->
+        <form onsubmit="event.preventDefault(); alert('Đang tìm kiếm: ' + document.getElementById('heroSearchInput').value);" class="mx-auto mt-7 flex max-w-2xl flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-md sm:flex-row dark:border-slate-700 dark:bg-slate-800">
+          <div class="relative flex flex-1 items-center">
+            <i data-lucide="search" class="pointer-events-none absolute left-3.5 h-5 w-5 text-slate-400"></i>
+            <input id="heroSearchInput" type="search" placeholder="Tìm bài giải SGK Toán 12, từ vựng IELTS 7.0 hoặc đề thi..." class="w-full bg-transparent py-2.5 pl-11 pr-3 text-sm outline-none dark:text-white" />
+          </div>
+          <button type="submit" class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700">
+            Tìm kiếm
+          </button>
+        </form>
+
+        <!-- Trending Tags -->
+        <div class="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs">
+          <span class="font-semibold text-slate-500">Xu hướng:</span>
+          <button type="button" onclick="fillHeroSearch('#Giải_SGK_Mới')" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-bold hover:border-[#2563EB] hover:text-[#2563EB] dark:border-slate-700 dark:bg-slate-800">#Giải_SGK_Mới</button>
+          <button type="button" onclick="fillHeroSearch('#IELTS_7.0')" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-bold hover:border-[#10B981] hover:text-[#10B981] dark:border-slate-700 dark:bg-slate-800">#IELTS_7.0</button>
+          <button type="button" onclick="fillHeroSearch('#HSK_4')" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-bold hover:border-[#10B981] hover:text-[#10B981] dark:border-slate-700 dark:bg-slate-800">#HSK_4</button>
+          <button type="button" onclick="fillHeroSearch('#Đề_thi_THPT_2026')" class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-bold hover:border-[#F59E0B] hover:text-[#F59E0B] dark:border-slate-700 dark:bg-slate-800">#Đề_thi_THPT_2026</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LANGUAGE HUB -->
+    <section id="language-hub" class="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+        <div>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-extrabold text-[#10B981] dark:bg-emerald-950/60">
+            <i data-lucide="globe-2" class="h-3.5 w-3.5"></i> Language Hub · Học Ngoại ngữ Tương tác
+          </span>
+          <h2 class="mt-2 text-2xl font-extrabold">4 Ngôn ngữ Trọng điểm &amp; Word of the Day</h2>
+        </div>
+        <div id="langTabs" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <div class="mt-6 grid gap-5 lg:grid-cols-12">
+        <div class="grid gap-4 sm:grid-cols-2 lg:col-span-7">
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-[#10B981] dark:bg-emerald-950"><i data-lucide="layers" class="h-5 w-5"></i></div>
+            <h3 class="mt-3 text-sm font-extrabold">Flashcard Từ vựng theo Chủ đề</h3>
+            <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">Lịch ôn tập lặp lại ngắt quãng FSRS v5 thông minh cho IELTS, TOEIC, HSK &amp; JLPT.</p>
+          </div>
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-[#2563EB] dark:bg-blue-950"><i data-lucide="headphones" class="h-5 w-5"></i></div>
+            <h3 class="mt-3 text-sm font-extrabold">Luyện Nghe &amp; Phát âm AI</h3>
+            <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">Shadowing theo giọng bản xứ, chấm độ chính xác ngữ âm &amp; từ nối từng câu.</p>
+          </div>
+          <div id="langTrackCard" class="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:col-span-2 dark:border-emerald-800 dark:bg-emerald-950/30"></div>
+        </div>
+
+        <!-- Word of the Day + Interactive 3D Flip Card -->
+        <div class="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/80 to-white p-5 lg:col-span-5 dark:border-emerald-800 dark:from-emerald-950/30 dark:to-slate-900">
+          <div class="flex items-center justify-between">
+            <span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#10B981]">
+              <i data-lucide="sparkles" class="h-3.5 w-3.5 text-[#F59E0B]"></i> Từ vựng mỗi ngày
+            </span>
+            <button type="button" onclick="speakCurrentWord()" class="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-700 dark:bg-slate-800 dark:text-emerald-300">
+              <i data-lucide="volume-2" class="h-3.5 w-3.5"></i> Nghe mẫu
+            </button>
+          </div>
+
+          <div class="perspective-1000 mt-4">
+            <button id="wotdCard" type="button" onclick="toggleWotdFlip()" class="preserve-3d relative min-h-[172px] w-full cursor-pointer text-left transition-transform duration-500">
+              <div class="backface-hidden absolute inset-0 flex flex-col justify-between rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs dark:border-slate-700 dark:bg-slate-800">
+                <div>
+                  <span id="wotdPos" class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-[#10B981] dark:bg-emerald-950"></span>
+                  <div id="wotdTerm" class="mt-2.5 text-2xl font-extrabold"></div>
+                  <div id="wotdIpa" class="mt-0.5 font-mono text-xs text-slate-500"></div>
+                </div>
+                <div class="inline-flex items-center gap-1.5 text-xs font-bold text-[#10B981]">
+                  <i data-lucide="rotate-cw" class="h-3.5 w-3.5"></i> Bấm vào thẻ để lật xem nghĩa
+                </div>
+              </div>
+              <div class="backface-hidden rotate-y-180 absolute inset-0 flex flex-col justify-between rounded-2xl border border-blue-200 bg-blue-50/95 p-5 shadow-xs dark:border-blue-800 dark:bg-slate-800">
+                <div>
+                  <div class="text-xs font-extrabold uppercase text-[#2563EB]">Nghĩa tiếng Việt</div>
+                  <div id="wotdMeaning" class="mt-1 text-sm font-bold"></div>
+                  <p id="wotdExample" class="mt-2 text-xs italic text-slate-700 dark:text-slate-300"></p>
+                  <p id="wotdExampleVi" class="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400"></p>
+                </div>
+                <div class="text-[11px] font-bold text-[#2563EB]">Bấm lại để quay mặt trước</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- K12 GRADE 1-12 SELECTOR -->
+    <section id="k12-section" class="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-extrabold text-[#2563EB] dark:bg-blue-950/60 dark:text-blue-300">
+            <i data-lucide="graduation-cap" class="h-3.5 w-3.5"></i> Chương trình Phổ thông Lớp 1 – Lớp 12
+          </span>
+          <h2 class="mt-2 text-2xl font-extrabold">Chọn nhanh Khối lớp &amp; Môn học</h2>
+        </div>
+        <span class="text-xs font-bold text-[#2563EB]">Đầy đủ 3 bộ sách: Kết nối tri thức · Chân trời sáng tạo · Cánh Diều</span>
+      </div>
+      <div id="gradeTabs" class="mt-5 flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-700 dark:bg-slate-800"></div>
+      <div id="gradeSubjectsGrid" class="mt-5 grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4"></div>
+    </section>
+
+    <!-- EXAM & MOCK TEST ARENA -->
+    <section id="exam-arena" class="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+      <span class="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-extrabold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+        <i data-lucide="file-text" class="h-3.5 w-3.5"></i> Phòng Luyện Thi &amp; Đề Kiểm Tra
+      </span>
+      <h2 class="mt-2 text-2xl font-extrabold">Đề thi Học kỳ · THPT Quốc gia · IELTS / TOEIC</h2>
+      <div class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+          <div class="flex justify-between text-[11px] font-bold"><span class="text-slate-500">THPT QG</span><span class="rounded-full bg-blue-50 px-2 py-0.5 text-[#2563EB]">Vận dụng cao</span></div>
+          <h3 class="mt-2.5 text-sm font-extrabold">Đề Thi Thử Toán 12 Sở GD&amp;ĐT (Chuẩn 3 Phần)</h3>
+          <div class="mt-4 flex justify-between border-t border-slate-200 pt-2.5 text-[11px] text-slate-500 dark:border-slate-700"><span>90 phút</span><span>14.280 lượt thi</span></div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+          <div class="flex justify-between text-[11px] font-bold"><span class="text-slate-500">IELTS</span><span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[#10B981]">Band 7.0+</span></div>
+          <h3 class="mt-2.5 text-sm font-extrabold">IELTS Academic Listening &amp; Reading Full Test</h3>
+          <div class="mt-4 flex justify-between border-t border-slate-200 pt-2.5 text-[11px] text-slate-500 dark:border-slate-700"><span>100 phút</span><span>8.940 lượt thi</span></div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+          <div class="flex justify-between text-[11px] font-bold"><span class="text-slate-500">TOEIC</span><span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[#10B981]">Target 800+</span></div>
+          <h3 class="mt-2.5 text-sm font-extrabold">Bộ đề TOEIC ETS 2025 Có Audio MP3 &amp; Đáp án</h3>
+          <div class="mt-4 flex justify-between border-t border-slate-200 pt-2.5 text-[11px] text-slate-500 dark:border-slate-700"><span>120 phút</span><span>11.200 lượt thi</span></div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/70">
+          <div class="flex justify-between text-[11px] font-bold"><span class="text-slate-500">ĐGNL HSA</span><span class="rounded-full bg-amber-50 px-2 py-0.5 text-[#F59E0B]">150 câu</span></div>
+          <h3 class="mt-2.5 text-sm font-extrabold">Đề Đánh giá Năng lực ĐHQGHN Có Quy đổi Điểm</h3>
+          <div class="mt-4 flex justify-between border-t border-slate-200 pt-2.5 text-[11px] text-slate-500 dark:border-slate-700"><span>195 phút</span><span>6.410 lượt thi</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI TUTOR & GAMIFICATION -->
+    <section id="ai-gamification" class="grid gap-5 lg:grid-cols-12">
+      <div class="rounded-3xl border border-slate-200/90 bg-white p-7 shadow-sm lg:col-span-6 dark:border-slate-800 dark:bg-slate-900">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-extrabold text-[#2563EB] dark:bg-blue-950/60">
+          <i data-lucide="bot" class="h-3.5 w-3.5"></i> Trợ lý AI 24/7
+        </span>
+        <h2 class="mt-3 text-xl font-extrabold">Chấm chữa Bài viết Writing &amp; Giải bài tập từng bước</h2>
+        <p class="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          Phân tích ngữ pháp, nâng cấp từ vựng học thuật C1 và gợi ý phương pháp giải toán dựa trên học liệu đã kiểm chứng.
+        </p>
+      </div>
+      <div class="rounded-3xl border border-slate-200/90 bg-white p-7 shadow-sm lg:col-span-6 dark:border-slate-800 dark:bg-slate-900">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-extrabold text-[#F59E0B] dark:bg-amber-950/60">
+          <i data-lucide="flame" class="h-3.5 w-3.5"></i> Bảng xếp hạng Thành tích (Streak)
+        </span>
+        <div class="mt-4 space-y-2 text-xs">
+          <div class="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5 font-bold dark:bg-slate-800"><span>#1 Nguyễn Minh Khôi</span><span class="text-[#F59E0B]">42 ngày · 12.480 XP</span></div>
+          <div class="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5 font-bold dark:bg-slate-800"><span>#2 Trần Thảo Vy</span><span class="text-[#F59E0B]">35 ngày · 10.920 XP</span></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="mt-10 border-t border-slate-200 bg-white py-10 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+    <div class="mx-auto grid max-w-7xl gap-8 px-4 sm:grid-cols-3 sm:px-6">
+      <div><h3 class="font-extrabold text-slate-900 dark:text-white">Tài liệu Phổ thông</h3><p class="mt-2">Giải SGK 1–12 · Kết nối tri thức · Chân trời sáng tạo · Cánh Diều</p></div>
+      <div><h3 class="font-extrabold text-slate-900 dark:text-white">Khóa học Ngoại ngữ</h3><p class="mt-2">Tiếng Anh THPT · IELTS · TOEIC · Tiếng Trung HSK · Nhật JLPT · Hàn TOPIK</p></div>
+      <div><h3 class="font-extrabold text-slate-900 dark:text-white">Liên hệ &amp; Pháp lý</h3><p class="mt-2">support@h2edu.vn · Tuân thủ Nghị định 13/2023/NĐ-CP</p></div>
+    </div>
+  </footer>
+
+  <script>
+    const LANGS = {
+      EN: { name: 'Tiếng Anh', locale: 'en-US', badge: 'IELTS · TOEIC · THPT', track: 'Lộ trình IELTS 7.0+ & TOEIC 800+', desc: 'Luyện 4 kỹ năng kết hợp bộ từ vựng FSRS v5.', word: 'Resilience', ipa: '/rɪˈzɪl.i.əns/', pos: 'noun (C1)', meaning: 'Sự kiên cường, khả năng bật dậy mạnh mẽ sau thử thách', example: 'Daily practice builds academic resilience.', exampleVi: 'Luyện tập mỗi ngày tạo nên sự bền bỉ học thuật.' },
+      ZH: { name: 'Tiếng Trung', locale: 'zh-CN', badge: 'HSK 1 – HSK 6', track: 'Chinh phục HSK 4–6 & Giao tiếp', desc: 'Tập viết chữ Hán, luyện thanh điệu và từ vựng theo ngữ cảnh.', word: '坚持 (Jiānchí)', ipa: 'jiān chí', pos: 'động từ (HSK 4)', meaning: 'Kiên trì, bền bỉ theo đuổi mục tiêu', example: '只要坚持学习，就会成功。', exampleVi: 'Chỉ cần kiên trì học tập ắt sẽ thành công.' },
+      JA: { name: 'Tiếng Nhật', locale: 'ja-JP', badge: 'JLPT N5 – N2', track: 'Lộ trình JLPT & Kanji Thông minh', desc: 'Nhớ nhanh bộ thủ Hán tự kèm đề nghe JLPT sát thực tế.', word: '努力 (Doryoku)', ipa: 'どりょく', pos: 'danh từ (N4)', meaning: 'Nỗ lực hết mình', example: '毎日の努力が実を結ぶ。', exampleVi: 'Nỗ lực mỗi ngày sẽ đơm hoa kết trái.' },
+      KO: { name: 'Tiếng Hàn', locale: 'ko-KR', badge: 'TOPIK I & II', track: 'Lộ trình TOPIK II Cấp 4–6', desc: 'Ngữ pháp, từ vựng học thuật và luyện nghe chuẩn giọng Seoul.', word: '도전 (Dojeon)', ipa: '[to̞dʑʌ̹n]', pos: 'danh từ (TOPIK 3)', meaning: 'Thử thách, dấn thân chinh phục', example: '새로운 목표에 도전하자.', exampleVi: 'Hãy thử thách bản thân ở mục tiêu mới.' }
+    };
+    let currentLang = 'EN';
+    let currentGrade = 12;
+    let flipped = false;
+
+    function renderLanguages() {
+      const tabsEl = document.getElementById('langTabs');
+      tabsEl.innerHTML = Object.entries(LANGS).map(([code, item]) =>
+        `<button type="button" onclick="selectLang('${code}')" class="rounded-xl px-3.5 py-2 text-xs font-bold transition ${code === currentLang ? 'bg-[#10B981] text-white shadow-xs' : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'}">${item.name}</button>`
+      ).join('');
+      const d = LANGS[currentLang];
+      document.getElementById('langTrackCard').innerHTML = `<div class="flex justify-between"><span class="rounded-full bg-[#10B981] px-2.5 py-0.5 text-[11px] font-bold text-white">${d.badge}</span><span class="text-xs font-bold text-[#10B981]">Khám phá →</span></div><h3 class="mt-2 text-sm font-extrabold">${d.track}</h3><p class="mt-1 text-xs text-slate-600 dark:text-slate-300">${d.desc}</p>`;
+      document.getElementById('wotdPos').textContent = d.pos;
+      document.getElementById('wotdTerm').textContent = d.word;
+      document.getElementById('wotdIpa').textContent = d.ipa;
+      document.getElementById('wotdMeaning').textContent = d.meaning;
+      document.getElementById('wotdExample').textContent = '“' + d.example + '”';
+      document.getElementById('wotdExampleVi').textContent = d.exampleVi;
+    }
+    window.selectLang = (code) => { currentLang = code; flipped = false; document.getElementById('wotdCard').classList.remove('rotate-y-180'); renderLanguages(); };
+    window.toggleWotdFlip = () => { flipped = !flipped; document.getElementById('wotdCard').classList.toggle('rotate-y-180', flipped); };
+    window.speakCurrentWord = () => {
+      if (!('speechSynthesis' in window)) return;
+      const u = new SpeechSynthesisUtterance(LANGS[currentLang].word.replace(/\s*\(.*?\)/g, ''));
+      u.lang = LANGS[currentLang].locale;
+      speechSynthesis.speak(u);
+    };
+    window.fillHeroSearch = (tag) => { document.getElementById('heroSearchInput').value = tag; document.getElementById('heroSearchInput').focus(); };
+
+    function renderGrades() {
+      document.getElementById('gradeTabs').innerHTML = Array.from({ length: 12 }, (_, i) => 12 - i).map(g =>
+        `<button type="button" onclick="selectGrade(${g})" class="rounded-xl px-3 py-1.5 text-xs font-bold transition ${g === currentGrade ? 'bg-[#2563EB] text-white shadow-xs' : 'text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-700'}">Lớp ${g}</button>`
+      ).join('');
+      const subjects = currentGrade >= 10
+        ? [['Toán học', 'calculator'], ['Ngữ văn', 'pen-tool'], ['Tiếng Anh', 'globe-2'], ['Vật lí', 'atom'], ['Hóa học', 'flask-conical'], ['Sinh học', 'leaf'], ['Lịch sử & Địa lí', 'map-pin'], ['Đề thi lớp ' + currentGrade, 'file-text']]
+        : [['Toán lớp ' + currentGrade, 'calculator'], ['Tiếng Việt / Văn', 'pen-tool'], ['Tiếng Anh', 'globe-2'], ['Khoa học Tự nhiên', 'flask-conical']];
+      document.getElementById('gradeSubjectsGrid').innerHTML = subjects.map(([name, icon]) =>
+        `<div class="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 hover:border-[#2563EB] dark:border-slate-700 dark:bg-slate-800"><div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#2563EB] dark:bg-blue-950"><i data-lucide="${icon}" class="h-5 w-5"></i></div><div><div class="text-sm font-extrabold">${name} Lớp ${currentGrade}</div><div class="text-[11px] text-slate-500">Giải SGK · Bài tập · Đề kiểm tra</div></div></div>`
+      ).join('');
+      if (window.lucide) lucide.createIcons();
+    }
+    window.selectGrade = (g) => { currentGrade = g; renderGrades(); };
+
+    document.getElementById('themeToggleBtn').addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      document.getElementById('themeIconMoon').classList.toggle('hidden', isDark);
+      document.getElementById('themeIconSun').classList.toggle('hidden', !isDark);
+    });
+
+    renderLanguages();
+    renderGrades();
+    if (window.lucide) lucide.createIcons();
+  </script>
+</body>
+</html>

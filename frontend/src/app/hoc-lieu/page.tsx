@@ -119,25 +119,27 @@ export default async function StudyLibraryDirectoryPage({ searchParams }: StudyD
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
       <PublicSiteHeader active="hoc-lieu" />
       <main data-testid="hoc-lieu-directory-main" className="mx-auto max-w-5xl space-y-6 px-4 py-8">
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500">
-          <Link href="/" className="hover:text-blue-700 hover:underline">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <Link href="/" className="hover:text-blue-600 hover:underline">
             Trang chủ
           </Link>
           <span>/</span>
-          <span className="font-semibold text-slate-800">Kho học liệu</span>
+          <span className="font-semibold text-slate-800 dark:text-slate-200">Kho học liệu</span>
         </nav>
 
-        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Kho học liệu miễn phí chuẩn SGK</h1>
-          <p className="mt-2 max-w-2xl text-sm text-slate-600">
+        <section className="bento-card rounded-3xl p-6 sm:p-8">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+            Kho học liệu miễn phí chuẩn SGK
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
             Chọn bộ sách và môn học để học theo đúng mục lục SGK: tóm tắt lý thuyết, hộp công thức, các bước giải và ví dụ
             mẫu có lời giải.
           </p>
-          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4" aria-label="Chọn bộ sách" data-testid="hoc-lieu-series">
+          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800" aria-label="Chọn bộ sách" data-testid="hoc-lieu-series">
             <span className="text-xs font-bold text-slate-500">Bộ sách:</span>
             {BOOK_SERIES.map((b) =>
               seriesAvailable.has(b.key) ? (
@@ -197,16 +199,24 @@ export default async function StudyLibraryDirectoryPage({ searchParams }: StudyD
                 <article
                   key={item.id}
                   data-testid={`hoc-lieu-card-${item.slug}`}
-                  className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs hover:border-blue-300"
+                  className="bento-card flex flex-col justify-between rounded-2xl p-4 transition hover:border-blue-400 hover:shadow-sm"
                 >
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                    {CONTENT_TYPE_LABELS[item.content_type] ?? item.content_type} · Miễn phí
-                  </span>
-                  <h3 className="mt-2 text-sm font-extrabold">
-                    <Link href={lessonHref(item.slug)} className="hover:text-blue-700 hover:underline">
-                      {cleanLessonTitle(item.title)}
+                  <div>
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      {CONTENT_TYPE_LABELS[item.content_type] ?? item.content_type} · Miễn phí
+                    </span>
+                    <h3 className="mt-2.5 text-sm font-extrabold leading-snug text-slate-900 dark:text-white">
+                      <Link href={lessonHref(item.slug)} className="hover:text-blue-600 hover:underline">
+                        {cleanLessonTitle(item.title)}
+                      </Link>
+                    </h3>
+                  </div>
+                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800">
+                    <span className="font-mono text-[10px] text-slate-400">SGK CHUẨN</span>
+                    <Link href={lessonHref(item.slug)} className="font-bold text-blue-600 hover:underline dark:text-blue-400">
+                      Xem lý thuyết →
                     </Link>
-                  </h3>
+                  </div>
                 </article>
               ))}
             </div>

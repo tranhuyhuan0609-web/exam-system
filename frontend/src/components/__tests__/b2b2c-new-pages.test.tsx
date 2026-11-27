@@ -12,6 +12,8 @@ import { ParentalConsentShell } from "@/components/auth/ParentalConsentShell";
 import { PrivacySecurityShell } from "@/components/privacy/PrivacySecurityShell";
 import { DgnlHubShell } from "@/components/higher-ed/DgnlHubShell";
 import { HigherEdHubShell } from "@/components/higher-ed/HigherEdHubShell";
+import { H2EduInteractiveHome } from "@/components/home/H2EduInteractiveHome";
+import { ThemeToggleButton } from "@/components/public/ThemeToggleButton";
 import { LiveProctorPanel } from "@/components/teacher-lms/LiveProctorPanel";
 import { parseSseBlock } from "@/lib/sse-client";
 
@@ -219,5 +221,24 @@ describe("B2B2C New Pages: /tong-quan, /flashcards, /ngoai-ngu, /dang-ky, /tai-k
       expect(screen.getByText("Đang thi")).toBeTruthy();
       expect(screen.getByText("7")).toBeTruthy();
     });
+  });
+
+  it("H2EduInteractiveHome switches languages, flips Word of the Day, switches Grades 1-12, and ThemeToggleButton toggles dark mode", () => {
+    render(<H2EduInteractiveHome />);
+    expect(screen.getByText("Resilience")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("home-lang-tab-ZH"));
+    expect(screen.getByText(/Jiānchí/)).toBeTruthy();
+
+    const card = screen.getByTestId("home-wotd-flip-card");
+    fireEvent.click(card);
+    expect(card.className).toContain("rotate-y-180");
+
+    fireEvent.click(screen.getByTestId("home-grade-tab-8"));
+    expect(screen.getByText("Toán lớp 8")).toBeTruthy();
+
+    render(<ThemeToggleButton />);
+    fireEvent.click(screen.getByTestId("theme-toggle-btn"));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });

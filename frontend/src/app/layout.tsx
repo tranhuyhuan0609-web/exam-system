@@ -1,13 +1,28 @@
 import type { Metadata } from "next";
+import { Be_Vietnam_Pro, Plus_Jakarta_Sans } from "next/font/google";
 import type { ReactNode } from "react";
 import { resolveSiteUrl } from "@/lib/public-seo";
 import "./globals.css";
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-jakarta",
+  display: "swap",
+});
+
+const beVietnamPro = Be_Vietnam_Pro({
+  subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-vietnam",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   // absolute canonical / Open Graph URLs for every page (a relative `alternates.canonical` resolves against it)
   metadataBase: new URL(resolveSiteUrl()),
   title: "H2Edu — Học thông minh - Thi bứt phá",
-  description: "Nền tảng luyện thi THPTQG 2025 chuẩn hóa — Học liệu 4 cấp & Không gian phòng thi trực tuyến H2Edu.",
+  description: "Siêu nền tảng học tập Phổ thông Lớp 1-12, luyện thi THPT/ĐGNL và Ngoại ngữ tương tác (IELTS, TOEIC, HSK, JLPT) trên H2Edu.",
   icons: {
     icon: "/img/favicon.png",
   },
@@ -15,8 +30,8 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="vi">
-      <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">{children}</body>
+    <html lang="vi" className={`${plusJakartaSans.variable} ${beVietnamPro.variable}`}>
+      <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased">{children}</body>
     </html>
   );
 }

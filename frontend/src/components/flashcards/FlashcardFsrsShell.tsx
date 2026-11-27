@@ -1,5 +1,6 @@
 "use client";
 
+import { RotateCw, Sparkles, Volume2 } from "lucide-react";
 import Link from "next/link";
 import React, { useCallback, useEffect, useState } from "react";
 import { H2EduHeader } from "@/components/study-hub/H2EduHeader";
@@ -188,10 +189,11 @@ export function FlashcardFsrsShell({
       <main className="mx-auto max-w-5xl space-y-6 px-4 py-7 sm:px-6">
         <div className="bento-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
           <div>
-            <span className="inline-flex rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-bold text-indigo-700">
-              FSRS v5 • Ghi nhớ Ngắt quãng
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+              <span>FSRS v5 • Ghi nhớ Ngắt quãng</span>
             </span>
-            <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900">
+            <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
               Flashcards Công thức &amp; Từ vựng Thông minh
             </h1>
             <p className="mt-1 text-xs text-slate-600">
@@ -244,9 +246,10 @@ export function FlashcardFsrsShell({
                 <button
                   type="button"
                   onClick={() => speakWord(currentDue.card.headword!)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
                 >
-                  Nghe phát âm
+                  <Volume2 className="h-3.5 w-3.5" />
+                  <span>Nghe phát âm</span>
                 </button>
               )}
             </div>
@@ -294,9 +297,10 @@ export function FlashcardFsrsShell({
                   type="button"
                   data-testid="fsrs-flip-btn"
                   onClick={() => setFlipped(true)}
-                  className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-blue-700"
                 >
-                  Lật xem đáp án / nghĩa (Space)
+                  <RotateCw className="h-4 w-4" />
+                  <span>Lật xem đáp án / nghĩa (Space)</span>
                 </button>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
