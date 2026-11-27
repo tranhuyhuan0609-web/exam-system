@@ -75,7 +75,7 @@ export function LanguageStudioShell({
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="hoc-lieu" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="ngoai-ngu" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-7 sm:px-6">
         <section className="bento-card rounded-3xl p-6 sm:p-8">

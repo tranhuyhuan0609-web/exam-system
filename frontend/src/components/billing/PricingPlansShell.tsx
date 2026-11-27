@@ -3,6 +3,7 @@
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { H2EduHeader } from "@/components/study-hub/H2EduHeader";
+import { hasAuthToken } from "@/lib/auth-client";
 import { workspaceCall } from "@/lib/workspace-api";
 
 export interface PlanDto {
@@ -46,6 +47,7 @@ export function PricingPlansShell({ fetchFn, apiBase = "" }: PricingPlansShellPr
   const [plans, setPlans] = useState<readonly PlanDto[]>(DEFAULT_PUBLIC_PLANS);
 
   useEffect(() => {
+    if (!hasAuthToken() && !fetchFn) return;
     let active = true;
     void workspaceCall<{ items?: PlanDto[] } | PlanDto[]>({
       url: "/api/v1/plans",
@@ -67,7 +69,7 @@ export function PricingPlansShell({ fetchFn, apiBase = "" }: PricingPlansShellPr
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="hoc-lieu" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="goi-dich-vu" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
         <div className="text-center">

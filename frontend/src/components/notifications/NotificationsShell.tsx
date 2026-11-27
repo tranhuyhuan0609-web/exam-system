@@ -73,7 +73,7 @@ export function NotificationsShell({
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="hoc-lieu" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="thong-bao" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
         <div className="bento-card rounded-2xl p-5">

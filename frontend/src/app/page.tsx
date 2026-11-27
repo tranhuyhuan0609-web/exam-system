@@ -32,8 +32,8 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link href="/" className="flex items-center gap-2.5">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 xl:flex-nowrap">
+          <Link href="/" className="flex shrink-0 items-center gap-2.5">
             <img
               src="/img/logo_transparent_128.png"
               alt="H2Edu Logo"
@@ -49,7 +49,7 @@ export default function HomePage() {
             action="/tim-kiem"
             method="get"
             role="search"
-            className="order-3 flex w-full gap-2 md:order-none md:w-auto md:flex-1 md:max-w-sm"
+            className="order-3 flex w-full gap-2 md:order-none md:min-w-[240px] md:flex-1 md:max-w-[300px]"
           >
             <label htmlFor="home-search-q" className="sr-only">
               Tìm bài học, câu hỏi
@@ -65,13 +65,13 @@ export default function HomePage() {
             />
             <button
               type="submit"
-              className="rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-bold text-white transition hover:bg-indigo-700"
+              className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2 text-sm font-bold text-white transition hover:bg-indigo-700"
             >
               Tìm
             </button>
           </form>
 
-          <nav aria-label="Điều hướng chính" className="hidden items-center gap-4 text-sm font-semibold text-slate-700 md:flex">
+          <nav aria-label="Điều hướng chính" className="hidden items-center gap-3.5 whitespace-nowrap text-sm font-semibold text-slate-700 md:flex">
             <Link href="/hoc-lieu" className="transition hover:text-indigo-700">
               Kho học liệu
             </Link>

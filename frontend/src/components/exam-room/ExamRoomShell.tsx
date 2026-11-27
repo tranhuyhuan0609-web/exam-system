@@ -204,9 +204,7 @@ export function ExamRoomShell({
   );
   const [activeIndex, setActiveIndex] = useState<number>(0);
 
-  const [isOffline, setIsOffline] = useState<boolean>(() =>
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
-  );
+  const [isOffline, setIsOffline] = useState<boolean>(false);
   const [isRetryingSync, setIsRetryingSync] = useState<boolean>(false);
   const [queueState, setQueueState] = useState<QueueState>({
     pending: 0,
@@ -584,6 +582,9 @@ export function ExamRoomShell({
   // Network online/offline listeners + auto recovery
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsOffline(true);
+    }
     const handleOnline = () => {
       setIsOffline(false);
       const store = ensureStore();

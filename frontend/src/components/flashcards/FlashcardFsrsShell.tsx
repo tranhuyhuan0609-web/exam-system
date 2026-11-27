@@ -183,7 +183,7 @@ export function FlashcardFsrsShell({
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="hoc-lieu" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="flashcards" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-5xl space-y-6 px-4 py-7 sm:px-6">
         <div className="bento-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">

@@ -100,7 +100,7 @@ export function StudentBentoDashboard({ fetchFn, apiBase = "" }: StudentBentoDas
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="lo-trinh" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="tong-quan" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-7 sm:px-6">
         {/* Bento Row 1: Hero (8 cols) + FSRS Card (4 cols) */}

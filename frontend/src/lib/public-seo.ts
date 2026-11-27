@@ -46,7 +46,7 @@ export function resolveSiteUrl(env: Record<string, string | undefined> = process
 
 export async function readPublicJson<T>(
   path: string,
-  { revalidate = PUBLIC_REVALIDATE_SECONDS, timeoutMs = 2500 }: { revalidate?: number; timeoutMs?: number } = {},
+  { revalidate = PUBLIC_REVALIDATE_SECONDS, timeoutMs = 8000 }: { revalidate?: number; timeoutMs?: number } = {},
 ): Promise<PublicRead<T>> {
   try {
     const res = await fetch(`${getBackendBaseUrl()}${path}`, {

@@ -7,7 +7,20 @@ import type { UserTier } from "@/lib/ui-state-machine";
 import { H2EDU_BRAND } from "./types";
 
 export interface H2EduHeaderProps {
-  activeRoute: "hoc-lieu" | "lo-trinh" | "luyen-de" | "so-tay-cau-sai";
+  activeRoute?:
+    | "hoc-lieu"
+    | "lo-trinh"
+    | "luyen-de"
+    | "so-tay-cau-sai"
+    | "tong-quan"
+    | "flashcards"
+    | "ngoai-ngu"
+    | "dgnl"
+    | "dai-hoc"
+    | "goi-dich-vu"
+    | "thong-bao"
+    | "bao-mat"
+    | null;
   userTier: UserTier;
   onTierChange?: (tier: UserTier) => void;
   showTierSwitcher?: boolean;

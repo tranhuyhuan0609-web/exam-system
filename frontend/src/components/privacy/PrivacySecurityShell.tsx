@@ -52,7 +52,7 @@ export function PrivacySecurityShell({ fetchFn, apiBase = "" }: PrivacySecurityS
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="lo-trinh" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="bao-mat" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
         <section className="bento-card rounded-3xl p-6 sm:p-8">

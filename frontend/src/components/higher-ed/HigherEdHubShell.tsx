@@ -7,7 +7,7 @@ import { H2EduHeader } from "@/components/study-hub/H2EduHeader";
 const HIGHER_ED_GROUPS = [
   {
     group: "Khối Toán – Kỹ thuật",
-    badge: "4 học phần cốt lõi",
+    badge: "5 học phần cốt lõi",
     accent: "bg-indigo-50 text-indigo-700 border-indigo-200",
     courses: [
       { code: "CALC1", title: "Giải tích 1", desc: "Giới hạn, đạo hàm, tích phân hàm một biến & chuỗi số." },
@@ -42,7 +42,7 @@ const HIGHER_ED_GROUPS = [
 export function HigherEdHubShell() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="hoc-lieu" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="dai-hoc" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
         <section className="bento-card rounded-3xl p-6 sm:p-8">

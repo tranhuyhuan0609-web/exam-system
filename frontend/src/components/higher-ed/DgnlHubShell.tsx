@@ -62,14 +62,19 @@ export function DgnlHubShell({
     if (initialFrameworks.length > 0) return;
     let active = true;
     void workspaceCall<DgnlFrameworkDto[]>({
-      url: "/api/v1/assessment-frameworks?code_prefix=DGNL",
+      url: "/api/v1/assessment-frameworks",
       method: "GET",
       fetchFn,
       apiBase,
       redirectOn401: false,
     }).then((res) => {
-      if (active && res.ok && Array.isArray(res.data) && res.data.length > 0) {
-        setFrameworks(res.data);
+      if (active && res.ok && Array.isArray(res.data)) {
+        const filtered = res.data.filter(
+          (item) => item.code.startsWith("DGNL_") || item.code.startsWith("DGTD_"),
+        );
+        if (filtered.length > 0) {
+          setFrameworks(filtered);
+        }
       }
     });
     return () => {
@@ -95,7 +100,7 @@ export function DgnlHubShell({
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <H2EduHeader activeRoute="luyen-de" userTier="FREE" showTierSwitcher={false} />
+      <H2EduHeader activeRoute="dgnl" userTier="FREE" showTierSwitcher={false} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
         <section className="bento-card rounded-3xl p-6 sm:p-8">

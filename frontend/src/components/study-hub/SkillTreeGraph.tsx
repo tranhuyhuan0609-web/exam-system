@@ -3,6 +3,7 @@
 import "@xyflow/react/dist/style.css";
 import { Background, Controls, type Edge, type Node, ReactFlow } from "@xyflow/react";
 import React, { useMemo } from "react";
+import { SafeKatexText } from "@/components/workspace/SafeKatexText";
 import type { LearningPathTaskItem } from "./types";
 
 export interface SkillTreeGraphProps {
@@ -20,7 +21,16 @@ export function SkillTreeGraph({ tasks, onSelectTask }: SkillTreeGraphProps) {
         id: task.id,
         position: { x: (idx % 2) * 280 + 40, y: idx * 115 + 30 },
         data: {
-          label: `#${task.order} ${task.nodeCode} · ${task.targetTitle} (${Math.round(ratio * 100)}%)`,
+          label: (
+            <div className="text-left leading-snug">
+              <div className="font-mono text-[10px] text-slate-300">
+                #{task.order} · {task.nodeCode} · {Math.round(ratio * 100)}%
+              </div>
+              <div className="mt-0.5 text-xs font-bold text-white">
+                <SafeKatexText text={task.targetTitle} />
+              </div>
+            </div>
+          ),
           slug: task.targetSlug,
         },
         style: {
