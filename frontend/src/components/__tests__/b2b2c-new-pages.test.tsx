@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RegisterShell } from "@/components/auth/RegisterShell";
 import { PricingPlansShell } from "@/components/billing/PricingPlansShell";
 import { StudentBentoDashboard } from "@/components/dashboard/StudentBentoDashboard";
@@ -15,12 +15,18 @@ import { HigherEdHubShell } from "@/components/higher-ed/HigherEdHubShell";
 import { H2EduInteractiveHome } from "@/components/home/H2EduInteractiveHome";
 import { ThemeToggleButton } from "@/components/public/ThemeToggleButton";
 import { LiveProctorPanel } from "@/components/teacher-lms/LiveProctorPanel";
+import { clearAuthSession, getAuthSession } from "@/lib/auth-client";
 import { parseSseBlock } from "@/lib/sse-client";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
+
+afterEach(() => {
+  cleanup();
+  clearAuthSession();
+});
 
 describe("B2B2C New Pages: /tong-quan, /flashcards, /ngoai-ngu, /dang-ky, /tai-khoan/bao-mat, /goi-dich-vu, /thong-bao", () => {
   it("FlashcardFsrsShell flips card and submits FSRS v5 rating", async () => {
@@ -123,6 +129,78 @@ describe("B2B2C New Pages: /tong-quan, /flashcards, /ngoai-ngu, /dang-ky, /tai-k
     render(<RegisterShell />);
     fireEvent.change(screen.getByTestId("reg-birth-year"), { target: { value: "2014" } });
     expect(screen.getByTestId("under-16-consent-box")).toBeTruthy();
+  });
+
+  it("RegisterShell sends invite_code + birth_year, auto-joins class, and saves real JWT session", async () => {
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const body = Buffer.from(
+      JSON.stringify({ sub: "new-hs-1", tenant_id: "tenant-demo-uuid", roles: ["LEARNER"] }),
+    ).toString("base64url");
+    const regJwt = `${header}.${body}.sig`;
+
+    const mockFetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/auth/register")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: regJwt,
+              account_status: "ACTIVE",
+              tenant_id: "tenant-demo-uuid",
+              tenant_slug: "h2edu-demo",
+              membership_id: "mem-new-1",
+              user_id: "new-hs-1",
+              roles: ["LEARNER"],
+              entitlement_tier: "FREE",
+              invite_class_id: "cls-12a1",
+              expires_in: 3600,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ class_id: "cls-12a1", already_member: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    render(<RegisterShell fetchFn={mockFetch} />);
+    fireEvent.change(screen.getByPlaceholderText("Nguyễn Minh Anh"), { target: { value: "Lê Bảo Ngọc" } });
+    fireEvent.change(screen.getByPlaceholderText("hocsinh@h2edu.vn"), { target: { value: "ngoc@h2edu.vn" } });
+    fireEvent.change(screen.getByTestId("reg-password"), { target: { value: "MatKhau@123" } });
+    fireEvent.change(screen.getByTestId("reg-birth-year"), { target: { value: "2007" } });
+    fireEvent.click(screen.getByRole("button", { name: /Tạo tài khoản miễn phí/i }));
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        "/api/v1/auth/register",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            email: "ngoc@h2edu.vn",
+            password: "MatKhau@123",
+            display_name: "Lê Bảo Ngọc",
+            birth_year: 2007,
+            invite_code: "class-12a1",
+          }),
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        "/api/v1/classes/join-by-code",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Authorization: `Bearer ${regJwt}` }),
+        }),
+      );
+    });
+    expect(getAuthSession()?.accessToken).toBe(regJwt);
+    clearAuthSession();
   });
 
   it("PrivacySecurityShell calls data-erasure-requests on exact confirmation phrase", async () => {

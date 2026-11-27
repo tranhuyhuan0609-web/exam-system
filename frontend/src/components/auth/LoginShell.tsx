@@ -39,6 +39,7 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
   const [rawJwtInput, setRawJwtInput] = useState("");
   const [showJwtPanel, setShowJwtPanel] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submittingPresetId, setSubmittingPresetId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [endpointMissing404, setEndpointMissing404] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -67,37 +68,72 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
     router.push(nextTarget);
   };
 
-  const handlePasswordLogin = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setEndpointMissing404(false);
+  const createLocalDemoSession = (preset: DemoAccountPreset): AuthSession => {
+    const headerB64 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const claims = {
+      sub: preset.fallbackSession.userId,
+      tenant_id: preset.fallbackSession.tenantId,
+      membership_id: preset.fallbackSession.membershipId,
+      roles: preset.fallbackSession.roles,
+      entitlement_tier: preset.fallbackSession.entitlementTier,
+      email: preset.email,
+      name: preset.fallbackSession.displayName,
+    };
+    const jsonClaims = JSON.stringify(claims);
+    const encodedClaims =
+      typeof window !== "undefined" && typeof window.btoa === "function"
+        ? window.btoa(unescape(encodeURIComponent(jsonClaims))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+        : "demo_payload";
+    const demoToken = `${headerB64}.${encodedClaims}.demo_local_signature`;
+    return {
+      accessToken: demoToken,
+      ...preset.fallbackSession,
+    };
+  };
 
-    if (!email.trim() || !password) {
-      setErrorMsg("Vui lòng nhập đầy đủ email và mật khẩu.");
-      return;
-    }
-
+  const performPasswordLogin = async (
+    loginEmail: string,
+    loginPassword: string,
+    loginTenant: string,
+    demoFallbackPreset?: DemoAccountPreset,
+  ) => {
     setSubmitting(true);
+    if (demoFallbackPreset) {
+      setSubmittingPresetId(demoFallbackPreset.id);
+    }
     try {
       const response = await apiFetch("/api/v1/auth/login", {
         method: "POST",
         fetchFn,
         redirectOn401: false,
         json: {
-          email: email.trim(),
-          password,
-          ...(tenantSlug.trim() ? { tenant_slug: tenantSlug.trim() } : {}),
+          email: loginEmail.trim(),
+          password: loginPassword,
+          ...(loginTenant.trim() ? { tenant_slug: loginTenant.trim() } : {}),
         },
       });
       const payload = (await response.json()) as LoginPayloadLike;
-      const session = buildSessionFromLoginResponse(payload, email.trim());
+      const session = buildSessionFromLoginResponse(payload, loginEmail.trim());
       if (!session) {
         setErrorMsg("Máy chủ không trả về access_token hợp lệ.");
         return;
       }
       completeLogin(session, `Đăng nhập thành công (${session.roles.join(", ")}). Đang chuyển hướng...`);
     } catch (error) {
+      const search = typeof window !== "undefined" ? window.location.search : "";
+      const canFallbackOffline =
+        Boolean(demoFallbackPreset) &&
+        (Boolean(demoMode) || isDemoFallbackAllowed(search)) &&
+        ((error instanceof ApiRequestError && error.status === 404) || !(error instanceof ApiRequestError));
+
+      if (canFallbackOffline && demoFallbackPreset) {
+        completeLogin(
+          createLocalDemoSession(demoFallbackPreset),
+          `Backend không phản hồi nên đã bật phiên Demo Offline (${demoFallbackPreset.roleBadge}). Lưu ý: các API cần JWT backend sẽ yêu cầu đăng nhập khi server sẵn sàng.`,
+        );
+        return;
+      }
+
       if (error instanceof ApiRequestError) {
         if (error.status === 404) {
           setEndpointMissing404(true);
@@ -113,7 +149,22 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
       }
     } finally {
       setSubmitting(false);
+      setSubmittingPresetId(null);
     }
+  };
+
+  const handlePasswordLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEndpointMissing404(false);
+
+    if (!email.trim() || !password) {
+      setErrorMsg("Vui lòng nhập đầy đủ email và mật khẩu.");
+      return;
+    }
+
+    await performPasswordLogin(email, password, tenantSlug);
   };
 
   const handleJwtPasteLogin = (event: React.FormEvent) => {
@@ -134,33 +185,20 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
     setPassword(preset.password);
     setTenantSlug(preset.tenantSlug);
     setErrorMsg(null);
+    setSuccessMsg(null);
   };
 
-  const handleDemoSessionSignIn = (preset: DemoAccountPreset) => {
-    const headerB64 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
-    const claims = {
-      sub: preset.fallbackSession.userId,
-      tenant_id: preset.fallbackSession.tenantId,
-      membership_id: preset.fallbackSession.membershipId,
-      roles: preset.fallbackSession.roles,
-      entitlement_tier: preset.fallbackSession.entitlementTier,
-      email: preset.email,
-      name: preset.fallbackSession.displayName,
-    };
-    const jsonClaims = JSON.stringify(claims);
-    const encodedClaims =
-      typeof window !== "undefined" && typeof window.btoa === "function"
-        ? window.btoa(unescape(encodeURIComponent(jsonClaims))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-        : "demo_payload";
-    const demoToken = `${headerB64}.${encodedClaims}.demo_local_signature`;
-    completeLogin(
-      {
-        accessToken: demoToken,
-        ...preset.fallbackSession,
-      },
-      `Đã kích hoạt phiên demo ${preset.roleBadge}.`,
-    );
+  const handleDemoSessionSignIn = async (preset: DemoAccountPreset) => {
+    setEmail(preset.email);
+    setPassword(preset.password);
+    setTenantSlug(preset.tenantSlug);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEndpointMissing404(false);
+    await performPasswordLogin(preset.email, preset.password, preset.tenantSlug, preset);
   };
+
+  const isLocalDemoToken = Boolean(currentSession?.accessToken?.endsWith(".demo_local_signature"));
 
   const handleLogout = () => {
     clearAuthSession();
@@ -195,22 +233,36 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
         {currentSession && (
           <div
             data-testid="active-session-card"
-            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm"
+            className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+              isLocalDemoToken
+                ? "border-amber-300 bg-amber-50"
+                : "border-emerald-200 bg-emerald-50"
+            }`}
           >
             <div>
-              <p className="font-semibold text-emerald-950">
-                Đang đăng nhập: {currentSession.displayName || currentSession.email || currentSession.userId}
+              <p className={`font-semibold ${isLocalDemoToken ? "text-amber-950" : "text-emerald-950"}`}>
+                {isLocalDemoToken ? "Đang dùng phiên Demo Offline: " : "Đang đăng nhập: "}
+                {currentSession.displayName || currentSession.email || currentSession.userId}
               </p>
-              <p className="text-xs text-emerald-800">
+              <p className={`text-xs ${isLocalDemoToken ? "text-amber-900" : "text-emerald-800"}`}>
                 Vai trò: {currentSession.roles.join(", ")} · Tenant: {currentSession.tenantId}
                 {currentSession.membershipId ? ` · Membership: ${currentSession.membershipId}` : ""}
               </p>
+              {isLocalDemoToken && (
+                <p className="mt-1 text-xs font-medium text-amber-900">
+                  Token offline chưa được backend ký nên API sẽ trả 401. Hãy bấm &ldquo;Vào nhanh&rdquo; bên dưới để lấy JWT thật từ backend.
+                </p>
+              )}
             </div>
             <button
               type="button"
               data-testid="login-page-logout-btn"
               onClick={handleLogout}
-              className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              className={`rounded-lg border bg-white px-3 py-1.5 text-xs font-semibold ${
+                isLocalDemoToken
+                  ? "border-amber-300 text-amber-950 hover:bg-amber-100"
+                  : "border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+              }`}
             >
               Đăng xuất
             </button>
@@ -254,7 +306,7 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="hocsinh@h2edu.vn"
+              placeholder="learner@h2edu.demo"
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
             />
           </div>
@@ -298,6 +350,13 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
           >
             {submitting ? "Đang xác thực..." : "Đăng nhập qua /api/v1/auth/login"}
           </button>
+
+          <p className="text-center text-xs text-slate-600">
+            Chưa có tài khoản?{" "}
+            <Link href="/dang-ky" className="font-bold text-blue-700 hover:underline">
+              Đăng ký miễn phí ngay →
+            </Link>
+          </p>
         </form>
 
         <div className="mt-6 border-t border-slate-200 pt-5">
@@ -337,12 +396,18 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
             data-testid="demo-accounts-panel"
             className="mt-6 rounded-xl border border-amber-200 bg-amber-50/70 p-4"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-amber-950">
-                Tài khoản Demo nhanh (Môi trường Dev / ?demo=1)
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-amber-950">
+                  Tài khoản Demo nhanh (Môi trường Dev / ?demo=1)
+                </h2>
+                <p className="mt-0.5 text-xs text-amber-900">
+                  Mật khẩu chung: <code className="rounded bg-white px-1.5 py-0.5 font-mono font-bold">Demo@12345</code> · Tenant:{" "}
+                  <code className="rounded bg-white px-1.5 py-0.5 font-mono font-bold">h2edu-demo</code>
+                </p>
+              </div>
               <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                Quick Fill
+                1-Click Đăng nhập
               </span>
             </div>
             <div className="mt-3 grid gap-2.5">
@@ -366,18 +431,20 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
                     <button
                       type="button"
                       data-testid={`demo-fill-${preset.id}`}
+                      disabled={submitting}
                       onClick={() => handleQuickFillPreset(preset)}
-                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                     >
                       Điền form
                     </button>
                     <button
                       type="button"
                       data-testid={`demo-instant-${preset.id}`}
-                      onClick={() => handleDemoSessionSignIn(preset)}
-                      className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                      disabled={submitting}
+                      onClick={() => void handleDemoSessionSignIn(preset)}
+                      className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
                     >
-                      Vào nhanh
+                      {submittingPresetId === preset.id ? "Đang vào..." : "Vào nhanh"}
                     </button>
                   </div>
                 </div>

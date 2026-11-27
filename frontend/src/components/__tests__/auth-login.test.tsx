@@ -158,6 +158,67 @@ describe("LoginShell (/dang-nhap) & AuthStatusBadge E2E", () => {
     expect(getAuthSession()).toBeNull();
     expect(screen.getByTestId("auth-login-link")).toBeTruthy();
   });
+
+  it("authenticates real JWT via /api/v1/auth/login when clicking Vào nhanh (and falls back only on 404/offline)", async () => {
+    const realJwt = encodeFakeJwt({
+      sub: "real-learner-uuid",
+      tenant_id: "real-tenant-uuid",
+      membership_id: "real-mem-uuid",
+      roles: ["LEARNER"],
+      entitlement_tier: "STUDENT_PRO",
+    });
+
+    const liveFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          access_token: realJwt,
+          roles: ["LEARNER"],
+          tenant_id: "real-tenant-uuid",
+          membership_id: "real-mem-uuid",
+          entitlement_tier: "STUDENT_PRO",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    render(<LoginShell fetchFn={liveFetch as unknown as typeof fetch} demoMode />);
+    fireEvent.click(screen.getByTestId("demo-instant-learner"));
+
+    await waitFor(() => {
+      expect(liveFetch).toHaveBeenCalledWith(
+        "/api/v1/auth/login",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            email: "learner@h2edu.demo",
+            password: "Demo@12345",
+            tenant_slug: "h2edu-demo",
+          }),
+        }),
+      );
+    });
+
+    expect(getAuthSession()?.accessToken).toBe(realJwt);
+    expect(getAuthSession()?.accessToken.endsWith(".demo_local_signature")).toBe(false);
+    expect(mockPush).toHaveBeenCalledWith("/");
+
+    cleanup();
+    clearAuthSession();
+
+    const offlineFetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ status: 404, detail: "Not Found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/problem+json" },
+      });
+    });
+
+    render(<LoginShell fetchFn={offlineFetch as unknown as typeof fetch} demoMode />);
+    fireEvent.click(screen.getByTestId("demo-instant-learner"));
+
+    await waitFor(() => {
+      expect(getAuthSession()?.accessToken.endsWith(".demo_local_signature")).toBe(true);
+    });
+  });
 });
 
 describe("Workspaces Live Bearer Injection & RFC 7807 Problem+JSON Error Handling", () => {

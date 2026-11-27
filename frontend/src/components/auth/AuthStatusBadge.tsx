@@ -66,6 +66,15 @@ export function AuthStatusBadge({ compact = true, onSessionChange }: AuthStatusB
         >
           Đăng nhập
         </Link>
+        {!compact && (
+          <Link
+            href="/dang-ky"
+            data-testid="auth-register-link"
+            className="hidden rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-slate-800 sm:inline-block dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            Đăng ký
+          </Link>
+        )}
       </div>
     );
   }

@@ -1,6 +1,7 @@
 import { BookOpen, FileText, Globe2, HelpCircle, Search, Sparkles } from "lucide-react";
 import Link from "next/link";
 import React from "react";
+import { AuthStatusBadge } from "@/components/auth/AuthStatusBadge";
 import { ThemeToggleButton } from "./ThemeToggleButton";
 
 export interface PublicSiteHeaderProps {
@@ -100,12 +101,7 @@ export function PublicSiteHeader({ active = null, query = "" }: PublicSiteHeader
             );
           })}
           <ThemeToggleButton />
-          <Link
-            href="/dang-nhap"
-            className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
-          >
-            Đăng nhập
-          </Link>
+          <AuthStatusBadge compact />
         </nav>
       </div>
     </header>
