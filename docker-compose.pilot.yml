@@ -26,6 +26,8 @@ x-app-env: &app-env
   SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
   KEY_SERVICE_BACKEND: env
   PII_MASTER_KEY: ${PII_MASTER_KEY:?set PII_MASTER_KEY}
+  # Bearer token of GET /metrics (Prometheus); mandatory outside dev/test (app/config.py), >= 32 random characters
+  METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
 
 services:
   db:
@@ -92,10 +94,16 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env.pilot  # AI keys and models (GEMINI_API_KEY, GEMINI_MODELS ...)
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # 3 uvicorn workers: each writes its metrics here and GET /metrics sums them (app/platform/metrics.py);
+      # without it every scrape would only see the one worker that answered
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "3", "--proxy-headers"]
     volumes:
       - appdata:/app/data
+    tmpfs:
+      - /tmp/prometheus:mode=1777  # emptied on every container start: no stale counters of an older run
     depends_on:
       migration:
         condition: service_completed_successfully

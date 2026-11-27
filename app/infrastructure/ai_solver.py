@@ -69,8 +69,21 @@ _BUSY = frozenset({429, 500, 502, 503, 504})  # the key / model is busy now, it 
 # keys that are free instead of all hitting the same one. It is never dropped: when every key is cooling down the
 # least recently limited one is tried after a short wait, so no answer is lost to the rotation.
 _COOLDOWN_SECONDS = {429: 20.0, 503: 5.0}
+_DAILY_COOLDOWN_SECONDS = 1800.0
+_DAILY_QUOTA_RE = re.compile(
+    r"(?:free_tier_requests|requests\s+per\s+day|per\s*day|PerDay|daily\s+limit|please\s+retry\s+in\s+\d+h)",
+    re.IGNORECASE,
+)
 _COOLDOWN_WAIT_CAP = 1.5
 _BUSY_RETRY_SECONDS = 1.5  # the last free key that was busy is retried once after this pause (as before)
+
+
+def _is_daily_quota_429(response: httpx.Response) -> bool:
+    """True when a 429 body explicitly reports an exhausted daily quota (avoids hammering dead keys every call)."""
+    try:
+        return bool(_DAILY_QUOTA_RE.search(response.text))
+    except Exception:
+        return False
 _POOL_LIMITS = httpx.Limits(max_connections=64, max_keepalive_connections=32)
 MIN_SOLVE_CONCURRENCY, MAX_SOLVE_CONCURRENCY = 4, 16
 MIN_READ_CONCURRENCY, MAX_READ_CONCURRENCY = 2, 6
@@ -1189,6 +1202,16 @@ def _read_transcription(parsed: Mapping[str, Any] | None, req: SolveRequest) -> 
 # --- the solver------------------------------------------------------------------------------------------------------
 
 
+def _gemini_thinking_config(raw: str) -> dict[str, Any] | None:
+    """Build Gemini `thinkingConfig` for Vision/OCR from `GEMINI_EXTRACT_THINKING` ('0', 'minimal', ...)."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    if val.isdigit():
+        return {"thinkingBudget": int(val)}
+    return {"thinkingLevel": val.lower()}
+
+
 class AiSolver:
     """Solve questions with the configured providers; `transport` lets tests (or a proxy) replace the network."""
 
@@ -1212,6 +1235,8 @@ class AiSolver:
         self._next_key: dict[tuple[str, str], int] = {}
         self._cooling_until: dict[tuple[str, str, str], float] = {}
         self._dead_keys: set[tuple[str, str]] = set()
+        self._provider_next_at: dict[str, float] = {}
+        self._pace_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
         # one connection pool shared by the calls made inside `session()` (keep-alive, TLS once per host)
         self._sessions = 0
         self._client: httpx.AsyncClient | None = None
@@ -1293,10 +1318,28 @@ class AiSolver:
         )
         return ready + cooling
 
-    def _note_status(self, provider: str, model: str, key: str, status: int) -> None:
-        cooldown = _COOLDOWN_SECONDS.get(status)
+    def _note_status(self, provider: str, model: str, key: str, response: httpx.Response) -> bool:
+        if response.status_code == 429 and _is_daily_quota_429(response):
+            self._cooling_until[(provider, model, key)] = self.clock() + _DAILY_COOLDOWN_SECONDS
+            return True
+        cooldown = _COOLDOWN_SECONDS.get(response.status_code)
         if cooldown is not None:
             self._cooling_until[(provider, model, key)] = self.clock() + cooldown
+        return False
+
+    async def _pace_wait(self, provider: str, min_interval: float) -> None:
+        if min_interval <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        entry = self._pace_locks.get(provider)
+        if entry is None or entry[0] is not loop:
+            entry = (loop, asyncio.Lock())
+            self._pace_locks[provider] = entry
+        async with entry[1]:
+            wait = self._provider_next_at.get(provider, 0.0) - self.clock()
+            if wait > 0:
+                await _pause(wait)
+            self._provider_next_at[provider] = self.clock() + min_interval
 
     async def _over_keys(
         self,
@@ -1308,26 +1351,37 @@ class AiSolver:
         *,
         label: str,
         retry_last_busy: bool,
+        min_interval: float = 0.0,
     ) -> tuple[tuple[str, str] | None, str | None]:
         """Try live keys of one pool in `_key_order` until one gives an answer `accept` takes: (answer, None), else
         (None, last error). Keys returning 401/403 are marked dead for this session; busy keys (429/5xx) cool down
-        briefly. All provider HTTP sends pass through `_inflight_gate()` to bound total concurrent requests."""
+        briefly (or longer when daily RPD is exhausted). All provider HTTP sends pass through `_inflight_gate()`."""
         order = self._key_order(provider, model, keys)
         if not order:
             return None, f"{label}: all keys invalid (401/403)" if keys else None
+        soonest_wait = self._cooldown_left(provider, model, order[0])
+        if soonest_wait >= 60.0:
+            return None, f"{label}: HTTP 429 (daily quota cooling)"
         last: str | None = None
-        if (wait := self._cooldown_left(provider, model, order[0])) > 0:
-            await _pause(min(wait, _COOLDOWN_WAIT_CAP))  # the first key is the soonest free: all are cooling
+        if soonest_wait > 0:
+            await _pause(min(soonest_wait, _COOLDOWN_WAIT_CAP))  # the first key is the soonest free: all are cooling
         busy: list[str] = []
+        daily_busy: set[str] = set()
         gate = self._inflight_gate()
         for second_try in (False, True):
             if second_try:
-                if not (retry_last_busy and busy):
+                short_busy = [k for k in busy if k not in daily_busy]
+                if not (retry_last_busy and short_busy):
                     break
                 await _pause(_BUSY_RETRY_SECONDS)
-            for key in busy if second_try else order:
+            for key in ([k for k in busy if k not in daily_busy] if second_try else order):
                 if (provider, key) in self._dead_keys:
                     continue
+                if not second_try and self._cooldown_left(provider, model, key) >= 60.0:
+                    last = last or f"{label}: HTTP 429 (daily quota cooling)"
+                    continue
+                if min_interval > 0:
+                    await self._pace_wait(provider, min_interval)
                 async with gate:
                     response = await send(key)
                 if response.status_code in _AUTH_DEAD:
@@ -1341,7 +1395,8 @@ class AiSolver:
                     last = f"{label}: HTTP {response.status_code}"
                     continue
                 if response.status_code in _BUSY:
-                    self._note_status(provider, model, key, response.status_code)
+                    if self._note_status(provider, model, key, response):
+                        daily_busy.add(key)
                     if not second_try:
                         busy.append(key)
                 if response.status_code in _RETRYABLE:
@@ -1359,12 +1414,22 @@ class AiSolver:
     @property
     def has_provider(self) -> bool:
         s = self.settings
-        return bool(s.gemini_api_key_list or s.groq_api_key_list or (s.openrouter_api_key and s.openrouter_model))
+        return bool(
+            s.gemini_api_key_list
+            or s.groq_api_key_list
+            or (s.openrouter_api_key and (s.openrouter_model_list or s.openrouter_vision_model_list))
+            or s.extra_providers
+        )
 
     @property
     def has_vision(self) -> bool:
-        """A provider that reads images (Gemini): only it can read a page whose text layer is broken."""
-        return bool(self.settings.gemini_api_key_list)
+        """A provider that reads images (Gemini, or configured Vision fallback): reads broken PDFs and figures."""
+        s = self.settings
+        return bool(
+            s.gemini_api_key_list
+            or (s.openrouter_api_key and s.openrouter_vision_model_list)
+            or any(p.vision_models for p in s.extra_providers)
+        )
 
     async def read_many(self, items: Sequence[ReadItem]) -> dict[int, tuple[dict[str, Any], str]]:
         """Read several printed questions in one call per `READ_BATCH` pictures: for each `ReadItem.index`, the model's
@@ -1380,14 +1445,13 @@ class AiSolver:
         async def read_batch(client: httpx.AsyncClient, batch: list[ReadItem]) -> dict[int, tuple[dict[str, Any], str]]:
             async with gate:
                 try:
-                    text, model = await self._gemini(
+                    parsed, model = await self._ask_on_client(
                         client, build_read_prompt(batch), [i.image_png for i in batch], max_images=len(batch),
                         timeout=self.timeout * 2,
                     )  # fmt: skip
                 except (AiProviderError, httpx.HTTPError) as exc:
                     log.warning("ai_solver: reading %s questions at once failed: %s", len(batch), exc)
                     return {}
-            parsed = _parse_json_object(text) or {}
             by_index = {i.index for i in batch}
             found: dict[int, tuple[dict[str, Any], str]] = {}
             for entry in parsed.get("items") or []:
@@ -1445,13 +1509,12 @@ class AiSolver:
         prompt = "\n".join(prompt_parts)
         try:
             async with self._client_scope() as client:
-                raw_text, _model = await self._gemini(
+                parsed, _model = await self._ask_on_client(
                     client, prompt, imgs, max_images=len(imgs), timeout=self.timeout * 2
                 )
         except (AiProviderError, httpx.HTTPError) as exc:
             log.warning("ai_solver: study guide vision read failed (%s): %s", title[:60], exc)
             return None
-        parsed = _parse_json_object(raw_text)
         md = parsed.get("markdown") if isinstance(parsed, Mapping) else None
         if not isinstance(md, str) or len(md.strip()) < 120:
             return None
@@ -1472,12 +1535,15 @@ class AiSolver:
             {"inline_data": {"mime_type": "image/png", "data": base64.b64encode(img).decode("ascii")}}
             for img in images[:max_images]
         ]
+        gen_config: dict[str, Any] = {"temperature": 0.1, "responseMimeType": "application/json"}
+        if images and (tc := _gemini_thinking_config(self.settings.gemini_extract_thinking)) is not None:
+            gen_config["thinkingConfig"] = tc
         body = {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            "generationConfig": gen_config,
         }
         last: str = "no Gemini key"
-        for model in self.settings.gemini_model_list or ["gemini-3.5-flash-lite"]:
+        for model in self.settings.gemini_model_list or ["gemini-3-flash-preview"]:
             url = _GEMINI_URL.format(model=model)
 
             async def send(key: str, url: str = url) -> httpx.Response:
@@ -1499,72 +1565,171 @@ class AiSolver:
                     return f"gemini {model}: blank response"
                 return text_out, f"gemini:{model}"
 
-            answer, error = await self._over_keys(
-                "gemini", model, self.settings.gemini_api_key_list, send, accept,
-                label=f"gemini {model}", retry_last_busy=True,
-            )  # fmt: skip
+            try:
+                answer, error = await self._over_keys(
+                    "gemini", model, self.settings.gemini_api_key_list, send, accept,
+                    label=f"gemini {model}", retry_last_busy=True,
+                )  # fmt: skip
+            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                last = f"gemini {model}: {type(exc).__name__}"
+                continue
             if answer is not None:
                 return answer
             last = error or last
         raise AiProviderError(last)
 
     async def _openai_compatible(
-        self, client: httpx.AsyncClient, *, name: str, base_url: str, keys: Sequence[str], model: str, prompt: str
+        self,
+        client: httpx.AsyncClient,
+        *,
+        name: str,
+        base_url: str,
+        keys: Sequence[str],
+        models: Sequence[str],
+        prompt: str,
+        images: Sequence[bytes] = (),
+        max_images: int = 4,
+        auth: str = "bearer",
+        timeout: float | None = None,
+        min_interval: float = 0.0,
     ) -> tuple[str, str]:
         url = f"{base_url.rstrip('/')}/chat/completions"
-        body = {"model": model, "temperature": 0.1, "messages": [{"role": "user", "content": prompt}]}
+        content: str | list[dict[str, Any]] = prompt
+        if images:
+            content = [{"type": "text", "text": prompt}] + [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{base64.b64encode(img).decode('ascii')}"},
+                }
+                for img in images[:max_images]
+            ]
+        last: str = f"no {name} model"
+        for model in models:
+            body = {"model": model, "temperature": 0.1, "messages": [{"role": "user", "content": content}]}
 
-        async def send(key: str) -> httpx.Response:
-            return await client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
+            async def send(key: str, body: dict[str, Any] = body) -> httpx.Response:
+                headers = {"api-key": key} if auth == "api-key" else {"Authorization": f"Bearer {key}"}
+                return await client.post(
+                    url, headers=headers, json=body, timeout=timeout if timeout is not None else self.timeout
+                )
 
-        def accept(response: httpx.Response) -> tuple[str, str] | str:
-            payload = response.json()
-            choices = payload.get("choices") if isinstance(payload, Mapping) else None
-            first = choices[0] if isinstance(choices, Sequence) and choices else None
-            msg = first.get("message") if isinstance(first, Mapping) else None
-            text_out = msg.get("content") if isinstance(msg, Mapping) else None
-            if not isinstance(text_out, str) or not text_out.strip():
-                return f"{name}: empty response"
-            return text_out, f"{name}:{model}"
+            def accept(response: httpx.Response, model: str = model) -> tuple[str, str] | str:
+                payload = response.json()
+                choices = payload.get("choices") if isinstance(payload, Mapping) else None
+                first = choices[0] if isinstance(choices, Sequence) and choices else None
+                msg = first.get("message") if isinstance(first, Mapping) else None
+                text_out = msg.get("content") if isinstance(msg, Mapping) else None
+                if not isinstance(text_out, str) or not text_out.strip():
+                    return f"{name} {model}: empty response"
+                return text_out, f"{name}:{model}"
 
-        answer, error = await self._over_keys(name, model, keys, send, accept, label=name, retry_last_busy=False)
-        if answer is not None:
-            return answer
-        raise AiProviderError(error or f"no {name} key")
+            answer, error = await self._over_keys(
+                name, model, keys, send, accept, label=f"{name} {model}", retry_last_busy=False,
+                min_interval=min_interval,
+            )  # fmt: skip
+            if answer is not None:
+                return answer
+            last = error or last
+        raise AiProviderError(last)
 
-    async def _ask(self, prompt: str, images: Sequence[bytes] = ()) -> tuple[dict[str, Any], str]:
+    def _build_attempts(
+        self,
+        client: httpx.AsyncClient,
+        prompt: str,
+        images: Sequence[bytes] = (),
+        *,
+        max_images: int = 4,
+        timeout: float | None = None,
+    ) -> list[Callable[[], Any]]:
         s = self.settings
-        failures: list[str] = []
-        async with self._client_scope() as client:
-            attempts: list[Callable[[], Any]] = []
+        attempts: list[Callable[[], Any]] = []
+
+        def gemini_attempt() -> Any:
+            return self._gemini(client, prompt, images, max_images=max_images, timeout=timeout)
+
+        if images:
             if s.gemini_api_key_list:
-                attempts.append(lambda: self._gemini(client, prompt, images))
-            if s.groq_api_key_list:
-                attempts.append(
-                    lambda: self._openai_compatible(
-                        client, name="groq", base_url=s.groq_base_url, keys=s.groq_api_key_list, model=s.groq_model,
-                        prompt=prompt,
-                    )
-                )  # fmt: skip
-            if s.openrouter_api_key and s.openrouter_model:
+                attempts.append(gemini_attempt)
+            for p in s.extra_providers:
+                if p.vision_models:
+                    attempts.append(
+                        lambda p=p: self._openai_compatible(
+                            client, name=p.name, base_url=p.base_url, keys=[p.api_key], models=p.vision_models,
+                            prompt=prompt, images=images, max_images=max_images, auth=p.auth, timeout=timeout,
+                        )
+                    )  # fmt: skip
+            if s.openrouter_api_key and s.openrouter_vision_model_list:
                 attempts.append(
                     lambda: self._openai_compatible(
                         client, name="openrouter", base_url=s.openrouter_base_url, keys=[s.openrouter_api_key],
-                        model=s.openrouter_model.split(",")[0].strip(), prompt=prompt,
+                        models=s.openrouter_vision_model_list, prompt=prompt, images=images, max_images=max_images,
+                        timeout=timeout, min_interval=s.openrouter_min_interval,
                     )
                 )  # fmt: skip
-            for attempt in attempts:
-                try:
-                    text, provider = await attempt()
-                except (AiProviderError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-                    failures.append(f"{type(exc).__name__}: {exc}"[:200])
-                    continue
-                parsed = _parse_json_object(text)
-                if parsed is None:
-                    failures.append(f"{provider}: answer is not a JSON object")
-                    continue
-                return parsed, provider
+            return attempts
+
+        text_attempts: list[Callable[[], Any]] = []
+        if s.groq_api_key_list and s.groq_model_list:
+            text_attempts.append(
+                lambda: self._openai_compatible(
+                    client, name="groq", base_url=s.groq_base_url, keys=s.groq_api_key_list, models=s.groq_model_list,
+                    prompt=prompt, timeout=timeout,
+                )
+            )  # fmt: skip
+        for p in s.extra_providers:
+            if p.models:
+                text_attempts.append(
+                    lambda p=p: self._openai_compatible(
+                        client, name=p.name, base_url=p.base_url, keys=[p.api_key], models=p.models, prompt=prompt,
+                        auth=p.auth, timeout=timeout,
+                    )
+                )  # fmt: skip
+        if s.openrouter_api_key and s.openrouter_model_list:
+            text_attempts.append(
+                lambda: self._openai_compatible(
+                    client, name="openrouter", base_url=s.openrouter_base_url, keys=[s.openrouter_api_key],
+                    models=s.openrouter_model_list, prompt=prompt, timeout=timeout,
+                    min_interval=s.openrouter_min_interval,
+                )
+            )  # fmt: skip
+
+        if s.ai_text_providers_first:
+            attempts.extend(text_attempts)
+            if s.gemini_api_key_list:
+                attempts.append(gemini_attempt)
+        else:
+            if s.gemini_api_key_list:
+                attempts.append(gemini_attempt)
+            attempts.extend(text_attempts)
+        return attempts
+
+    async def _ask_on_client(
+        self,
+        client: httpx.AsyncClient,
+        prompt: str,
+        images: Sequence[bytes] = (),
+        *,
+        max_images: int = 4,
+        timeout: float | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        failures: list[str] = []
+        for attempt in self._build_attempts(client, prompt, images, max_images=max_images, timeout=timeout):
+            try:
+                text, provider = await attempt()
+            except (AiProviderError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+                failures.append(f"{type(exc).__name__}: {exc}"[:200])
+                continue
+            parsed = _parse_json_object(text)
+            if parsed is None:
+                failures.append(f"{provider}: answer is not a JSON object")
+                continue
+            return parsed, provider
         raise AiProviderError("; ".join(failures) or "no AI provider is configured")
+
+    async def _ask(self, prompt: str, images: Sequence[bytes] = ()) -> tuple[dict[str, Any], str]:
+        timeout = self.timeout * 2 if images else None
+        async with self._client_scope() as client:
+            return await self._ask_on_client(client, prompt, images, timeout=timeout)
 
     async def ask_json(self, prompt: str, images: Sequence[bytes] = ()) -> tuple[dict[str, Any], str]:
         """One JSON object from the configured providers (same rotation and timeouts as `solve`), with the provider

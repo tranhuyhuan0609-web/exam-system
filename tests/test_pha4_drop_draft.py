@@ -29,7 +29,9 @@ from app.platform.rls import LEGACY_TABLES
 
 ROOT = Path(__file__).resolve().parent.parent
 DRAFT = ROOT / "docs" / "architecture" / "pha4" / "pha4_drop_v1_legacy_tables.py"
-SCRATCH_DB = "ulp_pha4_draft"
+from tests._test_db import scratch_db  # noqa: E402
+
+SCRATCH_DB = scratch_db("ulp_pha4_draft")  # suffixed in a private session (tests/_test_db.py)
 
 
 def _load_draft() -> Any:

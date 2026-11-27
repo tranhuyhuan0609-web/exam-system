@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import threading
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -1109,6 +1110,7 @@ async def ingest_thpt_subject(
     transport: Any = None,
     doc_roles: Sequence[str] | None = None,
     stop_on_quota_exhaustion: bool = False,
+    deadline_monotonic: float | None = None,
 ) -> ThptIngestReport:
     """Walk one THPT subject folder tree on public Drive, plan deduplicated pairs, and ingest as DRAFT."""
     if subject_key not in THPT_PRIORITY_ROOTS:
@@ -1162,6 +1164,9 @@ async def ingest_thpt_subject(
     consecutive_all_failed = 0
     stopped_reason: str | None = None
     for unit in units:
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            stopped_reason = "TIME_BUDGET"
+            break
         prep = await _prepare_unit(
             unit,
             client=client,
@@ -1391,6 +1396,9 @@ async def ingest_thpt_subject(
             consecutive_all_failed = 0
         if stop_on_quota_exhaustion and consecutive_all_failed >= 2:
             stopped_reason = "QUOTA_EXHAUSTED"
+            break
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            stopped_reason = "TIME_BUDGET"
             break
         if max_new_units is not None and new_units_processed >= max_new_units:
             stopped_reason = "MAX_NEW_UNITS"

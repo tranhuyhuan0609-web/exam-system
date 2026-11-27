@@ -172,7 +172,7 @@ def test_the_backend_is_chosen_by_the_settings_and_a_half_configured_one_fails_c
         build_key_service(cfg(backend="kms"))
 
 
-PROD = {"app_env": "production", "secret_key": "x" * 48}
+PROD = {"app_env": "production", "secret_key": "x" * 48, "metrics_token": "m" * 32}  # METRICS_TOKEN: app/config.py
 
 
 def test_production_refuses_to_start_with_keys_that_vanish_on_restart():
@@ -180,7 +180,7 @@ def test_production_refuses_to_start_with_keys_that_vanish_on_restart():
         Settings(_env_file=None, **PROD)
     env_ok = Settings(_env_file=None, key_service_backend="env", pii_master_key=MASTER, **PROD)
     assert env_ok.key_service_backend == "env"
-    assert Settings(_env_file=None, key_service_backend="vault", **PROD).key_service_backend == "vault"
+    assert Settings(_env_file=None, key_service_backend="vault", vault_token="t", **PROD).key_service_backend == "vault"
     with pytest.raises(ValueError, match="key_service_backend must be"):
         Settings(_env_file=None, key_service_backend="kms", app_env="dev")
     assert Settings(_env_file=None, app_env="dev").key_service_backend == "memory"

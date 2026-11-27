@@ -25,7 +25,9 @@ SEED = HERE / "seed_rls_fixture.sql"
 VERIFY = HERE / "verify_rls_hardening.sql"
 GRANTS_MANIFEST = HERE / "grants_manifest.csv"
 
-DRY_RUN_DB = "ulp_ddl_dry_run"
+from tests._test_db import scratch_db  # noqa: E402
+
+DRY_RUN_DB = scratch_db("ulp_ddl_dry_run")  # suffixed in a private session (tests/_test_db.py)
 
 TENANT_A = "aaaaaaaa-0000-0000-0000-000000000001"
 TENANT_B = "bbbbbbbb-0000-0000-0000-000000000002"

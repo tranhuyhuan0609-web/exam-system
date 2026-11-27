@@ -1610,6 +1610,20 @@ def test_thpt_ingest_resumes_partial_429_and_honors_max_new_units_and_quota_stop
         assert rep4.stopped_reason == "QUOTA_EXHAUSTED"
         assert len(rep4.outcomes) == 2
 
+        # 5. Pass 5: expired deadline_monotonic stops cleanly before processing units with TIME_BUDGET
+        import time
+
+        rep5 = await ingest_thpt_subject(
+            subject_key="MATH_12",
+            tenant_id=tenant_id,
+            created_by=admin_id,
+            solver=s4,  # type: ignore[arg-type]
+            deadline_monotonic=time.monotonic() - 1.0,
+            transport=transport_fail,
+        )
+        assert rep5.stopped_reason == "TIME_BUDGET"
+        assert len(rep5.outcomes) == 0
+
     asyncio.run(_run_resume_flow())
 
 
@@ -1658,6 +1672,12 @@ def test_telegram_notify_and_scheduled_harvest_helpers() -> None:
         {"MATH_11": {"stopped_reason": "COMPLETE"}, "PHYS_10": {"stopped_reason": "QUOTA_EXHAUSTED"}},
     )
     assert nxt == "PHYS_10"
+    nxt_budget = choose_next_subject(
+        ["MATH_10", "MATH_11", "PHYS_10"],
+        rot,
+        {"MATH_11": {"stopped_reason": "COMPLETE"}, "PHYS_10": {"stopped_reason": "TIME_BUDGET"}},
+    )
+    assert nxt_budget == "PHYS_10"
 
     report = format_telegram_report(
         {

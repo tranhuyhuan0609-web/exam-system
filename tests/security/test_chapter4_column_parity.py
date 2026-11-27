@@ -28,7 +28,9 @@ from sqlalchemy.engine import make_url
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DDL = ROOT / "docs" / "architecture" / "chapters" / "04_postgresql_ddl_rls_grants.sql"
-SCRATCH_DB = "ulp_ch4_column_parity"
+from tests._test_db import scratch_db  # noqa: E402
+
+SCRATCH_DB = scratch_db("ulp_ch4_column_parity")  # suffixed in a private session (tests/_test_db.py)
 
 # table -> why the migrated table differs from the verbatim DDL on purpose
 KNOWN_DEVIATIONS: dict[str, str] = {

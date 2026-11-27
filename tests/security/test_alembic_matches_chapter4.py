@@ -50,7 +50,9 @@ ROOT = HERE.parent.parent
 SEED_FIXTURE = HERE / "seed_rls_fixture.sql"
 VERIFY_HARDENING = HERE / "verify_rls_hardening.sql"
 
-ALEMBIC_AUDIT_DB = "ulp_alembic_gate2b"
+from tests._test_db import scratch_db  # noqa: E402
+
+ALEMBIC_AUDIT_DB = scratch_db("ulp_alembic_gate2b")  # suffixed in a private session (tests/_test_db.py)
 
 SYSTEM_TENANT = "00000000-0000-0000-0000-000000000000"
 TENANT_A = "aaaaaaaa-0000-0000-0000-000000000001"

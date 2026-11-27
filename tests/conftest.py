@@ -11,11 +11,13 @@ os.environ["GEMINI_API_KEY"] = ""  # tests never call the real AI
 for _key in ("GEMINI_API_KEYS", "GROQ_API_KEY", "GROQ_API_KEYS", "OPENROUTER_API_KEY", "OPENROUTER_MODEL"):
     os.environ[_key] = ""
 os.environ["STORAGE_BACKEND"] = "local"  # never touch a real S3 bucket from tests
-os.environ["DATABASE_URL"] = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql+asyncpg://exam:exam@127.0.0.1:5432/exam_test?ssl=disable"
-)
-
 ROOT = Path(__file__).resolve().parent.parent
+
+from tests._test_db import SessionDatabase, connect_ssl  # noqa: E402
+
+# This session's own database: exam_test, or a private exam_test_p<pid> while another session holds exam_test.
+SESSION_DB = SessionDatabase()
+os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"] = SESSION_DB.claim()
 
 import asyncpg  # noqa: E402
 import pytest  # noqa: E402
@@ -33,8 +35,9 @@ from app.main import app  # noqa: E402
 async def _ensure_database() -> None:
     url = make_url(os.environ["DATABASE_URL"])
     conn = await asyncpg.connect(
-        user=url.username, password=url.password, host=url.host, port=url.port or 5432, database="postgres"
-    )
+        user=url.username, password=url.password, host=url.host, port=url.port or 5432, database="postgres",
+        ssl=connect_ssl(url),
+    )  # fmt: skip
     try:
         if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", url.database):
             await conn.execute(f'CREATE DATABASE "{url.database}"')
@@ -86,6 +89,9 @@ def _database():
     asyncio.run(_ensure_database())
     asyncio.run(_drop_schema())
     _migrate()
+    yield
+    asyncio.run(engine.dispose())
+    SESSION_DB.release()  # drops a private database; frees the lock on exam_test
 
 
 @pytest.fixture(autouse=True)

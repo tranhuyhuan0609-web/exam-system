@@ -14,11 +14,24 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.grading.internal.co_grading import (
+    DEFAULT_LEASE_SECONDS,
+    MAX_LEASE_SECONDS,
+    LeaseState,
+    get_lease_store,
+    lease_key,
+)
 from app.modules.grading.internal.result_view import get_attempt_grade_view
+from app.modules.grading.internal.rubric_manual import (
+    RUBRIC_STATUSES,
+    CriterionScore,
+    current_grade_of_attempt,
+    grade_item_by_rubric,
+)
 from app.modules.grading.internal.service import (
     AppealRecord,
     GradeRecord,
@@ -59,6 +72,41 @@ class OverrideRequest(BaseModel):
 
     total_score: Decimal = Field(ge=0, le=1000, max_digits=6, decimal_places=2)
     reason: str = Field(min_length=15, max_length=2000)
+
+
+class LeaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ttl_seconds: int = Field(default=DEFAULT_LEASE_SECONDS, ge=30, le=MAX_LEASE_SECONDS)
+
+
+class LeaseResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_id: uuid.UUID
+    question_version_id: uuid.UUID
+    holder_user_id: uuid.UUID
+    ttl_seconds: int
+    granted: bool
+
+
+class CriterionScoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    criterion_id: str = Field(min_length=1, max_length=64)
+    points: Decimal = Field(ge=0, le=100, max_digits=5, decimal_places=2)
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class RubricScoreRequest(BaseModel):
+    """`expected_revision_no` is mandatory: the revision the teacher read (compare-and-swap, never last-write-wins)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision_no: int = Field(ge=1)
+    rubric_version_id: uuid.UUID | None = None
+    criteria: list[CriterionScoreRequest] = Field(min_length=1, max_length=50)
+    feedback: str | None = Field(default=None, max_length=4000)
 
 
 class AppealRequest(BaseModel):
@@ -341,5 +389,138 @@ async def post_appeal(
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content=jsonable_encoder(_appeal_response(appeal)),
+        headers={"X-Correlation-Id": correlation_id},
+    )
+
+
+# --- co-grading: lease + rubric score of one essay item ------------------------------------------------------------
+
+
+def _lease_response(attempt_id: uuid.UUID, question_version_id: uuid.UUID, state: LeaseState) -> LeaseResponse:
+    return LeaseResponse(
+        attempt_id=attempt_id,
+        question_version_id=question_version_id,
+        holder_user_id=state.holder,
+        ttl_seconds=state.ttl_seconds,
+        granted=state.granted,
+    )
+
+
+def _lease_held(state: LeaseState, request: Request, correlation_id: str) -> JSONResponse:
+    return _problem(
+        PlatformErrorCode.VALIDATION_ERROR,
+        "another grader holds this item",
+        request,
+        correlation_id,
+        status_override=status.HTTP_409_CONFLICT,
+        extensions={
+            "reason": "GRADING_LEASE_HELD",
+            "holder_user_id": str(state.holder),
+            "ttl_seconds": state.ttl_seconds,
+        },
+    )
+
+
+async def _check_rubric_item(actor: ActorContext, attempt_id: uuid.UUID, question_version_id: uuid.UUID) -> None:
+    """The attempt has a current grade (visible under RLS) with that item graded by rubric."""
+    async with tenant_transaction(actor.tenant_id, role=DbRole.APP_RW) as session:
+        grade = await current_grade_of_attempt(session, attempt_id)
+    if grade is None:
+        raise GradingNotFoundError("the attempt has no grade")
+    item = next((d for d in grade.items if d.get("question_version_id") == str(question_version_id)), None)
+    if item is None:
+        raise GradingConflictError("QUESTION_NOT_ON_PAPER", "the question is not on this attempt's paper")
+    if item.get("status") not in RUBRIC_STATUSES:
+        raise GradingConflictError("ITEM_NOT_RUBRIC_GRADED", "only an item graded by rubric can be claimed")
+
+
+@router.post("/attempts/{attempt_id}/items/{question_version_id}/grading-lease", response_model=LeaseResponse)
+async def post_grading_lease(
+    attempt_id: uuid.UUID,
+    question_version_id: uuid.UUID,
+    request: Request,
+    body: LeaseRequest | None = None,
+    credentials: OptionalBearer = None,
+) -> Any:
+    """Claim (or renew) one essay item for grading. 409 `GRADING_LEASE_HELD` names the colleague who holds it."""
+    actor, correlation_id, err = _authenticate(request, credentials, grader=True)
+    if err is not None:
+        return err
+    assert actor is not None
+    try:
+        await _check_rubric_item(actor, attempt_id, question_version_id)
+    except (GradingNotFoundError, GradingConflictError) as exc:
+        return _service_error(exc, request, correlation_id)
+    ttl = (body or LeaseRequest()).ttl_seconds
+    state = await get_lease_store().claim(
+        lease_key(actor.tenant_id, attempt_id, question_version_id), actor.user_id, ttl
+    )
+    if not state.granted:
+        return _lease_held(state, request, correlation_id)
+    return _lease_response(attempt_id, question_version_id, state)
+
+
+@router.delete(
+    "/attempts/{attempt_id}/items/{question_version_id}/grading-lease",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_grading_lease(
+    attempt_id: uuid.UUID, question_version_id: uuid.UUID, request: Request, credentials: OptionalBearer = None
+) -> Any:
+    """Release one's own lease (idempotent: no lease is fine). Another grader's lease is 409, never released."""
+    actor, correlation_id, err = _authenticate(request, credentials, grader=True)
+    if err is not None:
+        return err
+    assert actor is not None
+    store = get_lease_store()
+    key = lease_key(actor.tenant_id, attempt_id, question_version_id)
+    state = await store.current(key)
+    if state is not None and state.holder != actor.user_id:
+        return _lease_held(state, request, correlation_id)
+    await store.release(key, actor.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/attempts/{attempt_id}/items/{question_version_id}/rubric-score",
+    response_model=GradeResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_rubric_score(
+    attempt_id: uuid.UUID,
+    question_version_id: uuid.UUID,
+    body: RubricScoreRequest,
+    request: Request,
+    credentials: OptionalBearer = None,
+) -> Any:
+    """Score one essay item by rubric criteria (revision + 1, MANUAL_OVERRIDE, audited). 409 `GRADING_LEASE_HELD`
+    when a colleague holds the item; 409 `GRADE_REVISION_CONFLICT` when the grade moved past `expected_revision_no`."""
+    actor, correlation_id, err = _authenticate(request, credentials, grader=True)
+    if err is not None:
+        return err
+    assert actor is not None
+    state = await get_lease_store().current(lease_key(actor.tenant_id, attempt_id, question_version_id))
+    if state is not None and state.holder != actor.user_id:
+        return _lease_held(state, request, correlation_id)
+    try:
+        async with tenant_transaction(actor.tenant_id, role=DbRole.WORKER_GRADING) as session:
+            grade = await grade_item_by_rubric(
+                session,
+                attempt_id,
+                question_version_id,
+                expected_revision_no=body.expected_revision_no,
+                scores=[CriterionScore(c.criterion_id, c.points, c.comment) for c in body.criteria],
+                actor_id=actor.user_id,
+                correlation_id=correlation_id,
+                rubric_version_id=body.rubric_version_id,
+                feedback=body.feedback,
+            )
+    except (GradingNotFoundError, GradingConflictError) as exc:
+        return _service_error(exc, request, correlation_id)
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=jsonable_encoder(_grade_response(grade)),
         headers={"X-Correlation-Id": correlation_id},
     )

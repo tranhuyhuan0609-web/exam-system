@@ -41,7 +41,7 @@ Chạy cả API, worker và DB bằng Docker: `docker compose up --build`.
 3. File Word cần LibreOffice: dùng ảnh Docker `worker`.
 
 Test & lint: `pytest -q` · `ruff check .` · `lint-imports` · `alembic check` (test dùng database riêng `exam_test`, tự tạo nếu chưa có;
-đặt `TEST_DATABASE_URL` để dùng DB khác).
+đặt `TEST_DATABASE_URL` để dùng DB khác; nếu một phiên pytest khác đang giữ `exam_test`, phiên sau tự chạy trên `exam_test_p<pid>` riêng và xóa nó khi xong — xem `tests/_test_db.py`).
 
 Sau khi sửa model: `alembic revision --autogenerate -m "..."` rồi `alembic upgrade head`.
 

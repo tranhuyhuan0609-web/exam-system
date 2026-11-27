@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -69,6 +70,8 @@ from app.modules.vertical_packs.router import router as vertical_packs_router
 from app.platform.branding import BRAND_NAME, BRAND_SEO_DESCRIPTION
 from app.platform.edge import EdgeConfig, EdgeLimits, EdgeSecurityMiddleware
 from app.platform.http_security import build_security_headers
+from app.platform.metrics import PrometheusMiddleware, metrics_authorized, render_metrics
+from app.platform.readiness import default_checks, run_readiness
 from app.platform.sliding_window import (
     MemorySlidingWindowLimiter,
     RedisSlidingWindowLimiter,
@@ -148,6 +151,29 @@ app = FastAPI(
 )
 app.add_middleware(CSRFProtectMiddleware)
 
+# Cross-origin browser calls only for the origins listed in CORS_ALLOWED_ORIGINS (validated at start-up: never "*" or
+# http:// outside dev/test). Empty: no CORS middleware, the Next.js server proxies /api/v1 same-origin. Bearer tokens,
+# not cookies, authenticate these calls, so credentials are never allowed cross-origin.
+if settings.cors_origin_list:
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origin_list),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Correlation-Id",
+            "X-Tenant-Id",
+            "X-Membership-Id",
+        ],
+        expose_headers=["X-Correlation-Id", "Retry-After"],
+        max_age=600,
+    )
+
 
 def _edge_limiter() -> SlidingWindowLimiter | None:
     """EDGE_RATE_LIMIT_BACKEND: "" means off in dev/test and Redis elsewhere (with a per-worker memory fallback)."""
@@ -158,6 +184,9 @@ def _edge_limiter() -> SlidingWindowLimiter | None:
         return MemorySlidingWindowLimiter()
     return RedisSlidingWindowLimiter(settings.redis_url, fallback=MemorySlidingWindowLimiter())
 
+
+# Request metrics (route templates only, no PII): inside the edge, so a 429 the edge refuses is not counted here.
+app.add_middleware(PrometheusMiddleware)
 
 # Added last = outermost: a refused request never reaches CSRF, a route or the database; every response (429s and
 # CSRF 403s included) carries the security headers. HSTS only where the API is served over HTTPS.
@@ -250,6 +279,27 @@ async def health_db() -> dict:
     async with SessionLocal() as session:
         await session.execute(text("SELECT 1"))
     return {"status": "ok", "database": "up"}
+
+
+@app.get("/api/v1/health/ready")
+async def health_ready() -> JSONResponse:
+    """Deep readiness (load balancer / Kubernetes / staging): PostgreSQL, and Redis / Vault when this process uses
+    them. 200 when all are reachable (Vault unsealed), 503 otherwise; `/health` stays the dependency-free liveness."""
+    report = await run_readiness(default_checks(settings, SessionLocal))
+    return JSONResponse(
+        report.as_json(), status_code=200 if report.ready else 503, headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics(request: Request) -> Response:
+    """Prometheus exposition (route templates and status classes only). Bearer METRICS_TOKEN outside dev/test."""
+    if not metrics_authorized(request.headers.get("authorization"), settings.metrics_token.strip()):
+        return Response(
+            "401 Unauthorized", status_code=401, media_type="text/plain", headers={"WWW-Authenticate": "Bearer"}
+        )
+    body, content_type = render_metrics()
+    return Response(body, media_type=content_type, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/time")

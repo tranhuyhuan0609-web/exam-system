@@ -263,3 +263,122 @@ def test_global_inflight_gate_caps_simultaneous_provider_requests() -> None:
     assert 1 <= peak <= 3
     asyncio.run(go())  # fresh event loop gets a fresh Semaphore without RuntimeError
     assert 1 <= peak <= 3
+
+
+def test_text_prefers_free_text_providers_while_vision_prefers_gemini_with_fallback(monkeypatch) -> None:
+    from app.config import Settings
+    from app.infrastructure.ai_solver import AiSolver
+
+    _no_pause(monkeypatch)
+    seen: list[tuple[str, str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        model = body.get("model", "") if isinstance(body, dict) else ""
+        seen.append((request.url.host, model, request.headers.get("api-key")))
+        if request.url.host == "api.groq.com":
+            return httpx.Response(429, json={"error": {"message": "rpm"}})
+        if request.url.host == "az.example":
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"via": "azure"}'}}]})
+        if request.url.host == "generativelanguage.googleapis.com":
+            return httpx.Response(429, json={"error": {"message": "quota"}})
+        if request.url.host == "openrouter.ai":
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"via": "or-vision"}'}}]})
+        return httpx.Response(500)
+
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="g1",
+        gemini_models="gemini-3-flash-preview",
+        groq_api_key="q1",
+        groq_model="m-groq-1,m-groq-2",
+        openrouter_api_key="or1",
+        openrouter_model="or-text",
+        openrouter_vision_models="or-vis",
+        openrouter_min_interval=0.0,
+        ai_providers="azure",
+        ai_text_providers_first=True,
+        azure_api_key="az-secret",
+        azure_base_url="https://az.example/v1",
+        azure_models="gpt-az",
+    )
+    solver = AiSolver(settings=settings, transport=httpx.MockTransport(handler))
+    res_text, prov_text = asyncio.run(solver.ask_json("text prompt"))
+    assert res_text == {"via": "azure"} and prov_text == "azure:gpt-az"
+    assert seen == [
+        ("api.groq.com", "m-groq-1", None),
+        ("api.groq.com", "m-groq-2", None),
+        ("az.example", "gpt-az", "az-secret"),
+    ]
+
+    seen.clear()
+    res_vis, prov_vis = asyncio.run(solver.ask_json("image prompt", images=(b"png",)))
+    assert res_vis == {"via": "or-vision"} and prov_vis == "openrouter:or-vis"
+    assert [host for host, _, _ in seen] == [
+        "generativelanguage.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "openrouter.ai",
+    ]
+
+
+def test_daily_quota_429_cools_keys_without_busy_retry_pause(monkeypatch) -> None:
+    from app.infrastructure.ai_solver import AiProviderError, AiSolver
+
+    pauses = _no_pause(monkeypatch)
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.params.get("key", ""))
+        return httpx.Response(
+            429,
+            json={
+                "error": {
+                    "message": (
+                        "Quota exceeded for metric: generate_content_free_tier_requests, "
+                        "limit: 500. Please retry in 6h0m0s."
+                    )
+                }
+            },
+        )
+
+    solver = AiSolver(
+        ai_settings(gemini_api_key="", gemini_api_keys="d1,d2", gemini_models="m-daily"),
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(AiProviderError):
+        asyncio.run(solver.ask_json("p"))
+    assert hits == ["d1", "d2"] and pauses == []
+    with pytest.raises(AiProviderError, match="daily quota cooling"):
+        asyncio.run(solver.ask_json("p"))
+    assert hits == ["d1", "d2"] and pauses == []
+
+
+def test_gemini_vision_applies_extract_thinking_and_falls_back_on_timeout(monkeypatch) -> None:
+    from app.infrastructure.ai_solver import AiSolver
+
+    _no_pause(monkeypatch)
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        model_path = request.url.path.split("/models/")[-1].split(":")[0]
+        seen.append((model_path, body["generationConfig"]))
+        if model_path == "m-slow":
+            raise httpx.ReadTimeout("slow thinking", request=request)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+
+    solver = AiSolver(
+        ai_settings(gemini_models="m-slow,m-fast", gemini_extract_thinking="0"),
+        transport=httpx.MockTransport(handler),
+    )
+    res, prov = asyncio.run(solver.ask_json("ocr", images=(b"png",)))
+    assert res == {"ok": True} and prov == "gemini:m-fast"
+    assert seen[0] == (
+        "m-slow",
+        {"temperature": 0.1, "responseMimeType": "application/json", "thinkingConfig": {"thinkingBudget": 0}},
+    )
+    assert seen[1][0] == "m-fast"
+
+    seen.clear()
+    asyncio.run(solver.ask_json("text only"))
+    assert "thinkingConfig" not in seen[0][1]

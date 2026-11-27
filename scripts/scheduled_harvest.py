@@ -133,7 +133,7 @@ def choose_next_subject(
         return None
     for subj in run_order:
         info = subject_stats.get(subj, {})
-        if info.get("stopped_reason") in {"QUOTA_EXHAUSTED", "MAX_NEW_UNITS"}:
+        if info.get("stopped_reason") in {"QUOTA_EXHAUSTED", "MAX_NEW_UNITS", "TIME_BUDGET"}:
             return subj
     last_subj = run_order[-1] if run_order else all_subjects[-1]
     if last_subj in all_subjects:
@@ -479,11 +479,12 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
     stopped_overall: str | None = None
     max_new = None if args.max_new_units == 0 else args.max_new_units
     budget_seconds = max(0.0, float(getattr(args, "max_runtime_minutes", 0) or 0) * 60.0)
+    deadline_monotonic = (t0 + budget_seconds) if (args.apply and budget_seconds > 0) else None
 
     for idx, subj in enumerate(run_order):
-        if args.apply and stopped_overall == "QUOTA_EXHAUSTED":
+        if args.apply and stopped_overall in ("QUOTA_EXHAUSTED", "TIME_BUDGET"):
             break
-        if args.apply and budget_seconds > 0 and (time.monotonic() - t0) >= budget_seconds:
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
             stopped_overall = "TIME_BUDGET"
             _append_log(DEFAULT_LOG_FILE, f"[{_now_ict_str()}] [TIME_BUDGET] stopping cleanly before {subj}")
             break
@@ -498,6 +499,7 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                 max_depth=args.max_depth,
                 dry_run=not args.apply,
                 stop_on_quota_exhaustion=True,
+                deadline_monotonic=deadline_monotonic,
             )
             planned_ids = {o.drive_file_id for o in rep.outcomes}
             already_complete = len(planned_ids & complete_before) if not args.apply else rep.skipped_already_ingested
@@ -533,8 +535,8 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                 state["next_subject"] = choose_next_subject(req_subjects, run_order[: idx + 1], subj_results)
                 state.setdefault("subjects", {})[subj] = subj_results[subj]
                 save_harvest_state(args.state_file, state)
-            if rep.stopped_reason == "QUOTA_EXHAUSTED":
-                stopped_overall = "QUOTA_EXHAUSTED"
+            if rep.stopped_reason in ("QUOTA_EXHAUSTED", "TIME_BUDGET"):
+                stopped_overall = rep.stopped_reason
                 break
         except Exception as exc:
             err_msg = f"{subj}: {type(exc).__name__}: {str(exc)[:180]}"
@@ -559,7 +561,7 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                 bf = await backfill_content_by_dang(
                     tenant_id, created_by=operator_id, dry_run=False, reextract=False, use_ai=False
                 )
-                post_steps["backfill_edited"] = bf.edited_in_place + bf.forked_new_version
+                post_steps["backfill_edited"] = bf.edited_in_place + bf.forked
             except Exception as exc:
                 errors.append(f"backfill: {type(exc).__name__}: {str(exc)[:160]}")
 
@@ -685,7 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-runtime-minutes",
         type=float,
-        default=200.0,
+        default=180.0,
         help="soft wall-clock limit before Task Scheduler 4h cutoff (0 = unlimited)",
     )
     p.add_argument("--flow2-limit", type=int, default=25)

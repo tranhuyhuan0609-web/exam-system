@@ -31,7 +31,7 @@ Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
-EXEMPT_EXACT_PATHS = frozenset({"/health", "/health/db", "/api/time"})
+EXEMPT_EXACT_PATHS = frozenset({"/health", "/health/db", "/api/v1/health/ready", "/metrics", "/api/time"})
 EXEMPT_PATH_PREFIXES = ("/media/",)
 DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
 

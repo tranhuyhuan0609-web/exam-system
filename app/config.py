@@ -92,6 +92,16 @@ class Settings(BaseSettings):
     # "redis" (shared, falls back to process memory). Empty: memory in dev/test, redis elsewhere. Answer-free only.
     paper_cache_backend: str = ""
     paper_cache_ttl_seconds: int = 900
+    # C07 co-grading lease (app/modules/grading/internal/co_grading.py): "memory" or "redis" (shared, falls back to
+    # process memory). Empty: memory in dev/test, redis elsewhere. Advisory only: the grade CAS is the real guard.
+    grading_lease_backend: str = ""
+    # Browser origins allowed to call the API cross-origin (comma-separated, e.g. "https://app.example.edu.vn").
+    # Empty (default): no CORS middleware at all; the Next.js server proxies /api/v1 same-origin. Outside dev/test a
+    # wildcard "*" or a plain http:// origin stops the start-up.
+    cors_allowed_origins: str = ""
+    # Bearer token Prometheus sends to GET /metrics. Outside dev/test it is mandatory (>= 32 characters): without it
+    # the start-up stops, so the endpoint is never left open. In dev/test empty means /metrics answers without a token.
+    metrics_token: str = ""
     secret_key: str = "change-me"
     # Pepper of the e-mail blind indexes (F04). Empty: derived from secret_key, so existing indexes keep
     # matching; set it to decouple login look-ups from session-secret rotation (changing it re-keys every index).
@@ -124,14 +134,14 @@ class Settings(BaseSettings):
     ai_read_concurrency: int = 0
     ai_max_inflight_requests: int = 0
     gemini_models: str = (
-        "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash"  # noqa: E501
+        "gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash"  # noqa: E501
     )
     # Reading exam pages (transcription): cheaper models first. Free quotas are per model, so several also
     # mean more free requests a day. Thinking is billed as output: little of it for transcription.
     gemini_extract_models: str = (
-        "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash"  # noqa: E501
+        "gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash"  # noqa: E501
     )
-    gemini_extract_thinking: str = ""
+    gemini_extract_thinking: str = "0"
     # LibreOffice binary used to turn .docx (MathType, Word shapes) into PDF.
     soffice_path: str = "soffice"
 
@@ -154,6 +164,9 @@ class Settings(BaseSettings):
             raise ValueError("edge rate limits must be positive")
         if self.key_service_backend.strip().lower() not in ("memory", "env", "vault"):
             raise ValueError("key_service_backend must be 'memory', 'env' or 'vault'")
+        if self.grading_lease_backend.strip().lower() not in ("", "memory", "redis"):
+            raise ValueError("grading_lease_backend must be '', 'memory' or 'redis'")
+        origins = self.cors_origin_list  # a malformed origin stops the start-up in every environment
         if not is_dev:
             # Uploads are never accepted unscanned outside dev/test (fail-closed virus scan).
             if self.clamav_mode.strip().lower() != "clamd":
@@ -182,6 +195,31 @@ class Settings(BaseSettings):
             # 3. Default session_https_only to True outside dev
             if not self.session_https_only:
                 self.session_https_only = True
+            # CORS: never a wildcard and never plain HTTP in staging / production (credentials ride on these calls).
+            for origin in origins:
+                if origin == "*" or not origin.startswith("https://"):
+                    raise ValueError(
+                        f"CRITICAL SECURITY CONFIGURATION: CORS_ALLOWED_ORIGINS entry '{origin}' is not allowed in "
+                        f"environment '{self.app_env}'; list explicit https:// origins."
+                    )
+            # Prometheus scrape token: /metrics is never left unauthenticated outside dev/test.
+            if len(self.metrics_token.strip()) < 32:
+                raise ValueError(
+                    f"CRITICAL SECURITY CONFIGURATION: METRICS_TOKEN must be set (>= 32 characters) in environment "
+                    f"'{self.app_env}'."
+                )
+            # PII keys: a durable backend without its secret would fail on the first enrolment, not at start-up.
+            backend = self.key_service_backend.strip().lower()
+            if backend == "vault" and not self.vault_token.strip():
+                raise ValueError(
+                    f"CRITICAL SECURITY CONFIGURATION: KEY_SERVICE_BACKEND=vault needs VAULT_TOKEN in environment "
+                    f"'{self.app_env}'."
+                )
+            if backend == "env" and not self.pii_master_key.strip():
+                raise ValueError(
+                    f"CRITICAL SECURITY CONFIGURATION: KEY_SERVICE_BACKEND=env needs PII_MASTER_KEY in environment "
+                    f"'{self.app_env}'."
+                )
         return self
 
     tessdata_dir: str = ""  # Tesseract language data (vie): enables OCR of scanned library PDFs
@@ -200,16 +238,18 @@ class Settings(BaseSettings):
     # AI fallbacks for crawled questions when Gemini is out of quota (OpenAI-compatible APIs, free tiers).
     groq_api_key: str = ""
     groq_api_keys: str = ""
-    groq_model: str = "openai/gpt-oss-120b"
+    groq_model: str = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
     groq_base_url: str = "https://api.groq.com/openai/v1"
     openrouter_api_key: str = ""
     openrouter_model: str = ""  # text models, tried in order: ":free" ones on openrouter.ai/models
-    # Models that read images (exam pages, figures), tried in order before Gemini. Off by default: in a trial
-    # a free model misread a scanned question ("phần ảo" as "phần thực"). Free lists change; a model that
+    # Models that read images (exam pages, figures), tried in order as fallback after Gemini. Off by default: in a
+    # trial a free model misread a scanned question ("phần ảo" as "phần thực"). Free lists change; a model that
     # disappears is skipped. E.g. "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free".
     openrouter_vision_models: str = ""
     openrouter_min_interval: float = 3.2  # seconds between calls: free models allow 20 a minute
     ai_providers: str = ""  # more OpenAI-compatible providers (Azure for Students …), see Settings.extra_providers
+    # Save Gemini free-tier RPD for PDF/image Vision calls by trying free text providers first on text-only solves.
+    ai_text_providers_first: bool = True
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Calls per provider and day (0 = no limit of ours; the provider still has its own).
     ai_daily_limits: str = "gemini:55,groq:900,openrouter:45"  # Gemini free tier: ~20/day per model
@@ -220,6 +260,17 @@ class Settings(BaseSettings):
 
     # Questions per AI call: Groq's free tier allows ~8K tokens a minute, so its batches are small.
     ai_batch_sizes: str = "gemini:12,groq:3,openrouter:6"
+
+    @property
+    def cors_origin_list(self) -> tuple[str, ...]:
+        """CORS_ALLOWED_ORIGINS, validated (no path, no credentials with '*'); raises ValueError when malformed."""
+        from app.platform.http_security import SecurityConfigError, validate_cors_origins
+
+        raw = tuple(o for o in self.cors_allowed_origins.split(",") if o.strip())
+        try:
+            return validate_cors_origins(raw, allow_credentials=False)
+        except SecurityConfigError as exc:
+            raise ValueError(f"CORS_ALLOWED_ORIGINS: {exc}") from exc
 
     @property
     def ai_batch_size_map(self) -> dict[str, int]:
@@ -253,6 +304,18 @@ class Settings(BaseSettings):
         raw = f"{self.groq_api_key},{self.groq_api_keys}"
         tokens = [k.strip() for k in re.split(r"[,;\s\n]+", raw) if k.strip()]
         return list(dict.fromkeys(tokens))
+
+    @property
+    def groq_model_list(self) -> list[str]:
+        return self._names(self.groq_model)
+
+    @property
+    def openrouter_model_list(self) -> list[str]:
+        return self._names(self.openrouter_model)
+
+    @property
+    def openrouter_vision_model_list(self) -> list[str]:
+        return self._names(self.openrouter_vision_models)
 
     @property
     def extra_providers(self) -> list["ProviderConfig"]:
