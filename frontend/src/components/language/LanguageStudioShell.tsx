@@ -191,7 +191,7 @@ export function LanguageStudioShell({
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex shrink-0 flex-nowrap gap-1.5 overflow-x-auto">
               {(Object.keys(LANG_WORDS) as LangTab[]).map((code) => (
                 <button
                   key={code}
@@ -200,7 +200,7 @@ export function LanguageStudioShell({
                     setLangTab(code);
                     setSampleFlipped(false);
                   }}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                  className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-bold transition ${
                     langTab === code
                       ? "bg-emerald-600 text-white shadow-xs"
                       : "border border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"

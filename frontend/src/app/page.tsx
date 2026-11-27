@@ -41,7 +41,7 @@ export default function HomePage() {
                 type="search"
                 name="q"
                 maxLength={200}
-                placeholder="Tìm bài học, công thức, câu hỏi..."
+                placeholder="Tìm bài học, công thức..."
                 className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pl-9 pr-3 text-sm outline-none transition focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>

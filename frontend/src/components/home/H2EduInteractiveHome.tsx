@@ -323,7 +323,7 @@ export function H2EduInteractiveHome() {
                 type="search"
                 name="q"
                 maxLength={200}
-                placeholder="Tìm bài giải SGK, công thức Toán, từ vựng IELTS / HSK hoặc đề thi..."
+                placeholder="Tìm giải SGK, từ vựng IELTS / HSK hoặc đề thi..."
                 className="w-full bg-transparent py-2.5 pl-11 pr-3 text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-white"
               />
             </div>
