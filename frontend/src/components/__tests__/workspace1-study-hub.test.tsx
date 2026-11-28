@@ -21,7 +21,7 @@ describe("Workspace 1: Learner Study & Practice Hub (TASK-25)", () => {
     render(<StudyHubShell slug="cong-thuc-bayes" />);
 
     expect(screen.getByTestId("h2edu-study-header").textContent).toContain("H2Edu");
-    expect(screen.getByTestId("h2edu-study-header").textContent).toContain("Học thông minh - Thi bứt phá");
+    expect(screen.getByTestId("h2edu-study-header").textContent).toContain("Học thông minh · Thi bứt phá");
 
     const sidebar = screen.getByTestId("workspace1-curriculum-sidebar");
     const readingCol = screen.getByTestId("workspace1-reading-column");
