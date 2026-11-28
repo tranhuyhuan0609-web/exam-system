@@ -60,11 +60,43 @@ nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 24px}nav a{padding:6px 12p
 details{margin-top:8px}summary{cursor:pointer;color:var(--blue);font-size:13px;font-weight:600}
 .var{margin:8px 0 0 12px;padding:10px 12px;border-left:3px solid var(--line)}
 .flag{color:var(--bad);font-size:12px;font-weight:700}
+table.mt{border-collapse:collapse;margin:6px 0}table.mt th,table.mt td{border:1px solid var(--line);padding:3px 10px;text-align:center}
 """
 
 
 def esc(text: Any) -> str:
     return html.escape(str(text or ""))
+
+
+def _cells(row: str) -> list[str]:
+    return [c.strip() for c in row.strip().strip("|").split("|")]
+
+
+def rich(text: Any) -> str:
+    """Question text as HTML: line breaks kept, and markdown tables (`| a | b |` rows) drawn as tables."""
+    out: list[str] = []
+    rows: list[str] = []
+
+    def flush() -> None:
+        body = [r for r in rows if not set(r.replace("|", "").strip()) <= set("-: ")]  # drop |---| rules
+        if body:
+            head, *rest = body
+            out.append(
+                '<table class="mt"><tr>' + "".join(f"<th>{esc(c)}</th>" for c in _cells(head)) + "</tr>"
+                + "".join("<tr>" + "".join(f"<td>{esc(c)}</td>" for c in _cells(r)) + "</tr>" for r in rest)
+                + "</table>"
+            )  # fmt: skip
+        rows.clear()
+
+    for line in str(text or "").splitlines():
+        if line.strip().startswith("|") and line.strip().endswith("|"):
+            rows.append(line)
+            continue
+        flush()
+        out.append(esc(line) + "<br>")
+    flush()
+    joined = "".join(out)
+    return joined[:-4] if joined.endswith("<br>") else joined
 
 
 def render_question(label: str, raw: dict[str, Any], errors: list[str]) -> str:
@@ -78,18 +110,18 @@ def render_question(label: str, raw: dict[str, Any], errors: list[str]) -> str:
         tf = ""
         if item_type == "CLUSTER_TRUE_FALSE" and i < len(answer):
             tf = f" <b>({'Đúng' if answer[i].upper() in 'ĐD' else 'Sai'})</b>"
-        items.append(f'<li class="{"key" if is_key else ""}">{letters[i:i+1]}) {esc(opt)}{tf}</li>')
-    meta = f'{TYPE_LABEL.get(item_type, item_type)} · {esc(raw.get("difficulty"))} · {esc(raw.get("skill"))}'
+        items.append(f'<li class="{"key" if is_key else ""}">{letters[i : i + 1]}) {rich(opt)}{tf}</li>')
+    meta = f"{TYPE_LABEL.get(item_type, item_type)} · {esc(raw.get('difficulty'))} · {esc(raw.get('skill'))}"
     kind = KIND_LABEL.get(str(raw.get("kind") or "").upper())
     flag = "".join(f'<div class="flag">⚠ {esc(e)}</div>' for e in errors)
     return (
         f'<div class="qh"><span class="qn">{esc(label)}</span>'
         + (f'<span class="chip">{esc(kind)}</span>' if kind else "")
         + f'<span class="meta">{meta}</span></div>'
-        f"<div>{esc(raw.get('stem'))}</div>"
+        f"<div>{rich(raw.get('stem'))}</div>"
         + (f'<ul class="opts">{"".join(items)}</ul>' if items else "")
         + f'<div class="ans">Đáp án: <b>{esc(answer)}</b></div>'
-        + (f'<div class="sol">{esc(raw.get("solution"))}</div>' if raw.get("solution") else "")
+        + (f'<div class="sol">{rich(raw.get("solution"))}</div>' if raw.get("solution") else "")
         + flag
     )
 
@@ -141,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", action="append", help="a folder of transcribed papers (repeatable)")
     parser.add_argument("--out", default=str(ROOT / "authoring" / "papers" / "preview" / "index.html"))
     parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--pdf", action="store_true", help="also write one A4 PDF per paper (paper, then key)")
     args = parser.parse_args(argv)
 
     dirs = [Path(d) for d in (args.dir or [ROOT / "authoring" / "papers" / "out"])]
@@ -164,9 +197,162 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     print(f"Đã tạo {out} ({len(papers)} đề)")
-    if not args.no_open:
+    if args.pdf:
+        pdf_dir = out.parent / "pdf"
+        written = write_pdfs(files, pdf_dir)
+        print(f"Đã xuất {written} file PDF vào {pdf_dir}")
+        if not args.no_open:
+            webbrowser.open(pdf_dir.as_uri())
+    elif not args.no_open:
         webbrowser.open(out.as_uri())
     return 0
+
+
+# ------------------------------------------------------------------------------------------------------- PDF ---
+
+PRINT_CSS = """
+@page{size:A4;margin:16mm 16mm 18mm}
+body{font:12pt/1.5 "Times New Roman",Times,serif;color:#000;margin:0}
+h1{font-size:15pt;text-align:center;margin:0 0 2pt;text-transform:uppercase}
+.sub{text-align:center;font-size:11pt;margin:0 0 4pt}.rule{border:0;border-top:1px solid #000;margin:6pt 0 10pt}
+h2{font-size:12.5pt;margin:12pt 0 6pt}
+.q{margin:0 0 8pt;break-inside:avoid}.q b{white-space:nowrap}
+.opts{display:grid;grid-template-columns:repeat(4,1fr);gap:2pt 10pt;margin:3pt 0 0 14pt}
+.opts.two{grid-template-columns:1fr 1fr}.opts.one{grid-template-columns:1fr}
+.tf{margin:3pt 0 0 14pt}
+.key{break-before:page}
+table{border-collapse:collapse;margin:4pt 0 10pt}td,th{border:1px solid #000;padding:2pt 6pt;text-align:center;font-size:11pt}
+.sol{margin:0 0 6pt;break-inside:avoid}
+.foot{text-align:center;font-size:10pt;margin-top:10pt}
+table.mt{margin:4pt auto}table.mt th,table.mt td{font-size:11pt}
+.brand{display:flex;align-items:center;gap:8pt;border-bottom:1.5pt solid #1d4ed8;padding-bottom:5pt;margin-bottom:10pt}
+.brand img{height:30pt;width:30pt}.brand b{font:700 14pt Arial,sans-serif;color:#1d4ed8}
+.brand span{font:9pt Arial,sans-serif;color:#475569}.brand .site{margin-left:auto;font:700 10pt Arial,sans-serif;color:#1d4ed8}
+"""
+
+LOGO = ROOT / "frontend" / "public" / "img" / "logo_transparent_128.png"
+
+
+def _brand() -> str:
+    """The H2Edu header of every printed paper (logo embedded, so the PDF needs no network for it)."""
+    import base64
+
+    src = "data:image/png;base64," + base64.b64encode(LOGO.read_bytes()).decode() if LOGO.exists() else ""
+    img = f'<img src="{src}" alt="">' if src else ""
+    return (
+        f'<div class="brand">{img}<div><b>H2Edu</b><br><span>Học thông minh · Thi bứt phá</span></div>'
+        '<div class="site">h2edu.vn</div></div>'
+    )
+
+
+PART_TITLES = {
+    "SINGLE_CHOICE": "PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh chọn một phương án.",
+    "CLUSTER_TRUE_FALSE": "PHẦN II. Câu trắc nghiệm đúng sai. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.",
+    "SHORT_NUMERIC": "PHẦN III. Câu trắc nghiệm trả lời ngắn.",
+    "ESSAY": "PHẦN IV. Tự luận.",
+}
+
+
+def _option_layout(options: list[str]) -> str:
+    """Four short options on one line, medium ones two per line, long ones one per line (as printed papers do)."""
+    longest = max((len(o) for o in options), default=0)
+    return "" if longest <= 22 else "two" if longest <= 55 else "one"
+
+
+def print_html(raw: dict[str, Any], title: str) -> str:
+    questions = sorted(
+        (q for q in raw.get("questions") or [] if isinstance(q, dict)), key=lambda q: int(q.get("number") or 0)
+    )
+    body: list[str] = []
+    part_no: dict[str, int] = {}
+    current = None
+    for q in questions:
+        item_type = str(q.get("item_type") or "").upper()
+        if item_type != current:
+            current = item_type
+            body.append(f"<h2>{esc(PART_TITLES.get(item_type, item_type))}</h2>")
+        part_no[item_type] = part_no.get(item_type, 0) + 1
+        n = part_no[item_type]
+        options = [str(o) for o in q.get("options") or []]
+        block = f'<div class="q"><b>Câu {n}.</b> {rich(q.get("stem"))}'
+        if item_type == "SINGLE_CHOICE" and options:
+            cells = "".join(f"<div><b>{'ABCD'[i]}.</b> {rich(o)}</div>" for i, o in enumerate(options[:4]))
+            block += f'<div class="opts {_option_layout(options)}">{cells}</div>'
+        elif item_type == "CLUSTER_TRUE_FALSE" and options:
+            block += "".join(f'<div class="tf">{"abcd"[i]}) {rich(o)}</div>' for i, o in enumerate(options[:4]))
+        body.append(block + "</div>")
+
+    # the key, part by part, then the solutions
+    key_rows: list[str] = []
+    sols: list[str] = []
+    counters: dict[str, int] = {}
+    for q in questions:
+        item_type = str(q.get("item_type") or "").upper()
+        counters[item_type] = counters.get(item_type, 0) + 1
+        n = counters[item_type]
+        part = {"SINGLE_CHOICE": "I", "CLUSTER_TRUE_FALSE": "II", "SHORT_NUMERIC": "III"}.get(item_type, "IV")
+        key_rows.append(f"<tr><td>{part}</td><td>{n}</td><td>{esc(q.get('answer'))}</td></tr>")
+        if q.get("solution"):
+            sols.append(f'<div class="sol"><b>Phần {part} – Câu {n}.</b> {rich(q.get("solution"))}</div>')
+    key = (
+        '<section class="key">'
+        + _brand()
+        + '<h1>Đáp án và lời giải</h1><p class="sub">'
+        + esc(title)
+        + '</p><hr class="rule">'
+        "<table><tr><th>Phần</th><th>Câu</th><th>Đáp án</th></tr>"
+        + "".join(key_rows)
+        + "</table>"
+        + "".join(sols)
+        + "</section>"
+    )
+    return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>{esc(title)}</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<style>{PRINT_CSS}</style></head><body>
+{_brand()}<h1>{esc(title)}</h1><p class="sub">Thời gian làm bài: 90 phút, không kể thời gian phát đề</p><hr class="rule">
+{"".join(body)}<p class="foot">——— HẾT ———</p>{key}
+<script>renderMathInElement(document.body,{{delimiters:[{{left:'$$',right:'$$',display:true}},{{left:'$',right:'$',display:false}}],throwOnError:false}});window.__typeset=true;</script>
+</body></html>"""
+
+
+def _file_name(title: str) -> str:
+    cleaned = "".join(ch for ch in title if ch not in '\\/:*?"<>|').strip()
+    return (cleaned[:150] or "de-thi") + ".pdf"
+
+
+def write_pdfs(files: list[Path], pdf_dir: Path) -> int:
+    """One A4 PDF per paper (the paper, then the key and solutions), typeset by Chromium."""
+    from playwright.sync_api import sync_playwright
+
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        for path in files:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            paper = parse_paper(raw)
+            title = paper.exam.title if paper.exam is not None else (paper.drive_file_name or path.stem)
+            html_path = pdf_dir / f"{path.stem}.html"
+            html_path.write_text(print_html(raw, title), encoding="utf-8")
+            page.goto(html_path.as_uri(), wait_until="networkidle")
+            page.wait_for_function("window.__typeset === true", timeout=30_000)
+            page.pdf(
+                path=str(pdf_dir / _file_name(title)),
+                format="A4",
+                print_background=True,
+                display_header_footer=True,
+                header_template="<span></span>",
+                footer_template='<div style="width:100%;text-align:center;font-size:9pt;color:#475569">H2Edu · h2edu.vn — Trang <span class="pageNumber"></span>/<span class="totalPages"></span></div>',
+                margin={"top": "16mm", "bottom": "18mm", "left": "16mm", "right": "16mm"},
+            )
+            html_path.unlink()
+            written += 1
+            print(f"  ✓ {title}")
+        browser.close()
+    return written
 
 
 if __name__ == "__main__":
