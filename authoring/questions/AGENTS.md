@@ -7,7 +7,7 @@ Bạn soạn **câu hỏi trắc nghiệm mới, hay và đa dạng**, theo chư
 ## Quy trình cho mỗi bài hoặc dạng
 1. **Lấy tư liệu:**
    ```
-   python scripts/authoring_import.py reference --node <mã bài hoặc dạng>
+   .venv/Scripts/python scripts/authoring_import.py reference --node <mã bài hoặc dạng>
    ```
    Lệnh này tạo `authoring/reference/<mã>.md`, gồm:
    - **bảng độ phủ** (mỗi dạng đã có bao nhiêu câu theo loại và mức độ);
@@ -19,7 +19,7 @@ Bạn soạn **câu hỏi trắc nghiệm mới, hay và đa dạng**, theo chư
 5. **Viết câu** vào `out/<mã dạng>.jsonl`.
 6. **Tự kiểm tra:**
    ```
-   python scripts/authoring_import.py questions --dir authoring/questions/out
+   .venv/Scripts/python scripts/authoring_import.py questions --dir authoring/questions/out
    ```
    Sửa đến khi hết lỗi. **Không chạy lệnh với `--apply`**.
 

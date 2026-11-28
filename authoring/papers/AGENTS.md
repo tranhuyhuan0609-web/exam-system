@@ -11,7 +11,7 @@ Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90
 ## Quy trình
 1. **Chọn đề.** Mở `todo_<kho>.md` (ví dụ `todo_EXAM25_MATH.md`) và **lấy đề từ trên xuống**. Danh sách đã được đảo ngược sẵn; bộ cào tự động đi đầu bên kia nên hai bên không đụng nhau. Nếu chưa có file danh sách, tạo bằng lệnh:
    ```
-   python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH
+   .venv/Scripts/python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH
    ```
 2. **Mở file đề bằng trình duyệt** (link Drive trong danh sách). Mở cả file đáp án hoặc lời giải nếu có.
 3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. Lời giải viết lại từng bước bằng lời của bạn.
@@ -19,7 +19,7 @@ Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90
 5. **Nhân bản:** với mỗi câu, viết **2–4 biến thể** trong mảng `variants` (xem bảng bên dưới).
 6. **Tự kiểm tra:**
    ```
-   python scripts/authoring_import.py papers --dir authoring/papers/out
+   .venv/Scripts/python scripts/authoring_import.py papers --dir authoring/papers/out
    ```
    Sửa đến khi hết lỗi. **Không chạy lệnh với `--apply` hoặc `--build`**.
 

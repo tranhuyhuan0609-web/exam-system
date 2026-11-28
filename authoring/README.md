@@ -14,17 +14,18 @@ Một đề 22 câu, mỗi câu 3–4 biến thể, cho khoảng **90–110 câu
 
 ## Các lệnh hỗ trợ cho agent (chỉ đọc hoặc chỉ kiểm tra)
 ```
-python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH   # đề chưa có -> papers/todo_EXAM25_MATH.md
-python scripts/authoring_import.py reference --node toan-12.c1.b1          # tập tham khảo -> reference/<mã>.md
-python scripts/authoring_import.py catalog --subject toan_12               # mã bài/dạng -> catalog/toan_12.md
-python scripts/authoring_import.py papers    --dir authoring/papers/out    # kiểm tra
-python scripts/authoring_import.py questions --dir authoring/questions/out
-python scripts/authoring_import.py skills    --dir authoring/skills/out
-python scripts/authoring_import.py lessons   --dir authoring/lessons/out
+.venv/Scripts/python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH   # đề chưa có -> papers/todo_EXAM25_MATH.md
+.venv/Scripts/python scripts/authoring_import.py reference --node toan-12.c1.b1          # tập tham khảo -> reference/<mã>.md
+.venv/Scripts/python scripts/authoring_import.py catalog --subject toan_12               # mã bài/dạng -> catalog/toan_12.md
+.venv/Scripts/python scripts/authoring_import.py papers    --dir authoring/papers/out    # kiểm tra
+.venv/Scripts/python scripts/authoring_import.py questions --dir authoring/questions/out
+.venv/Scripts/python scripts/authoring_import.py skills    --dir authoring/skills/out
+.venv/Scripts/python scripts/authoring_import.py lessons   --dir authoring/lessons/out
 ```
 Các thư mục `reference/` và `papers/todo_*.md` chứa nội dung hoặc tên bên thứ ba nên **không đưa lên git**.
 
 ## Thiết lập mỗi tài khoản (một lần)
+0. **Mở đúng thư mục `C:\Gitrepos\exam-authoring`.** Đây là thư mục riêng cho việc soạn nội dung, trên nhánh `content/authoring`, dùng chung môi trường Python và DB với hệ thống. Không mở thư mục code chính.
 1. Mở Antigravity bằng tài khoản Google tương ứng, rồi **Open Folder** vào thư mục của repo.
 2. Thêm các file `AGENTS.md` của mảng mình vào **Rules** của workspace. Pro #1 thêm `papers/AGENTS.md` và `questions/AGENTS.md`; Pro #2 thêm `lessons/AGENTS.md`.
 3. Cho agent quyền chạy lệnh terminal (các lệnh ở trên, **không có** `--apply` hoặc `--build`) và quyền dùng trình duyệt để mở Drive.
@@ -33,11 +34,11 @@ Việc giao đầu tiên nằm trong `TASKS.md`.
 
 ## Nạp vào hệ thống (bạn làm)
 ```
-python scripts/authoring_import.py skills    --dir authoring/skills/out    --apply   # dạng mới
-python scripts/authoring_import.py papers    --dir authoring/papers/out    --apply   # câu gốc + biến thể
-python scripts/authoring_import.py questions --dir authoring/questions/out --apply
-python scripts/authoring_import.py lessons   --dir authoring/lessons/out   --apply
-python scripts/authoring_import.py papers    --dir authoring/papers/out    --build   # khi câu đã qua Flow 3
+.venv/Scripts/python scripts/authoring_import.py skills    --dir authoring/skills/out    --apply   # dạng mới
+.venv/Scripts/python scripts/authoring_import.py papers    --dir authoring/papers/out    --apply   # câu gốc + biến thể
+.venv/Scripts/python scripts/authoring_import.py questions --dir authoring/questions/out --apply
+.venv/Scripts/python scripts/authoring_import.py lessons   --dir authoring/lessons/out   --apply
+.venv/Scripts/python scripts/authoring_import.py papers    --dir authoring/papers/out    --build   # khi câu đã qua Flow 3
 ```
 - Mọi câu vào kho ở dạng **Nháp**, qua Flow 2/3 kiểm chứng đáp án (trường `sympy` được kiểm bằng SymPy, không tốn lượt AI), rồi mới được dùng.
 - Quyền: câu tự soạn gắn `OWNED`; câu chép đề, biến thể và câu có tham khảo gắn `ALLOWED_DERIVATIVE`.

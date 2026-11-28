@@ -10,7 +10,7 @@ Kho tài liệu trên Drive là **tư liệu tham khảo**: dùng để biết b
 
 ## Lấy tư liệu cho một bài
 ```
-python scripts/authoring_import.py reference --node <mã bài>
+.venv/Scripts/python scripts/authoring_import.py reference --node <mã bài>
 ```
 Lệnh tạo `authoring/reference/<mã>.md`, gồm:
 - các dạng hiện có và bảng độ phủ;
@@ -32,7 +32,7 @@ Mở các thư mục Drive (chuyên đề, bài giảng, đề thi theo bài) b�
 - Với môn xã hội (Sử, Địa, GDKT-PL), dạng là **kiểu năng lực**, ví dụ: "Trình bày sự kiện, mốc thời gian", "Giải thích nguyên nhân – ý nghĩa", "So sánh, liên hệ thực tiễn", "Khai thác tư liệu/bảng số liệu".
 - Tự kiểm tra:
   ```
-  python scripts/authoring_import.py skills --dir authoring/skills/out
+  .venv/Scripts/python scripts/authoring_import.py skills --dir authoring/skills/out
   ```
 
 ## Việc 2: Viết bài giảng
@@ -78,7 +78,7 @@ Không chép nguyên đoạn từ sách hay tài liệu. Tự diễn đạt lạ
 
 ## Tự kiểm tra
 ```
-python scripts/authoring_import.py lessons --dir authoring/lessons/out
-python scripts/authoring_import.py skills  --dir authoring/skills/out
+.venv/Scripts/python scripts/authoring_import.py lessons --dir authoring/lessons/out
+.venv/Scripts/python scripts/authoring_import.py skills  --dir authoring/skills/out
 ```
 Sửa đến khi hết lỗi. **Không chạy lệnh với `--apply`**: việc nạp vào hệ thống do người phụ trách làm.
