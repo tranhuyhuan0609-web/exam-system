@@ -1,0 +1,36 @@
+# Danh mục bài & dạng – Tiếng Anh 10
+
+Gốc: `k12.eng.tieng_anh_10`
+
+Dùng **mã ở cột Mã** cho trường `skill` (câu hỏi) hoặc `node` (bài giảng).
+
+- `tieng-anh-10.u1` — Unit 1: Family Life (TOPIC)
+  - `tieng-anh-10.u1.l1` — Present Simple vs Present Continuous (CONCEPT)
+  - `tieng-anh-10.u1.l2` — Family routines & Chores (CONCEPT)
+- `tieng-anh-10.u2` — Unit 2: Humans and the Environment (TOPIC)
+  - `tieng-anh-10.u2.l3` — Passive Voice: Review (CONCEPT)
+  - `tieng-anh-10.u2.l4` — Eco-friendly lifestyle (CONCEPT)
+- `tieng-anh-10.u3` — Unit 3: Music (TOPIC)
+  - `tieng-anh-10.u3.l5` — Compound sentences & To-infinitive / Bare infinitive (CONCEPT)
+  - `tieng-anh-10.u3.l6` — Music shows and artists (CONCEPT)
+- `tieng-anh-10.u4` — Unit 4: For a Better Community (TOPIC)
+  - `tieng-anh-10.u4.l7` — Past Simple vs Past Continuous (CONCEPT)
+  - `tieng-anh-10.u4.l8` — Volunteer and non-profit projects (CONCEPT)
+- `tieng-anh-10.u5` — Unit 5: Inventions (TOPIC)
+  - `tieng-anh-10.u5.l9` — Present Perfect tense (CONCEPT)
+  - `tieng-anh-10.u5.l10` — Modern electronic inventions (CONCEPT)
+- `tieng-anh-10.u6` — Unit 6: Gender Equality (TOPIC)
+  - `tieng-anh-10.u6.l11` — Passive voice with modal verbs (CONCEPT)
+  - `tieng-anh-10.u6.l12` — Equal opportunities in career (CONCEPT)
+- `tieng-anh-10.u7` — Unit 7: Viet Nam and International Organisations (TOPIC)
+  - `tieng-anh-10.u7.l13` — Comparative and superlative adjectives (CONCEPT)
+  - `tieng-anh-10.u7.l14` — UN, UNICEF, WTO (CONCEPT)
+- `tieng-anh-10.u8` — Unit 8: New Ways to Learn (TOPIC)
+  - `tieng-anh-10.u8.l15` — Relative pronouns (who, which, that) (CONCEPT)
+  - `tieng-anh-10.u8.l16` — Online and blended learning (CONCEPT)
+- `tieng-anh-10.u9` — Unit 9: Protecting the Environment (TOPIC)
+  - `tieng-anh-10.u9.l17` — Reported speech: Statements (CONCEPT)
+  - `tieng-anh-10.u9.l18` — Endangered species and biodiversity (CONCEPT)
+- `tieng-anh-10.u10` — Unit 10: Ecotourism (TOPIC)
+  - `tieng-anh-10.u10.l19` — Conditional sentences Type 1 and Type 2 (CONCEPT)
+  - `tieng-anh-10.u10.l20` — Sustainable and ethical tourism (CONCEPT)
