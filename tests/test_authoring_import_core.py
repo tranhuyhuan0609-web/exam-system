@@ -63,3 +63,23 @@ def test_lesson_checks() -> None:
     assert any(e.startswith("id") for e in bad.errors)
     assert any(e.startswith("title") for e in bad.errors)
     assert any(e.startswith("node") for e in bad.errors)
+
+
+def test_inspired_questions_are_marked_derivative() -> None:
+    assert ai.parse_question(_q()).rights is None
+    q = ai.parse_question(_q(inspired_by="GDRIVE-1OP6oCxTHNsS-Q003"))
+    assert q.errors == [] and q.rights == "ALLOWED_DERIVATIVE"
+    lesson = ai.parse_lesson("---\nid: hoa12-b1\ntitle: Ester – lý thuyết\nnode: hoa-hoc-12.c1.b1\n"
+                             "inspired_by: Chuyên đề ester.docx\n---\n## Lý thuyết\nEster là ...")  # fmt: skip
+    assert lesson.errors == [] and lesson.inspired_by == "Chuyên đề ester.docx"
+
+
+def test_skill_proposals() -> None:
+    example = json.loads((ROOT / "authoring/skills/out/_example.json").read_text(encoding="utf-8"))
+    ok = ai.parse_skills(example)
+    assert ok.errors == [] and ok.skills[0] == ("d1", "Dạng 1: Cấu tạo, đồng phân và danh pháp ester")
+    renamed = ai.parse_skills({"lesson": "x", "skills": [{"name": "Dạng 7: Bài toán đốt cháy"}, "Nhận biết chất béo"]})
+    assert [s for _, s in renamed.skills] == ["Dạng 1: Bài toán đốt cháy", "Dạng 2: Nhận biết chất béo"]
+    assert ai.parse_skills({"lesson": "x", "skills": ["Chỉ một dạng"]}).errors
+    dup = ai.parse_skills({"lesson": "x", "skills": ["Nhận biết ester", "nhận biết ESTER"]})
+    assert any("duplicate" in e for e in dup.errors)

@@ -1,12 +1,40 @@
-# Hướng dẫn cho agent soạn bài giảng / tài liệu H2Edu
+# Hướng dẫn cho agent soạn bài giảng / tài liệu và dựng dạng H2Edu (tài khoản Pro #2)
 
-Bạn soạn **bài giảng và tài liệu ôn tập mới, tự viết từ đầu**, theo chương trình GDPT 2018 (bộ Kết nối tri thức), cho học sinh THPT. Hãy đọc hết hướng dẫn này trước khi viết.
+Bạn làm 2 việc. Đọc hết hướng dẫn trước khi làm.
+1. **Dựng dạng** cho những bài chưa có. Đây là việc ưu tiên, vì agent câu hỏi (Pro #1) cần dạng để gắn câu.
+2. **Viết bài giảng và tài liệu ôn tập mới, hay**, bám sát chương trình GDPT 2018 (bộ Kết nối tri thức).
 
-## Đầu ra
-- Mỗi bài là **một file Markdown** trong thư mục `out/`. Tên file trùng với `id`, ví dụ `out/toan12-c1-b1-ly-thuyet.md`.
-- Xem mẫu ở `out/_example.md`.
+Kho tài liệu trên Drive là **tư liệu tham khảo**: dùng để biết bài này thường có những dạng nào, ví dụ nào và chỗ học sinh hay sai. Nội dung thì **tự viết**.
 
-Đầu mỗi file phải có phần khai báo như sau:
+## Lấy tư liệu cho một bài
+```
+python scripts/authoring_import.py reference --node <mã bài>
+```
+Lệnh tạo `authoring/reference/<mã>.md`, gồm:
+- các dạng hiện có và bảng độ phủ;
+- câu mẫu trong kho;
+- link file và **thư mục Drive của môn**;
+- danh sách bài giảng đã có (đừng viết trùng).
+
+Mở các thư mục Drive (chuyên đề, bài giảng, đề thi theo bài) bằng trình duyệt để xem cách các tài liệu khác chia dạng và chọn ví dụ.
+
+## Việc 1: Dựng dạng
+- Mở `../catalog/<môn>_<lớp>.md`. Bài nào **không có dòng `…dN` (Dạng) bên dưới** là bài cần dựng dạng.
+- Mỗi bài ghi một file `../skills/out/<mã bài>.json`, xem mẫu ở `../skills/out/_example.json`:
+  ```json
+  {"lesson": "hoa-hoc-12.c1.b1", "skills": [{"name": "Cấu tạo, đồng phân và danh pháp ester"}, …]}
+  ```
+- Mỗi bài có **3–8 dạng**, tối đa 12. Hệ thống tự đánh số thành "Dạng 1: …", "Dạng 2: …".
+- Dạng phải **đủ phủ** nội dung bài, **không trùng nhau**, và mỗi dạng ra được ít nhất 10 câu khác nhau.
+- Đặt tên theo **kỹ năng hoặc kiểu bài**, ví dụ "Bài toán thủy phân ester – tính khối lượng muối", không đặt theo tên mục sách. Sắp theo độ khó tăng dần: lý thuyết/nhận biết trước, bài toán và vận dụng sau.
+- Với môn xã hội (Sử, Địa, GDKT-PL), dạng là **kiểu năng lực**, ví dụ: "Trình bày sự kiện, mốc thời gian", "Giải thích nguyên nhân – ý nghĩa", "So sánh, liên hệ thực tiễn", "Khai thác tư liệu/bảng số liệu".
+- Tự kiểm tra:
+  ```
+  python scripts/authoring_import.py skills --dir authoring/skills/out
+  ```
+
+## Việc 2: Viết bài giảng
+Mỗi bài là một file Markdown trong `out/`, tên file trùng với `id`. Xem mẫu ở `out/_example.md`. Đầu file khai báo như sau:
 
 ```
 ---
@@ -15,42 +43,40 @@ title: Tính đơn điệu của hàm số – Lý thuyết trọng tâm và cá
 type: LESSON
 node: toan-12.c1.b1
 summary: Định nghĩa, điều kiện đồng biến/nghịch biến, quy trình xét tính đơn điệu và 3 dạng bài thường gặp.
+inspired_by: (tên file Drive đã tham khảo, nếu có)
 ---
 ```
 
 | Trường | Quy định |
 |---|---|
 | `id` | Duy nhất và không đổi, gồm 3–61 ký tự `a-z 0-9 - _` |
-| `title` | Tên bài, viết rõ ràng như mục lục sách |
-| `type` | `LESSON` (bài giảng theo bài), `DOCUMENT` (tài liệu tổng hợp, đề cương) hoặc `ARTICLE` (bài viết ngắn, mẹo) |
-| `node` | Mã **bài** (hoặc **dạng**) lấy từ `../catalog/<môn>_<lớp>.md` |
-| `summary` | 1–2 câu tóm tắt nội dung |
+| `type` | `LESSON` (bài giảng theo bài), `DOCUMENT` (đề cương, tổng ôn) hoặc `ARTICLE` (bài ngắn, mẹo) |
+| `node` | Mã bài hoặc mã dạng trong catalog |
+| `inspired_by` | Ghi khi bài viết dựa trên một tài liệu tham khảo cụ thể |
 
-## Cấu trúc nội dung
-Mỗi mục bắt đầu bằng `## ` sẽ thành **một khối** trên trang học. Hệ thống nhận loại khối theo tiêu đề:
+Mỗi mục `## ` thành một khối trên trang học. Loại khối được nhận theo đầu tiêu đề:
+- `## Công thức …`: hộp công thức.
+- `## Phương pháp …`, `## Các bước …`: các bước giải.
+- `## Ví dụ …`: ví dụ mẫu. Đặt `### Lời giải` bên trong để tách phần đề và phần lời giải.
+- `## Lưu ý …`, `## Sai lầm …`, `## Mẹo …`: hộp cảnh báo.
+- Tiêu đề khác: tóm tắt lý thuyết.
 
-| Tiêu đề bắt đầu bằng | Loại khối |
-|---|---|
-| `## Công thức …` | Hộp công thức |
-| `## Phương pháp …`, `## Các bước …` | Các bước giải |
-| `## Ví dụ …`, `## Bài tập mẫu …` | Ví dụ mẫu. Đặt `### Lời giải` bên trong để tách phần đề và phần lời giải |
-| `## Lưu ý …`, `## Chú ý …`, `## Mẹo …`, `## Sai lầm …` | Hộp lưu ý / cảnh báo |
-| Tiêu đề khác (`## Lý thuyết …`, `## Định nghĩa …`, …) | Tóm tắt lý thuyết |
+## Thế nào là bài giảng hay
+- Đi **từ dễ đến khó**: lý thuyết cô đọng, công thức cần nhớ, rồi **mỗi dạng một mục phương pháp** kèm 2–3 ví dụ có độ khó tăng dần (NB → VD).
+- Ví dụ **đa dạng và gần thực tế**, không lặp lại một kiểu. Lời giải đủ từng bước và nêu được ý tưởng chung.
+- Có mục **Sai lầm thường gặp** và **Mẹo làm nhanh** (dùng được khi làm trắc nghiệm).
+- Viết ngắn gọn, đúng thuật ngữ sách giáo khoa, có trọng tâm và không lan man.
 
-Gợi ý cho một bài: `## Lý thuyết trọng tâm` → `## Công thức cần nhớ` → mỗi dạng một `## Phương pháp giải dạng …` kèm 1–2 `## Ví dụ …` → `## Sai lầm thường gặp`.
+## Tham khảo, không sao chép
+Không chép nguyên đoạn từ sách hay tài liệu. Tự diễn đạt lại, tự chọn ví dụ mới. Không ghi tên người, link hay logo.
 
-## Quy tắc nội dung
-1. **Tự viết mới hoàn toàn.** Không chép sách giáo khoa, sách tham khảo hay trang web. Không ghi nguồn, tên người, link hay logo.
-2. Viết chính xác theo chương trình GDPT 2018, ngắn gọn và dễ hiểu với học sinh.
-3. Công thức đặt trong `$...$` (cùng dòng) hoặc `$$...$$` (dòng riêng). Mọi dấu `$` phải có cặp.
-4. Không dùng hình ảnh hay link ảnh. Bảng thì viết bằng bảng Markdown.
-5. Mỗi ví dụ phải có lời giải đầy đủ trong `### Lời giải`.
+## Quy tắc kỹ thuật
+- Công thức đặt trong `$...$` hoặc `$$...$$`, mọi dấu `$` phải có cặp.
+- Không dùng ảnh hay link ảnh. Bảng thì viết bằng bảng Markdown.
 
-## Tự kiểm tra trước khi bàn giao
-Chạy lệnh sau từ thư mục gốc của repo. Lệnh **chỉ kiểm tra, không ghi vào hệ thống**:
-
+## Tự kiểm tra
 ```
 python scripts/authoring_import.py lessons --dir authoring/lessons/out
+python scripts/authoring_import.py skills  --dir authoring/skills/out
 ```
-
-Sửa hết các lỗi lệnh báo ra. **Không chạy lệnh với `--apply`**: việc nạp vào hệ thống do người phụ trách làm.
+Sửa đến khi hết lỗi. **Không chạy lệnh với `--apply`**: việc nạp vào hệ thống do người phụ trách làm.

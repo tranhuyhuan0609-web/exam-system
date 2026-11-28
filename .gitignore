@@ -29,3 +29,6 @@ pilot-out/
 /dist/sbom/
 /dist/dr/
 /artifacts/release-gates/
+
+# authoring study packs hold third-party material (scripts/authoring_import.py reference)
+authoring/reference/
