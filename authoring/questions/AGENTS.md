@@ -67,3 +67,4 @@ Mỗi dòng của file `out/<mã dạng>.jsonl` là một đối tượng JSON. 
 4. Câu trả lời ngắn có đáp án gọn, tối đa 4 ký tự. Nếu cần làm tròn, ghi rõ trong đề.
 5. Mỗi dạng nên có khoảng 30% NB, 40% TH, 20% VD, 10% VDC. Ưu tiên bù vào chỗ bảng độ phủ đang thiếu.
 6. **Tự giải lại từng câu** trước khi ghi. Câu tính toán phải có `sympy`.
+7. **Rải đều đáp án đúng** của câu `SINGLE_CHOICE` qua A, B, C, D (mỗi chữ khoảng 25%). Không để đáp án dồn vào A.

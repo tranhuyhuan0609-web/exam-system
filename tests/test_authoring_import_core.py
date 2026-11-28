@@ -111,3 +111,12 @@ def test_paper_checks() -> None:
     bad_kind = json.loads(json.dumps(raw))
     bad_kind["questions"][0]["variants"][0]["kind"] = "COPY"
     assert any("variant_kind" in e for e in ai.parse_paper(bad_kind).errors)
+
+
+def test_letter_balance_and_heading_codes() -> None:
+    assert ai.letter_balance_warning(["A"] * 6 + ["B"] * 2) is not None
+    assert ai.letter_balance_warning(list("ABCDABCDAB")) is None
+    assert ai.letter_balance_warning(["A", "A"]) is None
+    lesson = ai.parse_lesson("---\nid: t-1\ntitle: Cực trị của hàm số\nnode: toan-12.c1.b2\n---\n"
+                             "## Phương pháp Dạng 1: Tìm cực trị (`toan-12.c1.b2.d1`)\n1. Tính đạo hàm.")  # fmt: skip
+    assert lesson.blocks[0][1]["heading"] == "Phương pháp Dạng 1: Tìm cực trị"

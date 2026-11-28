@@ -65,3 +65,4 @@ Xem mẫu đầy đủ ở `out/_example.json`.
 - Ưu tiên `HARDER`, `TO_TRUE_FALSE`, `TO_SHORT_ANSWER`, vì kho đang thiếu câu vận dụng và hai loại câu mới của đề 2025.
 - Bỏ qua câu gốc cần hình vẽ mà không mô tả được bằng chữ hoặc bảng. Khi đó vẫn chép câu gốc, mô tả hình thật rõ bằng lời, nhưng **không nhân bản** câu đó.
 - Không đưa tên trường, tên người hay logo vào đề bài.
+- **Rải đều đáp án đúng** của các biến thể `SINGLE_CHOICE` qua A, B, C, D. Câu gốc của đề thì giữ nguyên đáp án chính thức.

@@ -179,6 +179,7 @@ def parse_lesson(text: str) -> AuthoredLesson:
     if intro:
         lesson.blocks.append(("THEORY_SUMMARY", {"text": intro}))
     for heading, content in zip(sections[1::2], sections[2::2], strict=False):
+        heading = re.sub(r"\s*\(?`[a-z0-9_.\-]+`\)?", "", heading).strip()  # catalog codes are not for learners
         block = _block_type(heading)
         content = content.strip()
         if block == "WORKED_EXAMPLE":
@@ -246,6 +247,17 @@ async def _curriculum_of(session: Any, node: Any, nodes: dict[str, Any]) -> uuid
     return None
 
 
+def letter_balance_warning(answers: list[str]) -> str | None:
+    """A warning when the single-choice keys of one file pile up on a letter (students learn to guess it)."""
+    keys = [a.strip().upper() for a in answers if a and a.strip().upper() in ("A", "B", "C", "D")]
+    if len(keys) < 8:
+        return None
+    counts = {k: keys.count(k) for k in "ABCD"}
+    if max(counts.values()) > 0.45 * len(keys) or min(counts.values()) == 0:
+        return f"answer letters unbalanced {counts}: spread the right answer over A, B, C and D"
+    return None
+
+
 def _files(args: argparse.Namespace, pattern: str) -> list[Path]:
     """The authored files of `--dir`; the `_example` files are checked but never stored."""
     files = sorted(p for p in Path(args.dir).glob(f"**/{pattern}") if p.name.upper() not in ("AGENTS.MD", "README.MD"))
@@ -289,6 +301,13 @@ async def run_questions(args: argparse.Namespace) -> int:
     async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
         nodes = await _nodes(s)
         for path in files:
+            try:
+                keys = [str(json.loads(x).get("answer")) for x in path.read_text(encoding="utf-8").splitlines()
+                        if x.strip() and json.loads(x).get("item_type") == "SINGLE_CHOICE"]  # fmt: skip
+            except json.JSONDecodeError:
+                keys = []
+            if warning := letter_balance_warning(keys):
+                print(f"  {path.name}: WARNING {warning}")
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
                 if not line.strip():
                     continue
@@ -548,6 +567,9 @@ async def run_papers(args: argparse.Namespace) -> int:
         papers.append(paper)
         counts = f"{len(paper.questions)} câu + {len(paper.variants)} biến thể"
         print(f"  {path.name}: {paper.exam.title} ({counts})")
+        made = [str(v.answer) for _, _, v in paper.variants if v.item_type == "SINGLE_CHOICE"]
+        if warning := letter_balance_warning(made):
+            print(f"    WARNING variants: {warning}")
     if args.apply:
         from app.infrastructure.ai_solver import answer_schema_for
 

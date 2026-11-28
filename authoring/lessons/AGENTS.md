@@ -73,6 +73,7 @@ Mỗi mục `## ` thành một khối trên trang học. Loại khối được 
 Không chép nguyên đoạn từ sách hay tài liệu. Tự diễn đạt lại, tự chọn ví dụ mới. Không ghi tên người, link hay logo.
 
 ## Quy tắc kỹ thuật
+- Không ghi mã bài/dạng (kiểu `toan-12.c1.b2.d1`) trong tiêu đề hay nội dung, vì học sinh sẽ nhìn thấy. Chỉ ghi tên dạng.
 - Công thức đặt trong `$...$` hoặc `$$...$$`, mọi dấu `$` phải có cặp.
 - Không dùng ảnh hay link ảnh. Bảng thì viết bằng bảng Markdown.
 
