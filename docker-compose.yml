@@ -77,7 +77,10 @@ services:
       - --node-id=0
       - --kafka-addr=INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
       - --advertise-kafka-addr=INTERNAL://redpanda:29092,EXTERNAL://localhost:9092
-      - --set=redpanda.auto_create_topics_enabled=false
+    # No `--set=redpanda.auto_create_topics_enabled=false` here: v24.3 `redpanda start` rejects it and the broker
+    # exits. It is a cluster property, kept in the data volume once set:
+    #   docker compose exec redpanda rpk cluster config set auto_create_topics_enabled false
+    # (`app.platform.kafka_bus` creates the topics the app needs itself.)
     ports:
       - "9092:9092"
     volumes:
