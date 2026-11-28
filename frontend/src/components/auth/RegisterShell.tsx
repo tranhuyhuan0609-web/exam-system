@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useMemo, useState } from "react";
+import { AuthLayout } from "@/components/auth/AuthLayout";
 import {
   apiFetch,
   buildSessionFromLoginResponse,
@@ -34,6 +35,7 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [audience, setAudience] = useState<"student" | "teacher">("student");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -47,6 +49,7 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
       if (!paramInvite) setInviteCode("");
     }
     if (paramNext) setNextTarget(sanitizeRedirectTarget(paramNext));
+    if (params.get("role") === "teacher") setAudience("teacher");
   }, []);
 
   const isUnder16 = useMemo(() => {
@@ -168,42 +171,81 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
-      <div className="mx-auto max-w-md">
-        <div className="mb-6 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2.5">
-            <img src="/img/logo_transparent_128.png" alt="H2Edu" className="h-9 w-9 rounded-xl object-contain" />
-            <div>
-              <div className="text-base font-extrabold text-slate-900">H2Edu</div>
-              <div className="text-[11px] text-slate-500">Tạo tài khoản học tập</div>
-            </div>
+    <AuthLayout
+      title="Tạo tài khoản"
+      subtitle="Miễn phí cho học sinh. Vào lớp bằng mã mời thầy cô gửi."
+      aside={
+        <span className="muted">
+          Đã có tài khoản?{" "}
+          <Link href="/dang-nhap" className="font-bold text-blue-600 hover:underline dark:text-blue-400">
+            Đăng nhập
           </Link>
-          <Link href="/dang-nhap" className="text-xs font-bold text-indigo-700 hover:underline">
-            Đã có tài khoản? Đăng nhập
-          </Link>
-        </div>
+        </span>
+      }
+    >
+      <div className="tabbar mb-4 w-full" role="tablist" aria-label="Bạn là">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={audience === "student"}
+          onClick={() => setAudience("student")}
+          className="tab flex-1 justify-center"
+        >
+          Học sinh
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={audience === "teacher"}
+          data-testid="reg-teacher-tab"
+          onClick={() => setAudience("teacher")}
+          className="tab flex-1 justify-center"
+        >
+          Giáo viên
+        </button>
+      </div>
 
-        <form onSubmit={handleSubmit} className="bento-card space-y-4 rounded-3xl p-6 sm:p-7">
-          <div>
-            <span className="inline-flex rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
-              Miễn phí • K12 &amp; Ngoại ngữ
-            </span>
-            <h1 className="mt-2 text-xl font-extrabold text-slate-900">Đăng ký Tài khoản H2Edu</h1>
+      {audience === "teacher" ? (
+        <div className="card space-y-3 p-6 text-sm" data-testid="reg-teacher-info">
+          <p className="font-extrabold">Tài khoản giáo viên do nhà trường cấp</p>
+          <p className="muted leading-relaxed">
+            Nhà trường tạo tài khoản và gán lớp cho thầy cô, nên thầy cô không cần đăng ký ở đây. Khi đã có tài khoản, đăng
+            nhập là vào thẳng <b>Không gian giáo viên</b>: tạo đề, giao bài và xem kết quả lớp.
+          </p>
+          <ul className="muted space-y-1 text-xs">
+            <li>• Trường chưa dùng H2Edu? Gửi email cho chúng tôi để mở tài khoản trường.</li>
+            <li>• Đã có tài khoản nhưng quên mật khẩu? Liên hệ quản trị của trường.</li>
+          </ul>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Link href="/dang-nhap?next=/giao-vien" className="btn btn-primary">
+              Đăng nhập giáo viên
+            </Link>
+            <a href="mailto:hotro@h2edu.vn" className="btn btn-ghost">
+              Liên hệ mở tài khoản trường
+            </a>
           </div>
-
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="card space-y-4 p-6">
           {errorMsg && (
-            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+            >
               {errorMsg}
             </div>
           )}
           {successMsg && (
-            <div role="status" className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-semibold text-teal-900">
+            <div
+              role="status"
+              className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
+            >
               {successMsg}
             </div>
           )}
 
           <div>
-            <label htmlFor="reg-name" className="block text-xs font-bold text-slate-700">
+            <label htmlFor="reg-name" className="label">
               Họ và tên
             </label>
             <input
@@ -213,13 +255,13 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="Nguyễn Minh Anh"
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              className="input"
             />
           </div>
 
           <div>
-            <label htmlFor="reg-email" className="block text-xs font-bold text-slate-700">
-              Email học sinh / giáo viên
+            <label htmlFor="reg-email" className="label">
+              Email
             </label>
             <input
               id="reg-email"
@@ -228,13 +270,13 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="hocsinh@h2edu.vn"
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              className="input"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="reg-birth-year" className="block text-xs font-bold text-slate-700">
+              <label htmlFor="reg-birth-year" className="label">
                 Năm sinh
               </label>
               <input
@@ -245,11 +287,11 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
                 max={2022}
                 value={birthYear}
                 onChange={(e) => setBirthYear(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                className="input"
               />
             </div>
             <div>
-              <label htmlFor="reg-password" className="block text-xs font-bold text-slate-700">
+              <label htmlFor="reg-password" className="label">
                 Mật khẩu (≥ 8 ký tự)
               </label>
               <input
@@ -260,41 +302,47 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                className="input"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <div className="flex items-center justify-between">
-                <label htmlFor="reg-invite-code" className="block text-xs font-bold text-slate-700">
-                  Mã mời lớp học
-                </label>
-                {inviteCode.trim() !== DEFAULT_DEMO_INVITE_CODE && (
-                  <button
-                    type="button"
-                    data-testid="reg-use-demo-invite"
-                    onClick={() => setInviteCode(DEFAULT_DEMO_INVITE_CODE)}
-                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                  >
-                    Dùng {DEFAULT_DEMO_INVITE_CODE}
-                  </button>
-                )}
-              </div>
-              <input
-                id="reg-invite-code"
-                data-testid="reg-invite-code"
-                type="text"
-                value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value)}
-                placeholder="class-12a1"
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
-              />
+          <div>
+            <div className="flex items-center justify-between">
+              <label htmlFor="reg-invite-code" className="label">
+                Mã mời lớp học
+              </label>
+              {inviteCode.trim() !== DEFAULT_DEMO_INVITE_CODE && (
+                <button
+                  type="button"
+                  data-testid="reg-use-demo-invite"
+                  onClick={() => setInviteCode(DEFAULT_DEMO_INVITE_CODE)}
+                  className="mb-1.5 text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Dùng {DEFAULT_DEMO_INVITE_CODE}
+                </button>
+              )}
             </div>
-            <div>
-              <label htmlFor="reg-tenant-slug" className="block text-xs font-bold text-slate-700">
-                Hoặc mã trường (nếu mở)
+            <input
+              id="reg-invite-code"
+              data-testid="reg-invite-code"
+              type="text"
+              value={inviteCode}
+              onChange={(e) => setInviteCode(e.target.value)}
+              placeholder="class-12a1"
+              className="input"
+            />
+            <p className="muted mt-1 text-[11px]">Thầy cô gửi mã này để bạn vào đúng lớp ngay khi tạo tài khoản.</p>
+          </div>
+
+          <details className="group" open={Boolean(tenantSlug) || undefined}>
+            <summary className="muted cursor-pointer list-none text-xs font-semibold hover:text-blue-600">
+              <span className="group-open:hidden">+ Không có mã lớp? Dùng mã trường</span>
+              <span className="hidden group-open:inline">− Mã trường</span>
+            </summary>
+            <div className="mt-2">
+              <label htmlFor="reg-tenant-slug" className="label">
+                Mã trường (nếu trường mở tự đăng ký)
               </label>
               <input
                 id="reg-tenant-slug"
@@ -303,23 +351,22 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
                 disabled={Boolean(inviteCode.trim())}
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
-                placeholder={inviteCode.trim() ? "Đã dùng mã mời lớp" : "ma-truong"}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-400"
+                placeholder={inviteCode.trim() ? "Xóa mã mời lớp để dùng mã trường" : "ma-truong"}
+                className="input disabled:opacity-60"
               />
             </div>
-          </div>
-          <p className="-mt-1 text-[11px] text-slate-500">
-            Mặc định <code className="rounded bg-slate-100 px-1 py-0.5 font-semibold text-slate-700">class-12a1</code>{" "}
-            để tạo tài khoản Học sinh và vào ngay lớp 12A1 (H2EDU Demo School).
-          </p>
+          </details>
 
           {isUnder16 && (
-            <div data-testid="under-16-consent-box" className="space-y-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs">
-              <div className="font-bold text-amber-900">
+            <div
+              data-testid="under-16-consent-box"
+              className="space-y-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs dark:border-amber-400/30 dark:bg-amber-400/5"
+            >
+              <div className="font-bold text-amber-900 dark:text-amber-200">
                 Bảo vệ dữ liệu người dưới 16 tuổi (Nghị định 13 &amp; Luật BVDLCN)
               </div>
               <div>
-                <label htmlFor="reg-parent-email" className="block font-semibold text-slate-700">
+                <label htmlFor="reg-parent-email" className="label">
                   Email Phụ huynh / Người giám hộ
                 </label>
                 <input
@@ -329,31 +376,26 @@ export function RegisterShell({ fetchFn }: RegisterShellProps) {
                   value={parentEmail}
                   onChange={(e) => setParentEmail(e.target.value)}
                   placeholder="phuhuynh@gmail.com"
-                  className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500"
+                  className="input"
                 />
               </div>
-              <label className="flex items-start gap-2 text-slate-700">
+              <label className="flex items-start gap-2">
                 <input
                   type="checkbox"
                   checked={parentConsentChecked}
                   onChange={(e) => setParentConsentChecked(e.target.checked)}
-                  className="mt-0.5"
+                  className="mt-0.5 h-4 w-4 accent-blue-600"
                 />
                 <span>Phụ huynh đã đọc và đồng ý cho học sinh sử dụng tài khoản học tập trên H2Edu.</span>
               </label>
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
-          >
+          <button type="submit" disabled={submitting} className="btn btn-primary btn-lg w-full disabled:opacity-60">
             {submitting ? "Đang tạo tài khoản..." : "Tạo tài khoản miễn phí"}
           </button>
         </form>
-      </div>
-    </div>
+      )}
+    </AuthLayout>
   );
 }
-
