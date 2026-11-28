@@ -120,3 +120,19 @@ def test_letter_balance_and_heading_codes() -> None:
     lesson = ai.parse_lesson("---\nid: t-1\ntitle: Cực trị của hàm số\nnode: toan-12.c1.b2\n---\n"
                              "## Phương pháp Dạng 1: Tìm cực trị (`toan-12.c1.b2.d1`)\n1. Tính đạo hàm.")  # fmt: skip
     assert lesson.blocks[0][1]["heading"] == "Phương pháp Dạng 1: Tìm cực trị"
+
+
+def test_review_verdicts() -> None:
+    original = {"code": "GDRIVE-X-Q001", "skill": "toan-10.c5.b12.d2", "item_type": "SHORT_NUMERIC", "difficulty": "TH",
+                "stem": "Tìm tứ phân vị thứ nhất của mẫu số liệu $21; 35; 17; 43; 8; 59; 72; 119$.", "options": [],
+                "answer": "19", "solution": "Sắp xếp rồi lấy trung vị nửa dưới: $(17 + 21)/2 = 19$."}  # fmt: skip
+    ok = ai.parse_review({"code": "GDRIVE-X-Q001", "verdict": "OK", "sympy": "19"}, original)
+    assert ok.errors == [] and ok.fixed is not None and ok.fixed.answer == "19" and ok.fixed.sympy == "19"
+    fix = ai.parse_review({"code": "GDRIVE-X-Q001", "verdict": "FIX", "answer": "20"}, original)
+    assert fix.errors == [] and fix.fixed.answer == "20" and fix.fixed.stem == original["stem"]
+    assert ai.parse_review({"code": "GDRIVE-X-Q001", "verdict": "REJECT"}, original).errors  # a reason is required
+    assert ai.parse_review({"code": "NOPE", "verdict": "OK"}, None).errors
+    assert ai.parse_review({"code": "GDRIVE-X-Q001", "verdict": "MAYBE"}, original).errors
+    assert ai._source_link({"provenance": {"label": "Câu 5", "drive_file_id": "abc"}}) == (
+        "Câu 5 – https://drive.google.com/file/d/abc/view"
+    )

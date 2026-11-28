@@ -1,0 +1,4 @@
+{"code": "GDRIVE-EXAMPLE-Q001", "verdict": "OK", "sympy": "Rational(17 + 21, 2)", "note": "Tự giải lại ra 19, khớp đáp án."}
+{"code": "GDRIVE-EXAMPLE-Q002", "verdict": "FIX", "stem": "Khối lượng bằng bao nhiêu (tính theo đơn vị $10^4$ gam)?", "sympy": "2*3*Rational(3,2)*2750*1000/10**4", "note": "Đề mất số mũ: '104 gam' -> 10^4 gam."}
+{"code": "GDRIVE-EXAMPLE-Q003", "verdict": "FIX", "answer": "C", "solution": "Ta có $y' = 3x^2 - 3 = 0 \\Leftrightarrow x = \\pm 1$ ...", "note": "Đáp án in trong đề sai (B), tự giải ra C; 3/3 phiếu AI cũng ra C."}
+{"code": "GDRIVE-EXAMPLE-Q004", "verdict": "REJECT", "note": "Câu cần đồ thị nhưng đề gốc không có hình; không đủ dữ kiện."}

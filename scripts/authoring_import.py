@@ -676,6 +676,215 @@ async def run_papers(args: argparse.Namespace) -> int:
     return 1 if totals["errors"] and not (args.apply or args.build) else 0
 
 
+# ------------------------------------------------------------------------------------------------------ review ---
+
+REVIEW_VERDICTS = ("OK", "FIX", "REJECT", "SKIP")
+
+
+@dataclass(slots=True)
+class ReviewVerdict:
+    code: str
+    verdict: str
+    fixed: AuthoredQuestion | None  # the corrected question (OK / FIX), checked like an authored one
+    note: str
+    errors: list[str] = field(default_factory=list)
+
+
+def parse_review(raw: dict[str, Any], original: dict[str, Any] | None) -> ReviewVerdict:
+    """One reviewer verdict on a held-back bank question. OK / FIX carry the whole (possibly corrected) question;
+    fields left out keep the exported values."""
+    out = ReviewVerdict(code=str(raw.get("code") or "").strip(), verdict=str(raw.get("verdict") or "").strip().upper(),
+                        fixed=None, note=str(raw.get("note") or "")[:500])  # fmt: skip
+    if out.verdict not in REVIEW_VERDICTS:
+        out.errors.append(f"verdict: one of {', '.join(REVIEW_VERDICTS)}")
+    if original is None:
+        out.errors.append(f"code: {out.code!r} was not in the exported batch")
+        return out
+    if out.verdict in ("REJECT", "SKIP"):
+        if not out.note:
+            out.errors.append("note: say why")
+        return out
+    merged = {k: raw.get(k, original.get(k)) for k in ("skill", "item_type", "difficulty", "stem", "options",
+                                                      "answer", "solution", "sympy")}  # fmt: skip
+    q = parse_question({**merged, "id": "review-" + re.sub(r"[^a-z0-9]+", "-", out.code.lower())[:50]})
+    out.fixed = q
+    out.errors += q.errors
+    return out
+
+
+def _source_link(rationale: dict[str, Any]) -> str | None:
+    """`Câu 5 – https://drive.google.com/file/d/<id>/view`: where the reviewer sees the printed question and figure."""
+    prov = rationale.get("provenance") or {}
+    fid = prov.get("drive_file_id") or rationale.get("drive_file_id")
+    if not fid:
+        return None
+    label = prov.get("label") or (f"Câu {rationale['exam_question_no']}" if rationale.get("exam_question_no") else "")
+    return f"{label} – https://drive.google.com/file/d/{fid}/view".lstrip(" –")
+
+
+async def _held_questions(
+    s: Any, tenant_id: uuid.UUID, limit: int, reason: str | None, include_crawled: bool = False
+) -> list[dict[str, Any]]:
+    """Drafts the gate sent to review, or DISPUTED ones. Web-crawled questions (CRW-*, other sites' content) are
+    left out unless asked: only the Drive bank and our own authoring are in the publishing policy."""
+    from sqlalchemy import text
+
+    rows = (
+        await s.execute(
+            text(
+                "WITH held AS ("
+                "  SELECT DISTINCT ON (e.aggregate_id) e.aggregate_id AS qid, e.payload_json->'reason_codes' AS codes "
+                "  FROM outbox_events e WHERE e.tenant_id = :t AND e.event_type = 'question.review.required' "
+                "  ORDER BY e.aggregate_id, e.created_at DESC) "
+                "SELECT q.id, q.stable_code, q.item_type, q.difficulty_level, n.code AS skill, n.node_type, "
+                "  v.id AS vid, v.stem_json, v.options_json, a.answer_schema, a.rationale_json, "
+                "  COALESCE(h.codes, '[\"DISPUTED\"]'::jsonb) AS codes "
+                "FROM questions q LEFT JOIN held h ON h.qid = q.id "
+                "LEFT JOIN taxonomy_nodes n ON n.id = q.primary_taxonomy_node_id "
+                "JOIN LATERAL (SELECT * FROM question_versions v WHERE v.question_id = q.id "
+                "              ORDER BY v.version_no DESC LIMIT 1) v ON true "
+                "LEFT JOIN question_version_answers a ON a.question_version_id = v.id "
+                "WHERE q.tenant_id = :t AND q.publication_status = 'DRAFT' "
+                "AND (h.qid IS NOT NULL OR q.verification_status = 'DISPUTED') "
+                "AND (CAST(:r AS text) IS NULL OR h.codes ? :r) "
+                "AND (:crawled OR q.stable_code NOT LIKE 'CRW-%') "
+                "ORDER BY q.stable_code LIMIT :n"
+            ),
+            {"t": tenant_id, "n": limit, "r": reason, "crawled": include_crawled},
+        )
+    ).all()
+    out = []
+    for r in rows:
+        rat = r.rationale_json or {}
+        keys = "abcd" if r.item_type == "CLUSTER_TRUE_FALSE" else "ABCDEFGH"
+        out.append({
+            "code": r.stable_code, "reasons": list(r.codes or []), "skill": r.skill, "item_type": r.item_type,
+            "difficulty": r.difficulty_level, "stem": (r.stem_json or {}).get("text", ""),
+            "has_figure": bool((r.stem_json or {}).get("media")),
+            "options": [o.get("text", "") for o in (r.options_json or [])],
+            "answer": _answer_text(r.item_type, r.answer_schema) if r.answer_schema else None,
+            "solution": rat.get("explanation_md") or rat.get("summary_md") or rat.get("solution_steps") or "",
+            "ai_votes": rat.get("key_votes"), "key_confidence": rat.get("key_confidence"),
+            "warnings": rat.get("warnings"), "source": _source_link(rat),
+            "_keys": keys,
+        })  # fmt: skip
+    return out
+
+
+async def run_review(args: argparse.Namespace) -> int:
+    """Export the questions the Flow 3 gate held back for a reviewer (Antigravity), or apply the verdicts: the
+    corrected question is written back to its draft, the review is recorded in its rationale and the gate is run
+    again (a computed key must still match its `sympy` expression in the sandbox, fail-closed)."""
+    from sqlalchemy import text
+
+    from app.platform.tenancy import DbRole, tenant_transaction
+
+    tenant_id, actor = await _context(args.tenant, args.operator_user_id)
+    batch_dir = Path(args.dir)
+    if args.export:
+        async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
+            held = await _held_questions(s, tenant_id, args.limit, args.reason, args.include_crawled)
+        in_dir = batch_dir.parent / "in"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        name = f"batch-{uuid.uuid4().hex[:6]}.jsonl"
+        (in_dir / name).write_text("".join(json.dumps({k: v for k, v in h.items() if k != "_keys"}, ensure_ascii=False)
+                                           + "\n" for h in held), encoding="utf-8")  # fmt: skip
+        from collections import Counter
+
+        print(f"{in_dir / name}: {len(held)} held-back questions; reasons "
+              f"{dict(Counter(r for h in held for r in h['reasons']))}")  # fmt: skip
+        return 0
+
+    exported = {}
+    for f in sorted((batch_dir.parent / "in").glob("*.jsonl")):
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                d = json.loads(line)
+                exported[d["code"]] = d
+    totals = {"ok": 0, "errors": 0, "published": 0, "held_again": 0, "rejected": 0, "skipped": 0}
+    verdicts = []
+    for path in _files(args, "*.jsonl"):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as exc:
+                print(f"  {path.name}:{n}: invalid JSON ({exc.msg}, column {exc.colno})")
+                totals["errors"] += 1
+                continue
+            v = parse_review(raw, exported.get(str(raw.get("code") or "").strip()))
+            if v.errors:
+                print(f"  {path.name}:{n} [{v.code}]: " + "; ".join(v.errors))
+                totals["errors"] += 1
+                continue
+            totals["ok"] += 1
+            verdicts.append(v)
+    if not args.apply:
+        print(json.dumps({"mode": "check", **totals}, ensure_ascii=False))
+        return 1 if totals["errors"] else 0
+    if actor is None:
+        raise SystemExit("NO_OPERATOR_USER")
+
+    from app.infrastructure.ai_solver import answer_schema_for
+    from app.modules.quality.public import run_gate
+    from app.modules.questions.public import apply_repaired_draft, keyed_options, load_published_fingerprints
+
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
+        nodes = await _nodes(s)
+        fingerprints = await load_published_fingerprints(s, tenant_id)
+        for v in verdicts:
+            row = (
+                await s.execute(
+                    text("SELECT q.id, v.id AS vid, v.stem_json, a.rationale_json FROM questions q "
+                         "JOIN LATERAL (SELECT * FROM question_versions v WHERE v.question_id = q.id "
+                         "              ORDER BY v.version_no DESC LIMIT 1) v ON true "
+                         "LEFT JOIN question_version_answers a ON a.question_version_id = v.id "
+                         "WHERE q.tenant_id = :t AND q.stable_code = :c AND q.publication_status = 'DRAFT'"),
+                    {"t": tenant_id, "c": v.code},
+                )
+            ).first()  # fmt: skip
+            if row is None:
+                print(f"  {v.code}: no longer a draft - skipped")
+                totals["skipped"] += 1
+                continue
+            if v.verdict == "SKIP":
+                totals["skipped"] += 1
+                continue
+            if v.verdict == "REJECT":
+                await s.execute(text("UPDATE questions SET publication_status = 'ARCHIVED' WHERE id = :id"),
+                                {"id": row.id})  # fmt: skip
+                totals["rejected"] += 1
+                continue
+            q = v.fixed
+            node = nodes.get(q.skill)
+            options = keyed_options(q.item_type, q.options)
+            rationale = {k: val for k, val in (row.rationale_json or {}).items()
+                         if k not in ("needs_review", "answer_conflict", "numeric_check")}  # fmt: skip
+            rationale.update({
+                "explanation_md": q.solution, "key_review": {"by": args.tool, "verdict": v.verdict, "note": v.note},
+                **({"numeric_expression": q.sympy} if q.sympy else {}),
+            })  # fmt: skip
+            await apply_repaired_draft(
+                s, question_id=row.id, version_id=row.vid, item_type=q.item_type,
+                primary_taxonomy_node_id=node.id if node is not None else None, difficulty_level=q.difficulty,
+                stem_json={**(row.stem_json or {}), "text": q.stem}, options=list(options),
+                answer_schema=answer_schema_for(q.item_type, q.answer, options=list(options)),
+                rationale_json=rationale, change_reason=f"reviewed by {args.tool}: {v.verdict} {v.note}"[:500],
+            )  # fmt: skip
+            outcome = await run_gate(
+                s, version_id=row.vid, approved_by=actor, published_fingerprints=fingerprints,
+                independent_expression=q.sympy, correlation_id=f"review-{v.code}",
+            )  # fmt: skip
+            if outcome.verdict == "PUBLISHED":
+                totals["published"] += 1
+            else:
+                totals["held_again"] += 1
+                print(f"  {v.code}: still {outcome.verdict} {','.join(outcome.codes)}")
+    print(json.dumps({"mode": "apply", **totals}, ensure_ascii=False))
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------------ status ---
 
 
@@ -997,6 +1206,14 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--todo", action="store_true", help="list the school papers of --exam-root not in the bank yet")
     pp.add_argument("--exam-root", default="EXAM25_MATH", help="with --todo: e.g. EXAM25_MATH, EXAM25_HIST")
     pp.add_argument("--limit", type=int, default=60, help="with --todo: papers listed")
+    rv = sub.add_parser("review", help="export held-back bank questions for review, or check / apply the verdicts")
+    rv.add_argument("--dir", default="authoring/review/out", help="the verdict files (exports go to ../in)")
+    rv.add_argument("--export", action="store_true", help="write a batch of held-back questions to review/in")
+    rv.add_argument("--limit", type=int, default=100, help="with --export: questions per batch")
+    rv.add_argument("--reason", help="with --export: only this gate code, e.g. KEY_NEEDS_REVIEW")
+    rv.add_argument("--apply", action="store_true", help="write the fixes and run the gate again")
+    rv.add_argument("--include-crawled", action="store_true", help="with --export: also CRW-* web-crawled drafts")
+    rv.add_argument("--tool", default="antigravity")
     st = sub.add_parser("status", help="how the authored content is doing (read-only)")
     st.add_argument("--days", type=int, default=30)
     st.add_argument("--show", type=int, default=15, help="held-back questions listed")
@@ -1007,13 +1224,13 @@ def main(argv: list[str] | None = None) -> int:
     rf.add_argument("--node", required=True, help="a bài or dạng code from the catalog")
     rf.add_argument("--samples", type=int, default=30)
     rf.add_argument("--out", default="authoring/reference")
-    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp, st):
+    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp, st, rv):
         q.add_argument("--tenant", default="h2edu-demo")
         q.add_argument("--operator-user-id")
     args = p.parse_args(argv)
     runner = {"catalog": run_catalog, "questions": run_questions, "lessons": run_lessons, "skills": run_skills,
               "papers": run_papers, "reference": run_reference,
-              "status": run_status}[args.cmd]  # fmt: skip
+              "status": run_status, "review": run_review}[args.cmd]  # fmt: skip
     return asyncio.run(runner(args))
 
 

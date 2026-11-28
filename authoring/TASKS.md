@@ -81,3 +81,47 @@ Không chạy --apply.
    - đề nào đã đủ câu để `--build`.
 4. Khi `status` báo "ready for --build", chạy `papers --dir authoring/papers/out --build` để ghép đề có tên.
 5. Ghi lại những điểm chưa đạt, rồi sửa `AGENTS.md` cho đợt sau.
+
+---
+
+# Đợt 2: hàng loạt (sau khi đợt 1 đạt)
+
+Gợi ý dùng hạn mức: hạn mức **Gemini** và hạn mức **Claude/GPT** trong Antigravity tính riêng. Chạy song song 3 cuộc trò chuyện để dùng hết cả hai.
+
+## A. Duyệt kho đang bị giữ (model: **Claude Opus 5.5**, tài khoản nào cũng được)
+```
+Đọc và làm theo authoring/review/AGENTS.md.
+Lặp lại cho đến khi hết hạn mức:
+1. .venv/Scripts/python scripts/authoring_import.py review --export --limit 80
+2. Duyệt từng câu trong lô mới nhất ở authoring/review/in/ (tự giải lại, mở link source nếu có hình), ghi authoring/review/out/<tên lô>.jsonl.
+3. .venv/Scripts/python scripts/authoring_import.py review --dir authoring/review/out — sửa đến khi hết lỗi.
+Báo lại sau mỗi lô: số OK / FIX / REJECT / SKIP và các lỗi chép hay gặp.
+Không chạy --apply.
+```
+
+## B. Chép đề + nhân bản (Pro #1, model: **Gemini 4 Hydrogen**)
+```
+Đọc và làm theo authoring/papers/AGENTS.md.
+Lặp lại cho đến khi hết hạn mức: lấy đề tiếp theo trong authoring/papers/todo_EXAM25_MATH.md (từ trên xuống, bỏ qua đề đã có file trong authoring/papers/out), chép đủ đề, mỗi câu 3 biến thể (đáp án A/B/C/D rải đều), kiểm tra bằng lệnh papers, sửa hết lỗi rồi sang đề sau.
+Khi hết Toán thì chạy papers --todo --exam-root EXAM25_PHYS (rồi EXAM25_HIST, EXAM25_BIO) và làm tiếp.
+Không chạy --apply hoặc --build.
+```
+
+## C. Bài giảng hàng loạt (Pro #2, model: **Gemini 4 Neon**)
+```
+Đọc và làm theo authoring/lessons/AGENTS.md.
+Viết bài giảng cho LẦN LƯỢT từng bài (mã dạng cX.bY) trong authoring/catalog/toan_12.md, rồi toan_11.md, toan_10.md:
+- với mỗi bài: chạy reference --node <mã bài>, xem các dạng và "Bài giảng đã có" (bỏ qua bài đã có), viết authoring/lessons/out/<id>.md (mỗi dạng: phương pháp + 2–3 ví dụ tăng dần độ khó có lời giải; sai lầm thường gặp; mẹo làm nhanh);
+- kiểm tra bằng lệnh lessons, sửa hết lỗi rồi sang bài sau.
+Khi xong Toán, làm tiếp vat_li_12, hoa_hoc_12 (sau khi dạng Hóa đã được nạp).
+Không chạy --apply.
+```
+
+## Bạn làm mỗi ngày
+```
+.venv/Scripts/python scripts/authoring_import.py review    --dir authoring/review/out    --apply   # áp kết luận duyệt -> xuất bản
+.venv/Scripts/python scripts/authoring_import.py papers    --dir authoring/papers/out    --apply
+.venv/Scripts/python scripts/authoring_import.py lessons   --dir authoring/lessons/out   --apply
+.venv/Scripts/python scripts/authoring_import.py status
+```
+Hoặc nhắn Claude Code "nạp đi" để làm tất cả và báo kết quả.
