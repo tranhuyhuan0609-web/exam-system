@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.third_party_scrub import strip_fake_image_links
 from app.infrastructure.ai_solver import (
     AiSolver,
     SolveRequest,
@@ -484,9 +485,10 @@ async def store_prepared(
     # What is stored is the model's reading of the printed question when it is complete (formulas as LaTeX), else the
     # text layer; the identity (dedup hash) stays that of the text layer, so the same file read again is the same
     # question.
-    stem = result.stem_latex or clean_transcription(source_stem)  # no `[[FIG_..]]` tags: figures are media
+    # no `[[FIG_..]]` tags and no made-up `![](https://…)` links: figures are media
+    stem = strip_fake_image_links(result.stem_latex) or clean_transcription(source_stem)
     option_texts = (
-        list(result.options_latex)
+        [strip_fake_image_links(t) or "" for t in result.options_latex]
         if len(result.options_latex) == len(source_options)
         else [clean_transcription(t) for t in source_options]
     )

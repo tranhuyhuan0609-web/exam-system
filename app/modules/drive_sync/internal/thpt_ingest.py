@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.third_party_scrub import scrub_options, scrub_third_party
 from app.infrastructure.ai_solver import (
     READ_BATCH,
     AiSolver,
@@ -48,8 +50,8 @@ from app.modules.drive_sync.internal.study_dang import (
     skill_children,
 )
 from app.modules.drive_sync.internal.thpt_manifest import (
+    ALL_DRIVE_ROOTS,
     ROOT_DRIVE_FOLDER_ID,
-    THPT_PRIORITY_ROOTS,
     DriveIngestUnit,
     MappedDriveTarget,
     SubjectRootSpec,
@@ -983,6 +985,14 @@ async def _prepare_unit(
                         updated.append(rq)
             raw_questions = updated
 
+    # H2Edu's bank keeps no third-party marks in learner-facing text (the source stays in the provenance).
+    raw_questions = [
+        dataclasses.replace(
+            rq, stem_text=scrub_third_party(rq.stem_text) or "", options=scrub_options(list(rq.options)),
+            source_solution=scrub_third_party(rq.source_solution),
+        )  # fmt: skip
+        for rq in raw_questions
+    ]
     scoped_hints, tax_id, curr_id = _resolve_target_ids(maps, target, filename=entry.name)
     should_solve_questions = bool(raw_questions) and (
         target.doc_role in ("QUESTIONS", "HYBRID", "ANSWER_KEY")
@@ -1113,9 +1123,9 @@ async def ingest_thpt_subject(
     deadline_monotonic: float | None = None,
 ) -> ThptIngestReport:
     """Walk one THPT subject folder tree on public Drive, plan deduplicated pairs, and ingest as DRAFT."""
-    if subject_key not in THPT_PRIORITY_ROOTS:
-        raise ValueError(f"Unknown subject_key {subject_key!r}; expected one of {tuple(THPT_PRIORITY_ROOTS)}")
-    spec: SubjectRootSpec = THPT_PRIORITY_ROOTS[subject_key]
+    if subject_key not in ALL_DRIVE_ROOTS:
+        raise ValueError(f"Unknown subject_key {subject_key!r}; expected one of {tuple(ALL_DRIVE_ROOTS)}")
+    spec: SubjectRootSpec = ALL_DRIVE_ROOTS[subject_key]
     client = PublicDriveClient(transport=transport)
     entries = await client.list_folder(
         spec.folder_id,
@@ -1146,7 +1156,11 @@ async def ingest_thpt_subject(
                     taxonomy_code_path=u.target.taxonomy_code_path,
                     difficulty_hint=u.target.difficulty_hint,
                     status="DRY_RUN",
-                    reason=u.target.doc_role,
+                    reason=(
+                        f"{u.target.doc_role} | {u.target.exam.source_class} | {u.target.exam.title}"
+                        if u.target.exam is not None
+                        else u.target.doc_role
+                    ),
                     companion_file_id=u.solution_companion.id if u.solution_companion else None,
                 )
                 for u in units
@@ -1204,7 +1218,11 @@ async def ingest_thpt_subject(
         target = unit.target
         ext = ".pdf" if mime == PDF_MIME else ".docx"
         slug = f"gdrive-{_slug(entry.name)}-{entry.id[:8].lower()}"
-        want_theory = _wants_theory(doc_role=target.doc_role, doc_text=doc_text, total_extracted=total_extracted)
+        exam = target.exam
+        doc_title = (exam.title if exam is not None else entry.name)[:255]
+        want_theory = exam is None and _wants_theory(
+            doc_role=target.doc_role, doc_text=doc_text, total_extracted=total_extracted
+        )
 
         created_q = 0
         dup_q = 0
@@ -1240,7 +1258,7 @@ async def ingest_thpt_subject(
                     job_type="DRIVE_SYNC",
                     source_id=source_id,
                     external_id=f"gdrive:{entry.id}",
-                    title=entry.name[:255],
+                    title=doc_title,
                 )
                 dv_id = registered.document_version.id
             except IngestionValidationError as exc:
@@ -1254,7 +1272,7 @@ async def ingest_thpt_subject(
                             job_type="DRIVE_SYNC",
                             source_id=source_id,
                             external_id=f"gdrive:{entry.id}",
-                            title=entry.name[:255],
+                            title=doc_title,
                         )
                         dv_id = registered.document_version.id
                     except IngestionValidationError as exc2:
@@ -1338,6 +1356,12 @@ async def ingest_thpt_subject(
                         "folder_path": entry.folder_path,
                         "taxonomy_code_path": target.taxonomy_code_path,
                         "label": pq.raw.source_label,
+                        **(
+                            {"exam_title": exam.title, "exam_slug": exam.slug, "exam_question_no": n,
+                             "source_class": exam.source_class}  # fmt: skip
+                            if exam is not None
+                            else {}
+                        ),
                     },
                 )
                 if res.ingested is None:
@@ -1358,6 +1382,11 @@ async def ingest_thpt_subject(
                     "stored_questions": already_done_count + created_q + dup_q,
                     "unresolved_questions": unresolved_q,
                     "drive_file_id": entry.id,
+                    **(
+                        {"exam": exam.as_metadata(), "subject_key": subject_key, "source_filename": entry.name}
+                        if exam is not None
+                        else {}
+                    ),
                 },
             )
 

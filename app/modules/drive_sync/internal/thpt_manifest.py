@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from app.modules.drive_sync.internal.exam_naming import ExamName, parse_exam_name
 from app.modules.drive_sync.internal.public_drive import DOC_MIME, DOCX_MIME, PDF_MIME, PublicDriveEntry
 
 ROOT_DRIVE_FOLDER_ID = "1kYsUS6BtdAH6TTcStJx5AJK4N5DTGJv4"
@@ -24,6 +25,11 @@ class SubjectRootSpec:
     subject_code: str
     taxonomy_root: str
     curriculum_version_code: str
+    # Exam-bank roots only (`THPT_EXAM_ROOTS`): every file is one paper, named by `exam_naming.parse_exam_name`.
+    exam_year: int | None = None
+    subject_label: str = ""
+    exam_default_kind: str = "THI_THU"
+    school_folder: bool = False  # the folder collects school / Sở papers, so a bare `Kẻ Sặt - Hải Dương` is one
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +44,7 @@ class MappedDriveTarget:
     variant_kind: str  # GV | DA | HDG | DE | HS | PLAIN
     skill_slug: str | None = None
     skill_code_path: str | None = None
+    exam: ExamName | None = None  # set for exam-bank roots: the paper's catalogue name and source class
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +107,133 @@ THPT_PRIORITY_ROOTS: dict[str, SubjectRootSpec] = {
     ),
 }
 
-_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+
+def _exam_root(
+    key: str, label: str, folder_id: str, subject: str, *, year: int, kind: str = "THI_THU", school: bool = False
+) -> SubjectRootSpec:
+    subject_code, subject_label, taxonomy_root, curriculum = _EXAM_SUBJECTS[subject]
+    return SubjectRootSpec(
+        key=key, label=label, folder_id=folder_id, subject_code=subject_code, taxonomy_root=taxonomy_root,
+        curriculum_version_code=curriculum, exam_year=year, subject_label=subject_label, exam_default_kind=kind,
+        school_folder=school,
+    )  # fmt: skip
+
+
+# subject -> (subject_code, label used in exam titles, grade-12 taxonomy root, KNTT curriculum version)
+_EXAM_SUBJECTS: dict[str, tuple[str, str, str, str]] = {
+    "MATH": ("MATH", "Toán", "k12.math.toan_12", "kntt-toan-12"),
+    "PHYS": ("PHYSICS", "Vật lí", "k12.physics.vat_li_12", "kntt-vat-li-12"),
+    "CHEM": ("CHEMISTRY", "Hóa học", "k12.chemistry.hoa_hoc_12", "kntt-hoa-hoc-12"),
+    "BIO": ("BIOLOGY", "Sinh học", "k12.biology.sinh_hoc_12", "kntt-sinh-hoc-12"),
+    "HIST": ("HIST", "Lịch sử", "k12.hist.lich_su_12", "kntt-lich-su-12"),
+    "ENG": ("ENG", "Tiếng Anh", "k12.eng.tieng_anh_12", "kntt-tieng-anh-12"),
+    "CIVIC": (
+        "CIVIC", "GDKT-PL", "k12.civic.giao_duc_kinh_te_va_phap_luat_12", "kntt-giao-duc-kinh-te-va-phap-luat-12"
+    ),  # fmt: skip
+    "INFO": ("INFO", "Tin học", "k12.info.tin_hoc_12", "kntt-tin-hoc-12"),
+}
+
+# Exam banks on the public THPT Drive (school-year 2024-25 and 2025-26 papers). Each file is one whole paper: its
+# questions go to the bank (filed by the AI under the grade-12 tree) and the paper itself is rebuilt as a named exam
+# by `scripts/build_drive_exams.py`. `school=True` folders hold school / Sở papers (public-eligible); the others are
+# teacher or channel review sets (internal material, re-branded before use).
+# Not covered yet: Địa lí 2025 (every paper is a .zip), Ngữ văn (essays), Công nghệ (no grade-12 taxonomy).
+THPT_EXAM_ROOTS: dict[str, SubjectRootSpec] = {
+    spec.key: spec
+    for spec in (
+        _exam_root("EXAM25_MATH", "Kho đề thi thử TN THPT 2025 – Toán", "1roK0y6vdGjQQhuawvz5RTq8wxcFZUUF-", "MATH",
+                   year=2025, school=True),
+        _exam_root("EXAM26_MATH", "Kho đề thi thử TN THPT 2026 – Toán", "1juMHbQJVPqqh2lmrbXoGBVCi3zLbocWS", "MATH",
+                   year=2026, school=True),
+        _exam_root("EXAM25_PHYS", "Đề trường, sở 2025 – Vật lí", "1mO1MNwr19Tytu5mgE-O_9Hjyv4dJtG35", "PHYS",
+                   year=2025, school=True),
+        _exam_root("EXAM25_PHYS_SETS", "Đề ôn THPTQG – Vật lí", "1JUPH4fE8diGyyGxqaiF0tFtTR0hCJzbk", "PHYS",
+                   year=2025, kind="ON_THI"),
+        _exam_root("EXAM25_CHEM", "Kho đề thi TN THPT – Hóa học", "105jWVBWSUOOQwl3xWTdL-7g1utv5rYxs", "CHEM",
+                   year=2025),
+        _exam_root("EXAM25_BIO", "Đề 2025 – Sinh học", "16GSEaH64-1sSSj_G5Hn52cvYJNL-89ly", "BIO",
+                   year=2025, school=True),
+        _exam_root("EXAM25_HIST", "Kho đề thi THPTQG 2025 – Lịch sử", "13czXhrCpvxmgIVr60q2gZWnnS6ZL4wc0", "HIST",
+                   year=2025, school=True),
+        _exam_root("EXAM26_HIST", "Kho đề thi THPTQG 2026 – Lịch sử", "1uzj7QhMxWbLZEdP3luEmuEih6v4CSWIK", "HIST",
+                   year=2026, school=True),
+        _exam_root("EXAM25_ENG", "Kho đề thi TN THPT – Tiếng Anh", "1iClXMZVoHSBQpEL2OE8xakEDk2kyweFf", "ENG",
+                   year=2025, kind="ON_THI"),
+        _exam_root("EXAM26_ENG", "Bộ đề trường, sở 2026 – Tiếng Anh", "1lgJ-KInVDEhrVM3t-mKkkcdB7ASGK-P8", "ENG",
+                   year=2026, school=True),
+        _exam_root("EXAM25_CIVIC", "Luyện đề trường, sở 2025 – GDKT-PL", "1hdExIrTRwnmgjq4rTJMn8z7e79nsxc6t", "CIVIC",
+                   year=2025, kind="ON_THI"),
+        _exam_root("EXAM26_CIVIC", "Luyện đề trường, sở 2026 – GDKT-PL", "1Jje9Q-ymh7Q-jtG7c8WmQ7-rHHNvmcOp", "CIVIC",
+                   year=2026, school=True),
+        _exam_root("EXAM25_INFO", "Kho đề thi tốt nghiệp – Tin học", "1G-zQHdXxBpntS0BVfgt_-Tt01pFmkX3c", "INFO",
+                   year=2025, kind="ON_THI"),
+    )  # fmt: skip
+}
+
+# Học sinh giỏi lớp 12 banks, kept for the planned HSG section (not ingested yet).
+THPT_HSG_FOLDERS: dict[str, str] = {
+    "MATH": "1G7eBNPs2RNTxR8REL0hk05S1KFd6qi7i",
+    "PHYS": "17GHBXQWuBhj6JSvTnvSbH0aEkz1MnIfo",
+    "BIO": "1PzSa7-2nB7mcdohJF8U1pY8lFhek1MLc",
+    "HIST": "1X7KhxXd9LPLN1A95RBykMXUOeWXvL6yP",
+    "GEO": "1jeE8GUf6Kzya_DyI06vP47idu6huYl0V",
+    "CIVIC": "1uSZf-1WW2HqXewAyl285O9yeC6I5XkoM",
+    "DUYEN_HAI_DBBB_2024": "1ViVX7t_AmWK6Q1USwfA7rciuHgZ0W5Jq",
+}
+
+_TOPIC_SUBJECTS: dict[str, tuple[str, str, str, str]] = {
+    # key -> (subject_code, label, taxonomy root without the grade, curriculum code without the grade)
+    "CHEM": ("CHEMISTRY", "Hóa học", "k12.chemistry.hoa_hoc", "kntt-hoa-hoc"),
+    "BIO": ("BIOLOGY", "Sinh học", "k12.biology.sinh_hoc", "kntt-sinh-hoc"),
+    "HIST": ("HIST", "Lịch sử", "k12.hist.lich_su", "kntt-lich-su"),
+    "GEO": ("GEO", "Địa lí", "k12.geo.dia_li", "kntt-dia-li"),
+    "CIVIC": ("CIVIC", "GDKT-PL", "k12.civic.giao_duc_kinh_te_va_phap_luat", "kntt-giao-duc-kinh-te-va-phap-luat"),
+    "INFO": ("INFO", "Tin học", "k12.info.tin_hoc", "kntt-tin-hoc"),
+    "ENG": ("ENG", "Tiếng Anh", "k12.eng.tieng_anh", "kntt-tieng-anh"),
+    "LIT": ("LIT", "Ngữ văn", "k12.lit.ngu_van", "kntt-ngu-van"),
+}
+# subject -> Drive folder per grade (10, 11, 12) under "1/2/3. Khối 1x - Chương trình mới"
+_TOPIC_FOLDERS: dict[str, dict[int, str]] = {
+    "CHEM": {10: "1C2bFF4coKOUHlLx_GdfU2qjMTFe1QGpm", 11: "1TRfj69VMoQs8dhZD7KbN58l4gpR1rmgo",
+             12: "1ln33OiloY0p8YXSZWhm71uekVt8ooS95"},
+    "BIO": {10: "1pgS4ZxDsUUTfPpyB4dF9cL_9BwlxUmWy", 11: "15p8u4P6wQpNkGIciPCkVMZ8xGKPAwmVG",
+            12: "1oHYfRNe4PU0154-OVu6S5XkiBhN0pPvx"},
+    "HIST": {10: "1Jq0qeJY1Frj12ntildNi-VRru0FT7sai", 11: "1YYYkrs6Nh1QYUktE5J4yghbREm_qF5IT",
+             12: "1HSw2xtRF8rlmj892BMVWNCtRGjdgeFow"},
+    "GEO": {10: "1ByLErmbn99W1QLxruAbltXNemujudhio", 11: "1iboC1jZgsh7RIRh-RAaw6cM_fh3QtqEa",
+            12: "1bq_vx3lOGuOvdB27AeqtQWXUMDYWLpYj"},
+    "CIVIC": {10: "1raM1Q0SUWb61iASyd67TIYl6_qRI4opX", 11: "1zm6McIOhiKc3GtHpDkDcW_cIjBnr5VNE",
+              12: "1cUXsDjpJtd2fWtTekchL7AEwrtUZPIst"},
+    "INFO": {11: "1satwqe9oYSnY-gQyis5nYphBLR3c2ue8", 12: "1ol0ct4PnvzGfnq5iRh8ClGYmROOyZTHK"},
+    "ENG": {10: "1QwsElQMsRpFv9ulhBJcn0lx5CSy7AAaz", 11: "1HHBPcsYF9xb-lW98fd9o2wAdtLHZNkwV",
+            12: "1yAZpwZNfF2_YHzYAPu32nXO48OrcCZqB"},
+    "LIT": {10: "1uyzU_RN2YP212vhLWPlK5o1LCWMDTx42", 11: "1TT7XqTw7gxr7Vxii2OgzvNkwK0yxmjGJ",
+            12: "1scT96J8FH9jFAI2eUSdfJgyPQ17AVpXe"},
+}  # fmt: skip
+
+# Topic roots of the other subjects: no keyword map yet, so a file lands on the grade's subject root and the AI picks
+# each question's lesson inside that grade (`_resolve_target_ids` scopes the hints to the whole grade tree).
+THPT_TOPIC_ROOTS: dict[str, SubjectRootSpec] = {
+    f"{key}_{grade}": SubjectRootSpec(
+        key=f"{key}_{grade}", label=f"{label} {grade} (CTM)", folder_id=folder_id, subject_code=code,
+        taxonomy_root=f"{tax}_{grade}", curriculum_version_code=f"{curr}-{grade}",
+    )  # fmt: skip
+    for key, (code, label, tax, curr) in _TOPIC_SUBJECTS.items()
+    for grade, folder_id in _TOPIC_FOLDERS[key].items()
+}
+
+ALL_DRIVE_ROOTS: dict[str, SubjectRootSpec] = {**THPT_PRIORITY_ROOTS, **THPT_TOPIC_ROOTS, **THPT_EXAM_ROOTS}
+
+# Folders an exam root owns: the topic roots (MATH_12, PHYS_12 walk them recursively) leave them alone, so a paper
+# is never ingested twice, once as loose questions and once as a named exam.
+_EXAM_FOLDER_MARKERS = ("kho de thi thptqg2025", "kho de thi thptqg2026", "bo de truong, so vat li 2025",
+                        "kho de thi thi thptqg vl12", "kho de thi tn thpt", "kho de thi tot nghiep",
+                        "/2025 sinh thpt", "bo de truong so nam 2026", "khoa luyen de truong, so")  # fmt: skip
+# Folders the topic roots of the other subjects never take: cross-subject contribution dumps, slide decks, essay
+# models and lesson plans (no questions to bank), and the old programme.
+_TOPIC_SKIP_MARKERS = ("dong gop", "giao an", "ppt", "chuong trinh cu", "admin up")
+
+_ROMAN ={"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
 
 
 def strip_accents_lower(text: str) -> str:
@@ -670,7 +803,14 @@ def classify_drive_item(
     filename: str,
     mime_type: str,
 ) -> MappedDriveTarget:
+    if spec.exam_year is not None:
+        return _classify_exam_item(spec, folder_path=folder_path, filename=filename, mime_type=mime_type)
     doc_role = _detect_doc_role(folder_path, filename, mime_type)
+    norm_folder = strip_accents_lower(folder_path)
+    if any(m in norm_folder for m in _EXAM_FOLDER_MARKERS):
+        doc_role = "SKIP"  # an exam root's folder: ingested as named papers (`THPT_EXAM_ROOTS`)
+    if spec.key in THPT_TOPIC_ROOTS and any(m in norm_folder for m in _TOPIC_SKIP_MARKERS):
+        doc_role = "SKIP"
     # Skip wrong-grade or non-Math cross-uploads sitting inside MATH_12 root
     norm_file = strip_accents_lower(filename)
     spaced_file = re.sub(r"[-_]+", " ", norm_file)
@@ -727,6 +867,30 @@ def classify_drive_item(
     )
 
 
+def _classify_exam_item(spec: SubjectRootSpec, *, folder_path: str, filename: str, mime_type: str) -> MappedDriveTarget:
+    """A file of an exam-bank root: one whole paper filed under the grade-12 tree (the AI picks each question's
+    lesson), grouped with its re-uploads and `_DE`/`_DA` companions by the paper's catalogue name."""
+    exam = (
+        parse_exam_name(
+            filename, subject_label=spec.subject_label, default_year=spec.exam_year or 2025,
+            default_kind=spec.exam_default_kind, folder_path=folder_path, school_folder=spec.school_folder,
+        )  # fmt: skip
+        if mime_type in (PDF_MIME, DOCX_MIME)
+        else None
+    )
+    return MappedDriveTarget(
+        subject_key=spec.key,
+        taxonomy_code_path=spec.taxonomy_root,
+        curriculum_version_code=spec.curriculum_version_code,
+        curriculum_node_code=None,
+        difficulty_hint=None,
+        doc_role="QUESTIONS" if exam is not None else "SKIP",
+        canonical_group=exam.group_key if exam is not None else normalize_group_key(filename),
+        variant_kind=_detect_variant(filename),
+        exam=exam,
+    )
+
+
 def _logical_folder_scope(folder_path: str) -> str:
     """Collapse sibling format folders like `.../FILE PDF CHO HS` and `.../FILE WORD CHO GV` into one group."""
     last = folder_path.rstrip("/").rsplit("/", 1)[-1]
@@ -734,6 +898,15 @@ def _logical_folder_scope(folder_path: str) -> str:
     if re.fullmatch(r"(file|ban)\s+(pdf|word)(\s+cho)?(\s+(hs|gv))?", norm_last):
         return folder_path.rstrip("/").rsplit("/", 1)[0] or "/"
     return folder_path
+
+
+# Subjects whose papers are mostly prose: their Word files are read from the text layer, no Vision call needed.
+TEXT_SUBJECT_CODES = frozenset({"HIST", "GEO", "CIVIC", "ENG", "LIT", "BIOLOGY", "INFO"})
+
+
+def _format_rank(spec: SubjectRootSpec, mime_type: str) -> int:
+    preferred = DOCX_MIME if spec.subject_code in TEXT_SUBJECT_CODES else PDF_MIME
+    return 0 if mime_type == preferred else 1
 
 
 def plan_ingest_units(
@@ -773,11 +946,12 @@ def plan_ingest_units(
         def _pick_best(
             cands: list[tuple[PublicDriveEntry, MappedDriveTarget]],
         ) -> tuple[PublicDriveEntry, MappedDriveTarget]:
-            # Prefer PDF over DOCX for identical content (faster, exact Vision reading on MathType).
+            # Formula subjects: PDF over DOCX for identical content (exact Vision reading of MathType). Text subjects:
+            # DOCX, whose text layer is read without any AI call.
             return min(
                 cands,
                 key=lambda pair: (
-                    0 if pair[0].mime_type == PDF_MIME else 1,
+                    _format_rank(spec, pair[0].mime_type),
                     0 if pair[1].variant_kind == "GV" else 1,
                     pair[0].name,
                 ),
@@ -796,7 +970,7 @@ def plan_ingest_units(
                     answers,
                     key=lambda pair: (
                         0 if "-tn" in pair[0].name.lower() else 1,
-                        0 if pair[0].mime_type == PDF_MIME else 1,
+                        _format_rank(spec, pair[0].mime_type),
                         pair[0].name,
                     ),
                 )
@@ -812,6 +986,11 @@ def plan_ingest_units(
 
     # Prioritize specific lesson/chapter modules & PDFs before bulky root mock-exam dumps.
     def _unit_rank(u: DriveIngestUnit) -> tuple[int, int, int, str, str]:
+        if (exam := u.target.exam) is not None:
+            # exam banks: whole school / Sở papers first, then review papers, many-paper files last
+            exam_rank = 0 if exam.public_eligible else (1 if exam.single_paper else 2)
+            return (exam_rank, 0 if u.solution_companion else 1, _format_rank(spec, u.primary.mime_type),
+                    exam.slug, u.primary.name)  # fmt: skip
         role_rank = {"HYBRID": 0, "THEORY": 1, "QUESTIONS": 2, "ANSWER_KEY": 3}.get(u.target.doc_role, 9)
         code = u.target.curriculum_node_code or ""
         specificity = 0 if ".b" in code else (1 if code else 2)

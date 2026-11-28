@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         fetch_and_ingest_folder,
     )
     from app.modules.drive_sync.internal.content_backfill import BackfillReport, backfill_content_by_dang
+    from app.modules.drive_sync.internal.exam_naming import ExamName
     from app.modules.drive_sync.internal.public_drive import PublicDriveClient, PublicDriveEntry
     from app.modules.drive_sync.internal.service import (
         ALLOWED_DRIVE_SCOPES,
@@ -46,7 +47,11 @@ if TYPE_CHECKING:
         ingest_thpt_subject,
     )
     from app.modules.drive_sync.internal.thpt_manifest import (
+        ALL_DRIVE_ROOTS,
+        THPT_EXAM_ROOTS,
+        THPT_HSG_FOLDERS,
         THPT_PRIORITY_ROOTS,
+        THPT_TOPIC_ROOTS,
         DriveIngestUnit,
         MappedDriveTarget,
         SubjectRootSpec,
@@ -78,9 +83,14 @@ _SERVICE_EXPORTS = frozenset(
 _AUTO_INGEST_EXPORTS = frozenset({"DriveFileOutcome", "DriveIngestResult", "fetch_and_ingest_folder"})
 _CONTENT_BACKFILL_EXPORTS = frozenset({"BackfillReport", "backfill_content_by_dang"})
 _PUBLIC_DRIVE_EXPORTS = frozenset({"PublicDriveClient", "PublicDriveEntry"})
+_EXAM_NAMING_EXPORTS = frozenset({"ExamName", "parse_exam_name"})
 _THPT_MANIFEST_EXPORTS = frozenset(
     {
+        "ALL_DRIVE_ROOTS",
+        "THPT_EXAM_ROOTS",
+        "THPT_HSG_FOLDERS",
         "THPT_PRIORITY_ROOTS",
+        "THPT_TOPIC_ROOTS",
         "DriveIngestUnit",
         "MappedDriveTarget",
         "SubjectRootSpec",
@@ -105,6 +115,10 @@ def __getattr__(name: str) -> Any:
         return value
     if name in _PUBLIC_DRIVE_EXPORTS:
         value = getattr(importlib.import_module("app.modules.drive_sync.internal.public_drive"), name)
+        globals()[name] = value
+        return value
+    if name in _EXAM_NAMING_EXPORTS:
+        value = getattr(importlib.import_module("app.modules.drive_sync.internal.exam_naming"), name)
         globals()[name] = value
         return value
     if name in _THPT_MANIFEST_EXPORTS:
@@ -144,7 +158,12 @@ __all__ = [
     "PublicDriveEntry",
     "SafeArchivePolicy",
     "SubjectRootSpec",
+    "ALL_DRIVE_ROOTS",
+    "ExamName",
+    "THPT_EXAM_ROOTS",
+    "THPT_HSG_FOLDERS",
     "THPT_PRIORITY_ROOTS",
+    "THPT_TOPIC_ROOTS",
     "ThptIngestReport",
     "ThptUnitOutcome",
     "backfill_content_by_dang",

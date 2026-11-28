@@ -430,7 +430,10 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
     from app.config import get_settings
     from app.infrastructure.ai_solver import AiSolver
     from app.modules.drive_sync.public import (
+        ALL_DRIVE_ROOTS,
+        THPT_EXAM_ROOTS,
         THPT_PRIORITY_ROOTS,
+        THPT_TOPIC_ROOTS,
         backfill_content_by_dang,
         ingest_thpt_subject,
     )
@@ -457,10 +460,12 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
     t0 = time.monotonic()
     tenant_id = args.tenant_id
     operator_id = args.operator_user_id
-    req_subjects = [s.strip().upper() for s in args.subjects.split(",") if s.strip()]
-    bad = [s for s in req_subjects if s not in THPT_PRIORITY_ROOTS]
+    groups = {"ALL_EXAMS": list(THPT_EXAM_ROOTS), "ALL_TOPICS": [*THPT_PRIORITY_ROOTS, *THPT_TOPIC_ROOTS]}
+    asked = [s.strip().upper() for s in args.subjects.split(",") if s.strip()]
+    req_subjects = [k for s in asked for k in groups.get(s, [s])]  # ALL_EXAMS / ALL_TOPICS expand to their roots
+    bad = [s for s in req_subjects if s not in ALL_DRIVE_ROOTS]
     if bad or not req_subjects:
-        raise ValueError(f"Invalid --subjects {bad or args.subjects!r}; valid: {tuple(THPT_PRIORITY_ROOTS)}")
+        raise ValueError(f"Invalid --subjects {bad or args.subjects!r}; valid: {tuple(ALL_DRIVE_ROOTS)}")
 
     state = load_harvest_state(args.state_file)
     run_order = ordered_subjects(req_subjects, state.get("next_subject"))

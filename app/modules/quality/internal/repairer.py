@@ -68,10 +68,13 @@ _FAKE_IMG_NOTE_RE: Final = re.compile(
     r"\n*\s*(?:\[IMG#\d+\]|\((?:Ảnh|Hình\s+ảnh)\s+bảng[^)]*\))\s*\n*",
     re.IGNORECASE,
 )
+# also the `$...$` a model sometimes wraps around it (`$![](https://…)$`), else two stray `$` lines are left
 _EXTERNAL_MD_IMG_RE: Final = re.compile(
-    r"\n*!\[[^\]]*\]\(https?://[^)]+\)\n*",
+    r"\n*\$?\s*!\[[^\]]*\]\(\s*(?:https?:)?//[^)]+\)\s*\$?\n*",
     re.IGNORECASE,
 )
+# a line holding nothing but `$` / `$$`: what an older cut of the pattern above left behind
+_LONE_DOLLAR_LINE_RE: Final = re.compile(r"(?m)^[ \t]*\${1,2}[ \t]*$\n?")
 _SINGLE_PIPE_LINE_RE: Final = re.compile(r"(?m)^\|([^|\n]+(?:\|[^|\n]+){2,})\|\s*$")
 _MD_TABLE_SEP_RE: Final = re.compile(r"\|?\s*:?-{2,}:?\s*\|")
 _PIPE_LINE_RE: Final = re.compile(r"(?m)^[^\n]*\|[^\n]*\|[^\n]*$")
@@ -254,6 +257,7 @@ def clean_stem_text(raw: str) -> str:
     text = _LEAK_TAIL_RE.sub("", text)
     text = _LEADING_LABEL_RE.sub("", text.strip())
     text, _ = strip_stem_noise(text)
+    text = _LONE_DOLLAR_LINE_RE.sub("", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 

@@ -55,7 +55,10 @@ from app.modules.curriculum.public import (
 )
 from app.modules.dedup.public import match_question_candidate
 from app.modules.drive_sync.public import (
+    ALL_DRIVE_ROOTS,
+    THPT_EXAM_ROOTS,
     THPT_PRIORITY_ROOTS,
+    THPT_TOPIC_ROOTS,
     fetch_and_ingest_folder,
     ingest_thpt_subject,
 )
@@ -162,6 +165,12 @@ DEFAULT_PILOT_TENANT = "h2edu-demo"
 NIGHTLY_STEPS = ("drive", "crawl", "dedup")
 DEFAULT_LIMIT = 50
 _SECRET_IN_TEXT = re.compile(r"(?i)\b(key|token|api_key|apikey|access_token|authorization)=([^&\s'\"]+)")
+
+
+def lite_first(models: str) -> str:
+    """`a,b-lite,c` -> `b-lite,a,c`: the Flash-Lite models first, the rest in their configured order."""
+    names = [m.strip() for m in models.split(",") if m.strip()]
+    return ",".join(sorted(names, key=lambda m: 0 if "lite" in m.lower() else 1))
 
 
 def _solver() -> AiSolver:
@@ -510,7 +519,8 @@ def _add_ops_parsers(sub: Any) -> None:
     t.add_argument(
         "--subjects",
         default=",".join(THPT_PRIORITY_ROOTS),
-        help="comma list of: " + ", ".join(THPT_PRIORITY_ROOTS),
+        help="comma list of topic roots: " + ", ".join([*THPT_PRIORITY_ROOTS, *THPT_TOPIC_ROOTS])
+        + "; or exam banks (named papers): " + ", ".join(THPT_EXAM_ROOTS) + "; or ALL_EXAMS / ALL_TOPICS",
     )
     t.add_argument("--tenant", default=DEFAULT_PILOT_TENANT)
     t.add_argument("--apply", action="store_true", help="write to the database (default: dry-run)")
@@ -520,6 +530,10 @@ def _add_ops_parsers(sub: Any) -> None:
     t.add_argument("--max-depth", type=int, default=6, help="Drive folder recursion depth (default: 6)")
     t.add_argument("--doc-roles", help="optional comma filter: THEORY,QUESTIONS,HYBRID,ANSWER_KEY")
     t.add_argument("--stop-on-429", action="store_true", help="stop a subject early if 2 consecutive files fail all AI")
+    t.add_argument(
+        "--lite-first", action="store_true",
+        help="bulk runs: try the cheaper Flash-Lite Gemini models before the others (higher free quota, lower price)",
+    )  # fmt: skip
     t.add_argument("--notify-telegram", action="store_true", help="send summary report via Telegram Bot API")
     t.add_argument("--operator-user-id", type=uuid.UUID)
     t.add_argument("--json-out")
@@ -1050,7 +1064,10 @@ def _run_ops(args: argparse.Namespace) -> int:
                     print(f"Error: NO_SUCH_TENANT: {args.tenant!r}", file=sys.stderr)
                     return 2
                 subjects = [s.strip().upper() for s in args.subjects.split(",") if s.strip()]
-                if bad := [s for s in subjects if s not in THPT_PRIORITY_ROOTS] or not subjects:
+                groups = {"ALL_EXAMS": list(THPT_EXAM_ROOTS), "ALL_TOPICS": [*THPT_PRIORITY_ROOTS, *THPT_TOPIC_ROOTS]}
+                subjects = [k for s in subjects for k in groups.get(s, [s])]
+                known = set(ALL_DRIVE_ROOTS)
+                if bad := [s for s in subjects if s not in known] or not subjects:
                     print(f"Error: invalid --subjects {bad or args.subjects!r}", file=sys.stderr)
                     return 2
                 roles = [r.strip().upper() for r in args.doc_roles.split(",") if r.strip()] if args.doc_roles else None
@@ -1058,7 +1075,13 @@ def _run_ops(args: argparse.Namespace) -> int:
                 if operator is None:
                     print(f"Error: NO_OPERATOR_USER in tenant {args.tenant!r}", file=sys.stderr)
                     return 2
-                solver = AiSolver(numeric_checker=default_numeric_checker())
+                settings = get_settings()
+                if args.lite_first:
+                    settings = settings.model_copy(update={
+                        "gemini_models": lite_first(settings.gemini_models),
+                        "gemini_extract_models": lite_first(settings.gemini_extract_models),
+                    })  # fmt: skip
+                solver = AiSolver(settings, numeric_checker=default_numeric_checker())
                 summary: dict[str, Any] = {
                     "mode": "apply" if args.apply else "dry-run",
                     "tenant": args.tenant,
