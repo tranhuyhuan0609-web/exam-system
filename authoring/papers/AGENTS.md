@@ -1,5 +1,7 @@
 # Chép đề trường/sở và nhân bản câu hỏi (tài khoản Pro #1)
 
+> **Phạm vi được phép:** chỉ tạo hoặc sửa file trong `authoring/questions/out/`, `authoring/papers/out/`, `authoring/lessons/out/` và `authoring/skills/out/`. **Không sửa bất kỳ file nào khác** của repo (code, giao diện, cấu hình, tài liệu), không chạy `git commit` hoặc `git push`, và không cài thêm thư viện. Thấy lỗi ở chỗ khác thì chỉ báo lại.
+
 Mục tiêu: **làm dày ngân hàng thật nhanh nhưng vẫn chất lượng**. Mỗi đề thi thử của trường/sở mang lại:
 1. **Bản gốc của đề**, chép đúng từng câu. Hệ thống ghép lại thành đề có tên cho học sinh luyện đúng đề thật.
 2. **Nhiều câu mới nhân bản từ mỗi câu gốc**: đổi lời, đổi số liệu, đổi cách hỏi, nâng độ khó, chuyển sang Đúng/Sai hoặc Trả lời ngắn. Các câu này vào ngân hàng thành câu riêng.

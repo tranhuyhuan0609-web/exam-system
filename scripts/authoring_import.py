@@ -654,6 +654,78 @@ async def run_papers(args: argparse.Namespace) -> int:
     return 1 if totals["errors"] and not (args.apply or args.build) else 0
 
 
+# ------------------------------------------------------------------------------------------------------ status ---
+
+
+async def run_status(args: argparse.Namespace) -> int:
+    """How the authored content is doing: questions by source and pipeline state, why the gate held some back,
+    variants by kind, lessons, and the papers ready to build. Read-only."""
+    from collections import Counter
+
+    from sqlalchemy import text
+
+    from app.platform.tenancy import tenant_transaction
+
+    tenant_id, _ = await _context(args.tenant, None)
+    async with tenant_transaction(tenant_id) as s:
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT q.id, q.stable_code, q.publication_status AS pub, q.verification_status AS ver, "
+                    "  q.item_type, q.difficulty_level AS lvl, q.created_at "
+                    "FROM questions q WHERE q.tenant_id = :t AND q.stable_code LIKE 'AUTH-%' "
+                    "AND q.created_at >= now() - make_interval(days => :d) AND q.stable_code NOT LIKE '%EXAMPLE%'"
+                ),
+                {"t": tenant_id, "d": args.days},
+            )
+        ).all()
+        held = (
+            await s.execute(
+                text(
+                    "SELECT aggregate_id, payload_json->'reason_codes' AS codes FROM outbox_events "
+                    "WHERE tenant_id = :t AND event_type IN ('question.quarantined', 'question.review.required') "
+                    "AND aggregate_id = ANY(:ids)"
+                ),
+                {"t": tenant_id, "ids": [r.id for r in rows]},
+            )
+        ).all() if rows else []
+        lessons = (
+            await s.execute(
+                text("SELECT publication_status, count(*) FROM content_items WHERE tenant_id = :t "
+                     "AND slug LIKE 'auth-%' AND slug NOT LIKE '%example%' GROUP BY 1"),  # fmt: skip
+                {"t": tenant_id},
+            )
+        ).all()
+    def source(code: str) -> str:
+        return "paper" if code.startswith("AUTH-P-") else "variant" if code.startswith("AUTH-V-") else "authored"
+
+    by_source: dict[str, Counter[str]] = {}
+    for r in rows:
+        by_source.setdefault(source(r.stable_code), Counter())[f"{r.pub}/{r.ver}"] += 1
+    codes = Counter(str(c) for h in held for c in (h.codes or ()))
+    held_codes = {h.aggregate_id: list(h.codes or ()) for h in held}
+    papers = Counter(r.stable_code.split("-Q")[0] for r in rows if r.stable_code.startswith("AUTH-P-"))
+    ready = Counter(
+        r.stable_code.split("-Q")[0] for r in rows
+        if r.stable_code.startswith("AUTH-P-") and r.pub == "PUBLISHED" and r.ver == "VERIFIED"
+    )  # fmt: skip
+    print(f"Authored content, last {args.days} days ({args.tenant}): {len(rows)} questions")
+    for src, c in sorted(by_source.items()):
+        total = sum(c.values())
+        published = sum(n for k, n in c.items() if k.startswith("PUBLISHED"))
+        print(f"  {src:9} {total:5}  published {published} ({published * 100 // max(total, 1)}%)  {dict(c)}")
+    print("  levels:", dict(Counter(r.lvl for r in rows)), " types:", dict(Counter(r.item_type for r in rows)))
+    if codes:
+        print("  held back by the gate:", dict(codes.most_common()))
+        for r in [r for r in rows if r.id in held_codes][: args.show]:
+            print(f"    {r.stable_code}: {', '.join(map(str, held_codes[r.id]))}")
+    for code, n in sorted(papers.items()):
+        print(f"  paper {code[7:]}: {ready.get(code, 0)}/{n} published" + ("  -> ready for --build"
+              if ready.get(code, 0) >= 0.9 * n else ""))  # fmt: skip
+    print("  lessons:", {str(k): v for k, v in lessons} or "none")
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------------ skills ---
 
 
@@ -903,6 +975,9 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--todo", action="store_true", help="list the school papers of --exam-root not in the bank yet")
     pp.add_argument("--exam-root", default="EXAM25_MATH", help="with --todo: e.g. EXAM25_MATH, EXAM25_HIST")
     pp.add_argument("--limit", type=int, default=60, help="with --todo: papers listed")
+    st = sub.add_parser("status", help="how the authored content is doing (read-only)")
+    st.add_argument("--days", type=int, default=30)
+    st.add_argument("--show", type=int, default=15, help="held-back questions listed")
     sk = sub.add_parser("skills", help="check (and with --apply create) the dạng proposed for a bài")
     sk.add_argument("--dir", default="authoring/skills/out")
     sk.add_argument("--apply", action="store_true", help="create the SKILL nodes (default: check only)")
@@ -910,12 +985,13 @@ def main(argv: list[str] | None = None) -> int:
     rf.add_argument("--node", required=True, help="a bài or dạng code from the catalog")
     rf.add_argument("--samples", type=int, default=30)
     rf.add_argument("--out", default="authoring/reference")
-    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp):
+    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp, st):
         q.add_argument("--tenant", default="h2edu-demo")
         q.add_argument("--operator-user-id")
     args = p.parse_args(argv)
     runner = {"catalog": run_catalog, "questions": run_questions, "lessons": run_lessons, "skills": run_skills,
-              "papers": run_papers, "reference": run_reference}[args.cmd]  # fmt: skip
+              "papers": run_papers, "reference": run_reference,
+              "status": run_status}[args.cmd]  # fmt: skip
     return asyncio.run(runner(args))
 
 

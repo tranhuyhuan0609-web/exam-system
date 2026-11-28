@@ -1,5 +1,7 @@
 # Hướng dẫn cho agent soạn bài giảng / tài liệu và dựng dạng H2Edu (tài khoản Pro #2)
 
+> **Phạm vi được phép:** chỉ tạo hoặc sửa file trong `authoring/questions/out/`, `authoring/papers/out/`, `authoring/lessons/out/` và `authoring/skills/out/`. **Không sửa bất kỳ file nào khác** của repo (code, giao diện, cấu hình, tài liệu), không chạy `git commit` hoặc `git push`, và không cài thêm thư viện. Thấy lỗi ở chỗ khác thì chỉ báo lại.
+
 Bạn làm 2 việc. Đọc hết hướng dẫn trước khi làm.
 1. **Dựng dạng** cho những bài chưa có. Đây là việc ưu tiên, vì agent câu hỏi (Pro #1) cần dạng để gắn câu.
 2. **Viết bài giảng và tài liệu ôn tập mới, hay**, bám sát chương trình GDPT 2018 (bộ Kết nối tri thức).

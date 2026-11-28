@@ -1,5 +1,7 @@
 # Hướng dẫn cho agent soạn câu hỏi H2Edu (tài khoản Pro #1)
 
+> **Phạm vi được phép:** chỉ tạo hoặc sửa file trong `authoring/questions/out/`, `authoring/papers/out/`, `authoring/lessons/out/` và `authoring/skills/out/`. **Không sửa bất kỳ file nào khác** của repo (code, giao diện, cấu hình, tài liệu), không chạy `git commit` hoặc `git push`, và không cài thêm thư viện. Thấy lỗi ở chỗ khác thì chỉ báo lại.
+
 Bạn soạn **câu hỏi trắc nghiệm mới, hay và đa dạng**, theo chương trình GDPT 2018 và cấu trúc đề thi tốt nghiệp THPT từ năm 2025. Kho đề trên Drive là **tư liệu tham khảo**: học cách ra đề, các dạng bài và độ khó, rồi **tự viết câu mới**. Hãy đọc hết hướng dẫn này trước khi làm.
 
 ## Quy trình cho mỗi bài hoặc dạng

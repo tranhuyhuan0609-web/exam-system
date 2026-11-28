@@ -70,5 +70,14 @@ Không chạy --apply.
    python scripts/authoring_import.py questions --dir authoring/questions/out --apply
    python scripts/authoring_import.py lessons   --dir authoring/lessons/out   --apply
    ```
-3. Sau 1–2 ngày, khi Flow 3 đã xuất bản các câu, chạy `papers --dir authoring/papers/out --build` để ghép đề có tên.
-4. Ghi lại những điểm chưa đạt, rồi sửa `AGENTS.md` cho đợt sau.
+3. Theo dõi hằng ngày:
+   ```
+   python scripts/authoring_import.py status
+   ```
+   Lệnh cho biết:
+   - mỗi nguồn (chép đề / biến thể / tự soạn) có bao nhiêu câu, bao nhiêu % đã xuất bản;
+   - mức độ và loại câu;
+   - **lý do gác cổng giữ lại** những câu chưa đạt, kèm mã câu;
+   - đề nào đã đủ câu để `--build`.
+4. Khi `status` báo "ready for --build", chạy `papers --dir authoring/papers/out --build` để ghép đề có tên.
+5. Ghi lại những điểm chưa đạt, rồi sửa `AGENTS.md` cho đợt sau.
