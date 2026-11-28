@@ -30,7 +30,16 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="vi" className={`${plusJakartaSans.variable} ${beVietnamPro.variable}`}>
+    <html lang="vi" className={`${plusJakartaSans.variable} ${beVietnamPro.variable}`} suppressHydrationWarning>
+      <head>
+        {/* the saved theme before the first paint (no light flash in dark mode); ThemeToggleButton keeps it in sync */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{var t=localStorage.getItem('h2edu_theme');if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}",
+          }}
+        />
+      </head>
       <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased">{children}</body>
     </html>
   );

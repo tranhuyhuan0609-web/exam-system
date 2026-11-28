@@ -31,7 +31,13 @@ export function ThemeToggleButton({ className = "" }: { className?: string }) {
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
-    const isDark = safeGetTheme() === "dark";
+    const saved = safeGetTheme();
+    // no choice saved yet: follow the system preference (the same rule as the pre-paint script in app/layout.tsx)
+    const prefersDark =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)").matches
+        : false;
+    const isDark = saved ? saved === "dark" : prefersDark;
     setDark(isDark);
     if (typeof document !== "undefined") {
       document.documentElement.classList.toggle("dark", isDark);
@@ -54,9 +60,9 @@ export function ThemeToggleButton({ className = "" }: { className?: string }) {
       onClick={toggle}
       aria-label={dark ? "Chuyển sang chế độ sáng" : "Chuyển sang chế độ tối"}
       title={dark ? "Chế độ Sáng" : "Chế độ Tối"}
-      className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition hover:border-blue-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-amber-300 dark:hover:bg-slate-700 ${className}`}
+      className={`btn-icon ${className}`}
     >
-      {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      {dark ? <Sun className="h-5 w-5 text-amber-300" /> : <Moon className="h-5 w-5" />}
     </button>
   );
 }
