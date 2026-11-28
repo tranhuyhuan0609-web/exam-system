@@ -57,6 +57,22 @@ def _fold(text: str) -> str:
     return "".join(c for c in plain if unicodedata.category(c) != "Mn").lower().strip()
 
 
+MAX_FIGURES = 4
+FIGURE_RE = re.compile(r"media/[\w.-]+\.(?:png|jpe?g)", re.I)
+PAPER_SRC = Path(__file__).resolve().parents[1] / "authoring" / "papers" / "src"
+
+
+def figure_png(drive_file_id: str, rel: str) -> bytes:
+    """A picture of the paper's src folder as PNG bytes (JPEGs are converted; the asset store keeps PNG)."""
+    import pymupdf
+
+    path = PAPER_SRC / drive_file_id / rel
+    pix = pymupdf.Pixmap(str(path))
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
+    return pix.tobytes("png")
+
+
 def _clean(text: str) -> str:
     return scrub_third_party(strip_fake_image_links(text or "")) or ""
 
@@ -75,6 +91,7 @@ class AuthoredQuestion:
     inspired_by: str | None = None  # the reference it was modelled on (a Drive file / bank question): derivative
     variant_of: str | None = None  # the stable code of the bank question this one was derived from
     variant_kind: str | None = None  # one of VARIANT_KINDS
+    figures: list[str] = field(default_factory=list)  # pictures shown with the stem: paths in the paper's src folder
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -99,7 +116,13 @@ def parse_question(raw: dict[str, Any]) -> AuthoredQuestion:
         if raw.get("inspired_by") else None,
         variant_of=str(raw.get("variant_of") or "").strip() or None,
         variant_kind=str(raw.get("variant_kind") or "").strip().upper() or None,
+        figures=[str(f).strip().replace("\\", "/") for f in (raw.get("figures") or []) if str(f).strip()],
     )  # fmt: skip
+    if len(q.figures) > MAX_FIGURES:
+        q.errors.append(f"figures: at most {MAX_FIGURES} pictures")
+    for f in q.figures:
+        if not FIGURE_RE.fullmatch(f):
+            q.errors.append(f"figures: {f!r} must be media/<file>.png|jpg|jpeg from the paper's src folder")
     if (q.variant_of or q.variant_kind) and q.variant_kind not in VARIANT_KINDS:
         q.errors.append(f"variant_kind: one of {', '.join(VARIANT_KINDS)}")
     if not ID_RE.fullmatch(q.id):
@@ -430,6 +453,12 @@ class TranscribedPaper:
         return f"AUTH-V-{self.drive_file_id}-Q{number:03d}-V{k}"
 
 
+def _missing_figures(drive_file_id: str, figures: list[str]) -> list[str]:
+    folder = PAPER_SRC / drive_file_id
+    return [f"figures: {f} not found in authoring/papers/src/{drive_file_id}/" for f in figures
+            if FIGURE_RE.fullmatch(f) and not (folder / f).is_file()]  # fmt: skip
+
+
 def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
     """A school / Sở / Bộ paper transcribed in full from the Drive: its file, its exam bank and every question in
     the printed order (each one checked like an authored question)."""
@@ -472,6 +501,7 @@ def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
             continue
         seen.add(number)
         q = parse_question({**item, "id": f"paper-q{number:03d}"})
+        q.errors += _missing_figures(paper.drive_file_id, q.figures)
         if q.errors:
             paper.errors.append(f"Câu {number}: " + "; ".join(q.errors))
         paper.questions.append((number, q))
@@ -479,6 +509,7 @@ def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
             var = var if isinstance(var, dict) else {}
             v = parse_question({"skill": q.skill, **var, "id": f"paper-q{number:03d}-v{k}",
                                 "variant_of": f"Câu {number}", "variant_kind": var.get("kind")})  # fmt: skip
+            v.errors += _missing_figures(paper.drive_file_id, v.figures)
             if _fold(v.stem) == _fold(q.stem):
                 v.errors.append("same stem as the source question")
             if v.errors:
@@ -573,12 +604,24 @@ async def run_papers_todo(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _store_figures(session: Any, tenant_id: uuid.UUID, drive_file_id: str, figures: list[str]) -> list[Any]:
+    """The question's pictures as tenant-private FIGURE_CROP assets (the same picture twice is one asset)."""
+    if not figures:
+        return []
+    from app.modules.questions.public import store_figure_assets
+
+    pngs = [figure_png(drive_file_id, f) for f in figures]
+    return await store_figure_assets(
+        session, tenant_id=tenant_id, pngs=pngs, correlation_id=f"authoring-paper-{drive_file_id}"
+    )
+
+
 async def run_papers(args: argparse.Namespace) -> int:
     """Store transcribed papers (their questions, DRAFT, ALLOWED_DERIVATIVE: school papers are cleared for the
     public catalogue) or, with --build, rebuild each paper whose questions Flow 3 published as a named exam."""
     from sqlalchemy import text
 
-    from app.modules.questions.public import OptionInput, ingest_question, keyed_options
+    from app.modules.questions.public import OptionInput, ingest_question, keyed_options, media_for
     from app.platform.tenancy import DbRole, tenant_transaction
 
     files = _files(args, "*.json")
@@ -637,9 +680,11 @@ async def run_papers(args: argparse.Namespace) -> int:
                         "drive_file_id": paper.drive_file_id, "exam": paper.exam.as_metadata(),
                         "exam_question_no": number, **({"numeric_expression": q.sympy} if q.sympy else {}),
                     }  # fmt: skip
+                    figure_ids = await _store_figures(s, tenant_id, paper.drive_file_id, q.figures)
                     ingested = await ingest_question(
                         s, tenant_id=tenant_id, created_by=actor, stable_code=paper.stable_code(number),
                         item_type=q.item_type, stem_text=q.stem,
+                        figure_asset_ids=figure_ids, stem_media=media_for(figure_ids),
                         answer_schema=answer_schema_for(q.item_type, q.answer, options=list(options)),
                         options=tuple(OptionInput(key=k, text=t) for k, t in options), difficulty_level=q.difficulty,
                         rationale=rationale, primary_taxonomy_node_id=node.id,
@@ -659,9 +704,11 @@ async def run_papers(args: argparse.Namespace) -> int:
                         "variant_of": paper.stable_code(number), "variant_kind": v.variant_kind,
                         "drive_file_id": paper.drive_file_id, **({"numeric_expression": v.sympy} if v.sympy else {}),
                     }  # fmt: skip
+                    figure_ids = await _store_figures(s, tenant_id, paper.drive_file_id, v.figures)
                     ingested = await ingest_question(
                         s, tenant_id=tenant_id, created_by=actor, stable_code=paper.variant_code(number, k),
                         item_type=v.item_type, stem_text=v.stem,
+                        figure_asset_ids=figure_ids, stem_media=media_for(figure_ids),
                         answer_schema=answer_schema_for(v.item_type, v.answer, options=list(options)),
                         options=tuple(OptionInput(key=k2, text=t) for k2, t in options), difficulty_level=v.difficulty,
                         rationale=rationale, primary_taxonomy_node_id=node.id,

@@ -60,6 +60,7 @@ nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 24px}nav a{padding:6px 12p
 details{margin-top:8px}summary{cursor:pointer;color:var(--blue);font-size:13px;font-weight:600}
 .var{margin:8px 0 0 12px;padding:10px 12px;border-left:3px solid var(--line)}
 .flag{color:var(--bad);font-size:12px;font-weight:700}
+.figs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.fig{max-height:220px;max-width:100%;background:#fff;border-radius:8px;padding:4px}
 table.mt{border-collapse:collapse;margin:6px 0}table.mt th,table.mt td{border:1px solid var(--line);padding:3px 10px;text-align:center}
 """
 
@@ -99,7 +100,30 @@ def rich(text: Any) -> str:
     return joined[:-4] if joined.endswith("<br>") else joined
 
 
-def render_question(label: str, raw: dict[str, Any], errors: list[str]) -> str:
+SRC = ROOT / "authoring" / "papers" / "src"
+
+
+def figures_html(drive_file_id: str, figures: Any, *, embed: bool = False) -> str:
+    """The question's pictures from the paper's src folder: linked for the preview, embedded for a PDF."""
+    import base64
+    import mimetypes
+
+    out = []
+    for rel in figures or []:
+        path = SRC / drive_file_id / str(rel).replace("\\", "/")
+        if not path.is_file():
+            out.append(f'<div class="flag">⚠ thiếu ảnh {esc(rel)}</div>')
+            continue
+        if embed:
+            mime = mimetypes.guess_type(path.name)[0] or "image/png"
+            src = f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
+        else:
+            src = path.as_uri()
+        out.append(f'<img class="fig" src="{src}" alt="Hình">')
+    return f'<div class="figs">{"".join(out)}</div>' if out else ""
+
+
+def render_question(label: str, raw: dict[str, Any], errors: list[str], drive_file_id: str = "") -> str:
     item_type = str(raw.get("item_type") or "").upper()
     options = [str(o) for o in raw.get("options") or []]
     answer = str(raw.get("answer") or "")
@@ -119,6 +143,7 @@ def render_question(label: str, raw: dict[str, Any], errors: list[str]) -> str:
         + (f'<span class="chip">{esc(kind)}</span>' if kind else "")
         + f'<span class="meta">{meta}</span></div>'
         f"<div>{rich(raw.get('stem'))}</div>"
+        + figures_html(drive_file_id, raw.get("figures"))
         + (f'<ul class="opts">{"".join(items)}</ul>' if items else "")
         + f'<div class="ans">Đáp án: <b>{esc(answer)}</b></div>'
         + (f'<div class="sol">{rich(raw.get("solution"))}</div>' if raw.get("solution") else "")
@@ -149,11 +174,11 @@ def render_paper(path: Path) -> tuple[str, str, str]:
     for number in sorted(by_number):
         q = by_number[number]
         own_errors = parsed[number].errors if number in parsed else []
-        body = render_question(f"Câu {number}.", q, own_errors)
+        body = render_question(f"Câu {number}.", q, own_errors, paper.drive_file_id)
         variants = q.get("variants") or []
         if variants:
             vs = "".join(
-                f'<div class="var">{render_question(f"Biến thể {k}", {"skill": q.get("skill"), **v}, [])}</div>'
+                f'<div class="var">{render_question(f"Biến thể {k}", {"skill": q.get("skill"), **v}, [], paper.drive_file_id)}</div>'
                 for k, v in enumerate(variants, start=1)
             )
             body += f"<details><summary>{len(variants)} biến thể</summary>{vs}</details>"
@@ -227,6 +252,7 @@ table.keyt{width:100%}table.keyt th:first-child{width:52pt;background:#f1f5f9}ta
 .part{font-weight:700;margin:6pt 0 0}
 .sol{margin:0 0 6pt;break-inside:avoid}
 .foot{text-align:center;font-size:10pt;margin-top:10pt}
+.figs{text-align:center;margin:4pt 0}.fig{max-height:58mm;max-width:80%;margin:0 6pt}
 table.mt{margin:4pt auto}table.mt th,table.mt td{font-size:11pt}
 .brand{display:flex;align-items:center;gap:8pt;border-bottom:1.5pt solid #1d4ed8;padding-bottom:5pt;margin-bottom:10pt}
 .brand img{height:30pt;width:30pt}.brand b{font:700 14pt Arial,sans-serif;color:#1d4ed8}
@@ -279,6 +305,7 @@ def print_html(raw: dict[str, Any], title: str) -> tuple[str, str]:
         n = part_no[item_type]
         options = [str(o) for o in q.get("options") or []]
         block = f'<div class="q"><b>Câu {n}.</b> {rich(q.get("stem"))}'
+        block += figures_html(str(raw.get("drive_file_id") or ""), q.get("figures"), embed=True)
         if item_type == "SINGLE_CHOICE" and options:
             cells = "".join(f"<div><b>{'ABCD'[i]}.</b> {rich(o)}</div>" for i, o in enumerate(options[:4]))
             block += f'<div class="opts {_option_layout(options)}">{cells}</div>'

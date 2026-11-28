@@ -113,6 +113,33 @@ def test_paper_checks() -> None:
     assert any("variant_kind" in e for e in ai.parse_paper(bad_kind).errors)
 
 
+def test_paper_figures_must_be_pictures_of_the_fetched_paper(tmp_path: Path, monkeypatch) -> None:
+    raw = json.loads((ROOT / "authoring/papers/out/_example.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(ai, "PAPER_SRC", tmp_path)
+    media = tmp_path / raw["drive_file_id"] / "media"
+    media.mkdir(parents=True)
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 3), False)
+    pix.set_rect(pix.irect, (255, 255, 255))
+    pix.save(str(media / "image3.jpg"))
+
+    with_figure = json.loads(json.dumps(raw))
+    with_figure["questions"][0]["figures"] = ["media\\image3.jpg"]  # a Windows path is accepted as written
+    paper = ai.parse_paper(with_figure)
+    assert paper.errors == []
+    assert paper.questions[0][1].figures == ["media/image3.jpg"]
+    png = ai.figure_png(raw["drive_file_id"], "media/image3.jpg")
+    assert png.startswith(b"\x89PNG")  # stored as PNG whatever the paper used
+
+    missing = json.loads(json.dumps(raw))
+    missing["questions"][0]["figures"] = ["media/image9.png"]
+    assert any("not found" in e for e in ai.parse_paper(missing).errors)
+    outside = json.loads(json.dumps(raw))
+    outside["questions"][0]["variants"][0]["figures"] = ["../../secret.png"]
+    assert any("must be media/" in e for e in ai.parse_paper(outside).errors)
+
+
 def test_letter_balance_and_heading_codes() -> None:
     assert ai.letter_balance_warning(["A"] * 6 + ["B"] * 2) is not None
     assert ai.letter_balance_warning(list("ABCDABCDAB")) is None

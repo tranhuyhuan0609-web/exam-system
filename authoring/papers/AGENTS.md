@@ -54,7 +54,7 @@ Xem mẫu đầy đủ ở `out/_example.json`.
 
 - `drive_file_id` và `drive_file_name` chép **đúng nguyên văn** từ danh sách todo. Tên đề kiểu "Đề thi thử TN THPT 2025 môn Toán – Trường THPT Vĩnh Lộc" do hệ thống tự đặt.
 - `number` đánh liền 1..N theo đúng đề. Phải chép **cả đề**, không bỏ câu.
-- Các trường của câu hỏi giống `../questions/AGENTS.md` (`skill`, `item_type`, `difficulty`, `stem`, `options`, `answer`, `solution`, `sympy`).
+- Các trường của câu hỏi giống `../questions/AGENTS.md` (`skill`, `item_type`, `difficulty`, `stem`, `options`, `answer`, `solution`, `sympy`), thêm `figures` (tùy chọn): danh sách ảnh `media/…` trong `src/<drive_file_id>/` hiện cùng đề bài.
 
 ## Các kiểu biến thể (`kind`)
 | kind | Làm gì |
@@ -73,6 +73,8 @@ Xem mẫu đầy đủ ở `out/_example.json`.
 - Mỗi biến thể phải **thực sự khác**: không chỉ đổi một con số mà giữ nguyên mọi thứ. Đề bài trùng y câu gốc sẽ bị lệnh kiểm tra từ chối.
 - **Tự giải lại** mọi biến thể. Câu tính toán phải có `sympy`.
 - Ưu tiên `HARDER`, `TO_TRUE_FALSE`, `TO_SHORT_ANSWER`, vì kho đang thiếu câu vận dụng và hai loại câu mới của đề 2025.
-- Bỏ qua câu gốc cần hình vẽ mà không mô tả được bằng chữ hoặc bảng. Khi đó vẫn chép câu gốc, mô tả hình thật rõ bằng lời, nhưng **không nhân bản** câu đó.
+- **Câu có hình (đồ thị, hình học, sơ đồ): gắn ảnh thật, KHÔNG tả hình bằng lời.** Thêm `"figures": ["media/imageNN.png"]` (đúng tên ảnh được link trong `de.md`, tối đa 4 ảnh). Đề bài giữ nguyên câu chữ gốc kiểu "có đồ thị như hình vẽ"; **tuyệt đối không viết vào đề những gì người làm phải tự đọc từ hình** (ví dụ "nghịch biến trên $(0;2)$"), vì như vậy là lộ đáp án.
+- Bảng biến thiên, bảng số liệu: chép thành bảng markdown, mỗi hàng một dòng (không cần ảnh).
+- Biến thể của câu có hình: kiểu `REWORD`, `NEW_ANGLE`, `TO_TRUE_FALSE` dùng **cùng ảnh** (ghi lại `figures`) nếu vẫn đúng với hình đó. `NEW_NUMBERS` / `HARDER` làm thay đổi hình thì chuyển sang dạng không cần hình (cho công thức hàm số, bảng biến thiên) hoặc bỏ qua.
 - Không đưa tên trường, tên người hay logo vào đề bài.
 - **Rải đều đáp án đúng** của các biến thể `SINGLE_CHOICE` qua A, B, C, D. Câu gốc của đề thì giữ nguyên đáp án chính thức.
