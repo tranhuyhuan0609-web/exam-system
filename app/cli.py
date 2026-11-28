@@ -531,6 +531,10 @@ def _add_ops_parsers(sub: Any) -> None:
     t.add_argument("--doc-roles", help="optional comma filter: THEORY,QUESTIONS,HYBRID,ANSWER_KEY")
     t.add_argument("--stop-on-429", action="store_true", help="stop a subject early if 2 consecutive files fail all AI")
     t.add_argument(
+        "--school-only", action="store_true",
+        help="exam banks: ingest only the school / So / Bo papers (skip review sets and the topic roots)",
+    )  # fmt: skip
+    t.add_argument(
         "--lite-first", action="store_true",
         help="bulk runs: try the cheaper Flash-Lite Gemini models before the others (higher free quota, lower price)",
     )  # fmt: skip
@@ -1066,6 +1070,8 @@ def _run_ops(args: argparse.Namespace) -> int:
                 subjects = [s.strip().upper() for s in args.subjects.split(",") if s.strip()]
                 groups = {"ALL_EXAMS": list(THPT_EXAM_ROOTS), "ALL_TOPICS": [*THPT_PRIORITY_ROOTS, *THPT_TOPIC_ROOTS]}
                 subjects = [k for s in subjects for k in groups.get(s, [s])]
+                if args.school_only:
+                    subjects = [s for s in subjects if s in THPT_EXAM_ROOTS]
                 known = set(ALL_DRIVE_ROOTS)
                 if bad := [s for s in subjects if s not in known] or not subjects:
                     print(f"Error: invalid --subjects {bad or args.subjects!r}", file=sys.stderr)
@@ -1100,6 +1106,7 @@ def _run_ops(args: argparse.Namespace) -> int:
                         max_depth=args.max_depth,
                         dry_run=not args.apply,
                         doc_roles=roles,
+                        school_only=args.school_only,
                         stop_on_quota_exhaustion=args.stop_on_429,
                     )
                     summary["subjects"][subj] = {

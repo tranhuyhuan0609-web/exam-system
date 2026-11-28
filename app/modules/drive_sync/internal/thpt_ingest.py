@@ -1119,6 +1119,7 @@ async def ingest_thpt_subject(
     rights_status: str = "PENDING_REVIEW",
     transport: Any = None,
     doc_roles: Sequence[str] | None = None,
+    school_only: bool = False,
     stop_on_quota_exhaustion: bool = False,
     deadline_monotonic: float | None = None,
 ) -> ThptIngestReport:
@@ -1138,6 +1139,8 @@ async def ingest_thpt_subject(
     if doc_roles:
         allowed = frozenset(doc_roles)
         units = [u for u in units if u.target.doc_role in allowed]
+    if school_only:  # exam banks: only the school / So / Bo papers (public-eligible); review sets are authored instead
+        units = [u for u in units if u.target.exam is not None and u.target.exam.public_eligible]
     if max_units is not None:
         units = units[:max_units]
 

@@ -505,6 +505,7 @@ async def run_harvest(args: argparse.Namespace) -> dict[str, Any]:
                 dry_run=not args.apply,
                 stop_on_quota_exhaustion=True,
                 deadline_monotonic=deadline_monotonic,
+                school_only=args.school_only,
             )
             planned_ids = {o.drive_file_id for o in rep.outcomes}
             already_complete = len(planned_ids & complete_before) if not args.apply else rep.skipped_already_ingested
@@ -680,6 +681,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tenant-id", type=uuid.UUID, default=DEFAULT_TENANT_ID)
     p.add_argument("--operator-user-id", type=uuid.UUID, default=DEFAULT_OPERATOR_ID)
     p.add_argument("--subjects", default="MATH_10,MATH_11,MATH_12,PHYS_10,PHYS_11,PHYS_12")
+    p.add_argument(
+        "--school-only", action="store_true", help="exam banks: only the school / So / Bo papers (no review sets)"
+    )
     p.add_argument("--max-depth", type=int, default=6)
     p.add_argument("--max-units", type=int, default=None, help="slice planned units per subject")
     p.add_argument(
