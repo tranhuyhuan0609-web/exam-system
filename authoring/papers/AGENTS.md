@@ -6,7 +6,7 @@ Mục tiêu: **làm dày ngân hàng thật nhanh nhưng vẫn chất lượng**
 1. **Bản gốc của đề**, chép đúng từng câu. Hệ thống ghép lại thành đề có tên cho học sinh luyện đúng đề thật.
 2. **Nhiều câu mới nhân bản từ mỗi câu gốc**: đổi lời, đổi số liệu, đổi cách hỏi, nâng độ khó, chuyển sang Đúng/Sai hoặc Trả lời ngắn. Các câu này vào ngân hàng thành câu riêng.
 
-Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90–110 câu**.
+Một đề 22 câu, mỗi câu thêm **6 biến thể**, sẽ cho khoảng **150 câu**.
 
 ## Quy trình
 1. **Chọn đề.** Mở `todo_<kho>.md` (ví dụ `todo_EXAM25_MATH.md`) và **lấy đề từ trên xuống**. Danh sách đã được đảo ngược sẵn; bộ cào tự động đi đầu bên kia nên hai bên không đụng nhau. Nếu chưa có file danh sách, tạo bằng lệnh:
@@ -26,7 +26,14 @@ Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90
    - Chỉ mở link Drive bằng trình duyệt khi thư mục `src/<id>/` không tải được.
 3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. **Nếu `de.md` có lời giải chi tiết của đề** (thường ở cuối file), diễn đạt lại lời giải đó bằng lời của bạn thay vì tự giải lại từ đầu (nhanh và ít sai hơn); chỉ tự giải khi đề không có lời giải.
 4. **Gắn dạng cho mỗi câu** bằng mã dạng trong `../catalog/<môn>_<lớp>.md`. Đề thi lớp 12 có cả câu thuộc lớp 10, 11, nên tra đúng catalog của lớp đó.
-5. **Nhân bản:** với mỗi câu, viết **2–4 biến thể** trong mảng `variants` (xem bảng bên dưới).
+5. **Nhân bản:** với mỗi câu, viết **6 biến thể** trong mảng `variants` (xem bảng bên dưới), đủ bộ sau:
+   - 1 `NEW_NUMBERS` (đổi số liệu, đáp án vẫn đẹp);
+   - 1 `NEW_CONTEXT` hoặc `NEW_ANGLE` (bối cảnh thực tế khác, hoặc hỏi ngược);
+   - 2 `HARDER` (một câu VD, một câu VDC nếu câu gốc đã là VD);
+   - 1 `TO_TRUE_FALSE` (câu gốc đã là Đúng/Sai thì dùng `TO_SINGLE_CHOICE`);
+   - 1 `TO_SHORT_ANSWER` (đáp án tối đa 4 ký tự).
+
+   Câu gốc có hình mà biến thể không dùng lại được hình thì thay kiểu đó bằng một biến thể không cần hình.
 6. **Tự kiểm tra:**
    ```
    .venv/Scripts/python scripts/authoring_import.py papers --dir authoring/papers/out

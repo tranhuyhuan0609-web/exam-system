@@ -620,6 +620,7 @@ class TranscribedTopicDoc:
     questions: list[tuple[int, AuthoredQuestion]]
     variants: list[tuple[int, int, AuthoredQuestion]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    complete: bool = False  # the author copied the document to its last question
 
     @property
     def base(self) -> Path:
@@ -639,6 +640,7 @@ def parse_topic_doc(raw: dict[str, Any]) -> TranscribedTopicDoc:
         drive_file_id=str(raw.get("drive_file_id") or "").strip(),
         root=str(raw.get("root") or "").strip().upper(),
         questions=[],
+        complete=raw.get("complete") is True,
     )
     if not DRIVE_ID_RE.fullmatch(doc.drive_file_id):
         doc.errors.append("drive_file_id: the id of the fetched document (authoring/topics/src/<ROOT>/<id>/)")
@@ -706,7 +708,8 @@ async def run_topics(args: argparse.Namespace) -> int:
             continue
         totals["ok"] += 1
         docs.append(doc)
-        print(f"  {path.name}: {doc.root} ({len(doc.questions)} câu + {len(doc.variants)} biến thể)")
+        state = "" if doc.complete else "  CHƯA XONG: chép tiếp đến câu cuối rồi thêm \"complete\": true"
+        print(f"  {path.name}: {doc.root} ({len(doc.questions)} câu + {len(doc.variants)} biến thể){state}")
         made = [str(v.answer) for _, _, v in doc.variants if v.item_type == "SINGLE_CHOICE"]
         if warning := letter_balance_warning(made):
             print(f"    WARNING variants: {warning}")
@@ -716,6 +719,9 @@ async def run_topics(args: argparse.Namespace) -> int:
     async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
         nodes = await _nodes(s)
         for doc in docs:
+            if not doc.complete:
+                print(f"  {doc.drive_file_id}: not complete yet - skipped (store whole documents only)")
+                continue
             pieces: list[tuple[int, int | None, AuthoredQuestion]] = [(n, None, q) for n, q in doc.questions]
             if not args.originals_only:
                 pieces += [(n, k, v) for n, k, v in doc.variants]

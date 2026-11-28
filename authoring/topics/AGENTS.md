@@ -14,13 +14,16 @@ Tài liệu chuyên đề trên Drive (bài tập theo dạng, lý thuyết kèm
    - đáp án đúng thường được gạch chân `<u>…</u>`, tô `==…==`, hoặc nằm trong bảng đáp án hay lời giải cuối file;
    - có thư mục `loigiai/` thì đó là file lời giải đi kèm: đọc `loigiai/<id>/de.md`.
    - `info.json` cho biết bài (`meta_lesson`), vai trò của tài liệu (`meta_role`) và thư mục Drive.
-3. **Chép mọi câu hỏi có đáp án** của tài liệu vào `authoring/topics/out/<drive_file_id>.json`, đánh số 1..N theo thứ tự trong tài liệu.
+3. **Chép HẾT mọi câu hỏi có đáp án** của tài liệu vào `authoring/topics/out/<drive_file_id>.json`, đánh số 1..N theo thứ tự trong tài liệu. **Không được chọn lọc** vài câu rồi bỏ phần còn lại.
+   - Tài liệu dài (vài chục câu) thì **làm nhiều đợt**: mỗi đợt khoảng 10–15 câu kèm biến thể, chạy lệnh kiểm tra, rồi đợt sau **ghi tiếp vào cùng file** (số câu nối tiếp).
+   - Khi đã chép tới câu cuối cùng của tài liệu, thêm `"complete": true` ở đầu file. Chưa có dòng này thì lệnh kiểm tra báo tài liệu **chưa xong**.
+   - Ví dụ một tài liệu có Phần I 34 câu, Phần II 10 câu, Phần III 6 câu thì file phải có đủ 50 câu.
    - Phần lý thuyết thuần (không có câu hỏi) thì bỏ qua.
    - Câu tự luận dài không đổi được sang trắc nghiệm, Đúng/Sai hay trả lời ngắn thì bỏ qua.
    - Lời giải: **diễn đạt lại lời giải của tài liệu** bằng lời của bạn; chỉ tự giải khi tài liệu không có lời giải.
 4. **Gắn mã dạng** (`skill`) từ `authoring/catalog/<môn>_<lớp>.md`, đúng bài ghi trong `info.json`.
 5. **Câu có hình:** thêm `"figures": ["media/imageNN.png"]` (ảnh link trong `de.md`). Không tả hình bằng lời, không viết vào đề những gì phải đọc từ hình.
-6. **Mỗi câu 2–3 biến thể** theo bảng kiểu biến thể trong `authoring/papers/AGENTS.md` (ưu tiên `HARDER`, `TO_TRUE_FALSE`, `TO_SHORT_ANSWER`), tự giải lại, câu tính toán có `sympy`, đáp án trắc nghiệm rải đều A/B/C/D.
+6. **Mỗi câu 5 biến thể** theo bảng kiểu biến thể trong `authoring/papers/AGENTS.md`: 1 `NEW_NUMBERS`, 1 `NEW_CONTEXT` hoặc `NEW_ANGLE`, 1 `HARDER`, 1 `TO_TRUE_FALSE` (câu gốc là Đúng/Sai thì `TO_SINGLE_CHOICE`), 1 `TO_SHORT_ANSWER`. Tự giải lại mọi biến thể, câu tính toán có `sympy`, đáp án trắc nghiệm rải đều A/B/C/D.
 7. **Kiểm tra:**
    ```
    .venv/Scripts/python scripts/authoring_import.py topics --dir authoring/topics/out
@@ -34,6 +37,7 @@ Xem `authoring/topics/out/_example.json`.
 {
   "drive_file_id": "1RN4T7gTKpTMgeHZBXSUddiqqxSOzN35t",
   "root": "MATH_12",
+  "complete": true,
   "questions": [
     {"number": 1, "skill": "toan-12.c1.b1.d1", "item_type": "SINGLE_CHOICE", "difficulty": "NB",
      "stem": "...", "options": ["...", "...", "...", "..."], "answer": "B", "solution": "...", "sympy": null,

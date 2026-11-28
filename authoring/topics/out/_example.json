@@ -1,6 +1,7 @@
 {
   "drive_file_id": "EXAMPLE_ONLY_not_a_real_drive_id_0001",
   "root": "MATH_12",
+  "complete": true,
   "questions": [
     {
       "number": 1,
