@@ -71,6 +71,12 @@ export function MatrixExamBuilderShell({
   apiBase = "",
 }: MatrixExamBuilderShellProps) {
   const [activeTab, setActiveTab] = useState<BuilderTab>("matrix");
+  useEffect(() => {
+    // `?tab=pdf` / `?tab=similar`: the teacher home opens the matching tab directly
+    const wanted = new URLSearchParams(window.location.search).get("tab");
+    if (wanted === "pdf") setActiveTab("from-pdf");
+    else if (wanted === "similar") setActiveTab("similar");
+  }, []);
   const [matrixMode, setMatrixMode] = useState<MatrixValidationMode>("THPTQG_2025");
   const [userTier, setUserTier] = useState<UserTier>(initialUserTier);
   // Sample data only where it is asked for: handed in, a test client, offline, or `?demo=1`. A real session starts empty.

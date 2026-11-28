@@ -21,6 +21,7 @@ import {
   Sparkles,
   Timer,
   Trash2,
+  Users,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import {
   getAuthSession,
   type AuthSession,
 } from "@/lib/auth-client";
+import { isStaffRole, ROLE_LABEL, roleOf, type RoleKey } from "@/lib/role-home";
 
 type IconType = React.ComponentType<{ className?: string }>;
 
@@ -116,15 +118,15 @@ export const SITE_NAV: readonly NavGroup[] = [
 ];
 
 interface RoleSpace {
+  readonly role: RoleKey;
   readonly label: string;
   readonly tone: string;
   readonly links: readonly { href: string; label: string; icon: IconType }[];
 }
 
 /** The workspace links of a role: the server decides the role (JWT roles), the header only shows the way in. */
-const ROLE_SPACES: Record<string, RoleSpace> = {
+const ROLE_LINKS: Record<RoleKey, { tone: string; links: RoleSpace["links"] }> = {
   LEARNER: {
-    label: "Học sinh",
     tone: "text-blue-600 dark:text-blue-400",
     links: [
       { href: "/tong-quan", label: "Tổng quan", icon: LayoutDashboard },
@@ -134,15 +136,15 @@ const ROLE_SPACES: Record<string, RoleSpace> = {
     ],
   },
   TEACHER: {
-    label: "Giáo viên",
     tone: "text-emerald-600 dark:text-emerald-400",
     links: [
-      { href: "/tong-quan", label: "Bảng điều khiển", icon: LayoutDashboard },
-      { href: "/teacher/exam-builder", label: "Tạo đề", icon: ClipboardList },
+      { href: "/giao-vien", label: "Bảng điều khiển", icon: LayoutDashboard },
+      { href: "/giao-vien#lop-hoc", label: "Lớp học", icon: Users },
+      { href: "/teacher/exam-builder", label: "Tạo đề & giao bài", icon: ClipboardList },
+      { href: "/de-thi", label: "Kho đề thi", icon: FileText },
     ],
   },
   CONTENT_AUTHOR: {
-    label: "Biên tập viên",
     tone: "text-violet-600 dark:text-violet-400",
     links: [
       { href: "/studio/questions", label: "Ngân hàng câu hỏi", icon: Library },
@@ -151,7 +153,6 @@ const ROLE_SPACES: Record<string, RoleSpace> = {
     ],
   },
   TENANT_ADMIN: {
-    label: "Quản trị",
     tone: "text-amber-600 dark:text-amber-400",
     links: [
       { href: "/admin/ops", label: "Vận hành", icon: ShieldCheck },
@@ -160,19 +161,10 @@ const ROLE_SPACES: Record<string, RoleSpace> = {
     ],
   },
 };
-const ROLE_ALIASES: Record<string, string> = {
-  STUDENT: "LEARNER",
-  USER: "LEARNER",
-  ADMIN: "TENANT_ADMIN",
-  PLATFORM_ADMIN: "TENANT_ADMIN",
-};
-const ROLE_ORDER = ["TENANT_ADMIN", "CONTENT_AUTHOR", "TEACHER", "LEARNER"];
 
 export function roleSpaceOf(session: AuthSession | null): RoleSpace | null {
-  if (!session) return null;
-  const roles = session.roles.map((r) => ROLE_ALIASES[r.toUpperCase()] ?? r.toUpperCase());
-  const key = ROLE_ORDER.find((r) => roles.includes(r));
-  return key ? (ROLE_SPACES[key] ?? null) : null;
+  const role = roleOf(session);
+  return role ? { role, label: ROLE_LABEL[role], ...ROLE_LINKS[role] } : null;
 }
 
 function useAuthSession(): AuthSession | null {
@@ -432,6 +424,22 @@ export function SiteHeader({ active = null, query = "" }: SiteHeaderProps) {
         )}
         <div className="hidden border-t border-slate-100 lg:block dark:border-slate-800/80">
           <div className="container-x flex h-12 items-center justify-between gap-4">
+            {space && isStaffRole(space.role) ? (
+              <nav className="flex items-center gap-1" aria-label={`Không gian ${space.label}`}>
+                <span className={`mr-2 whitespace-nowrap text-[11px] font-extrabold uppercase tracking-wider ${space.tone}`}>
+                  Không gian {space.label}
+                </span>
+                {space.links.map((l) => {
+                  const Icon = l.icon;
+                  return (
+                    <Link key={l.href + l.label} href={l.href} className="nav-top">
+                      <Icon className={`h-4 w-4 ${space.tone}`} />
+                      {l.label}
+                    </Link>
+                  );
+                })}
+              </nav>
+            ) : (
             <nav className="flex items-center gap-0.5" aria-label="Danh mục chính">
               {SITE_NAV.map((g) => {
                 const Icon = g.icon;
@@ -465,7 +473,13 @@ export function SiteHeader({ active = null, query = "" }: SiteHeaderProps) {
                 );
               })}
             </nav>
-            {space ? (
+            )}
+            {space && isStaffRole(space.role) ? (
+              <Link href="/hoc-lieu" className="nav-top text-xs">
+                <BookOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                Học liệu
+              </Link>
+            ) : space ? (
               <div className="flex items-center gap-0.5">
                 <span className={`mr-1 hidden whitespace-nowrap text-[11px] font-extrabold uppercase tracking-wider 2xl:inline ${space.tone}`}>
                   Không gian {space.label}

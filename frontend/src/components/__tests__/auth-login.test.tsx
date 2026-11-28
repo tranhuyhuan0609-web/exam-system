@@ -130,7 +130,8 @@ describe("LoginShell (/dang-nhap) & AuthStatusBadge E2E", () => {
     fireEvent.click(screen.getByTestId("raw-jwt-submit-btn"));
 
     expect(getAuthSession()?.roles).toEqual(["TEACHER"]);
-    expect(mockPush).toHaveBeenCalledWith("/");
+    // no ?next=: a teacher lands in the teacher workspace
+    expect(mockPush).toHaveBeenCalledWith("/giao-vien");
   });
 
   it("supports Demo Quick-Fill & HomePage AuthStatusBadge logout", async () => {
@@ -200,7 +201,8 @@ describe("LoginShell (/dang-nhap) & AuthStatusBadge E2E", () => {
 
     expect(getAuthSession()?.accessToken).toBe(realJwt);
     expect(getAuthSession()?.accessToken.endsWith(".demo_local_signature")).toBe(false);
-    expect(mockPush).toHaveBeenCalledWith("/");
+    // no ?next=: a learner lands on the student dashboard
+    expect(mockPush).toHaveBeenCalledWith("/tong-quan");
 
     cleanup();
     clearAuthSession();

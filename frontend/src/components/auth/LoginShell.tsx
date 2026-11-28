@@ -19,6 +19,7 @@ import {
   type DemoAccountPreset,
   type LoginPayloadLike,
 } from "@/lib/auth-client";
+import { roleHomeOf } from "@/lib/role-home";
 import { isDemoFallbackAllowed } from "@/lib/runtime-mode";
 
 export interface LoginShellProps {
@@ -61,11 +62,13 @@ export function LoginShell({ fetchFn, onAuthenticated, demoMode }: LoginShellPro
     setSuccessMsg(message);
     setErrorMsg(null);
     setEndpointMissing404(false);
+    // an explicit `?next=` wins; otherwise each role lands in its own workspace (teacher, student, author, admin)
+    const target = nextRaw ? nextTarget : roleHomeOf(session);
     if (onAuthenticated) {
-      onAuthenticated(session, nextTarget);
+      onAuthenticated(session, target);
       return;
     }
-    router.push(nextTarget);
+    router.push(target);
   };
 
   const createLocalDemoSession = (preset: DemoAccountPreset): AuthSession => {
