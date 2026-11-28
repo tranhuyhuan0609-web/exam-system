@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from app.domain.third_party_scrub import scrub_third_party, strip_fake_image_links  # noqa: E402 (pure)
 
@@ -236,8 +237,10 @@ async def _curriculum_of(session: Any, node: Any, nodes: dict[str, Any]) -> uuid
         if hint is not None:
             cid = (
                 await session.execute(
-                    text("SELECT curriculum_node_id FROM taxonomy_mappings WHERE taxonomy_node_id = :n "
-                         "ORDER BY mapping_weight DESC NULLS LAST LIMIT 1"),  # fmt: skip
+                    text(
+                        "SELECT curriculum_node_id FROM taxonomy_mappings WHERE taxonomy_node_id = :n "
+                        "ORDER BY mapping_weight DESC NULLS LAST LIMIT 1"
+                    ),  # fmt: skip
                     {"n": hint.id},
                 )
             ).scalar_one_or_none()
@@ -377,8 +380,9 @@ async def run_lessons(args: argparse.Namespace) -> int:
                 continue
             slug = f"auth-{lesson.id}"
             exists = (
-                await s.execute(text("SELECT 1 FROM content_items WHERE tenant_id = :t AND slug = :s"),
-                                {"t": tenant_id, "s": slug})  # fmt: skip
+                await s.execute(
+                    text("SELECT 1 FROM content_items WHERE tenant_id = :t AND slug = :s"), {"t": tenant_id, "s": slug}
+                )  # fmt: skip
             ).first()
             if exists:
                 totals["skipped_existing"] += 1
@@ -485,6 +489,35 @@ def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
     return paper
 
 
+def _paper_key(exam: Any) -> str:
+    """Same paper whatever the file is called: the school (accents, "Trường THPT" and the province dropped), the
+    sitting (no "Lần" = 1) and the paper number. A "Mã đề" is the same paper shuffled, so it does not count."""
+    school = _fold(exam.organizer or exam.title)
+    school = re.sub(r"(truong|thpt|so gd ?dt|so giao duc( va dao tao)?)", " ", school)
+    if exam.province:
+        school = school.replace(_fold(exam.province), " ")
+    school = re.sub(r"[^a-z0-9]+", "", school)
+    return f"{exam.year}|{exam.subject_label}|{school}|{exam.attempt or 1}|{exam.paper_no or 1}"
+
+
+def _transcribed_titles(out_dir: Path) -> set[str]:
+    """The titles of the papers already transcribed in this checkout's and the sibling checkout's out*/ folders."""
+    papers_dirs = {out_dir.parent, ROOT.parent / "exam-authoring" / "authoring" / "papers",
+                   ROOT.parent / "exam-gemini" / "authoring" / "papers"}  # fmt: skip
+    titles: set[str] = set()
+    for papers in papers_dirs:
+        for path in papers.glob("out*/*.json"):
+            if path.name.startswith("_"):
+                continue
+            try:
+                paper = parse_paper(json.loads(path.read_text(encoding="utf-8")))
+            except (ValueError, OSError):
+                continue
+            if paper.exam is not None:
+                titles.add(_paper_key(paper.exam))
+    return titles
+
+
 async def run_papers_todo(args: argparse.Namespace) -> int:
     """The school / Sở papers of one exam bank that nobody has ingested or transcribed yet, for the authors."""
     from app.modules.drive_sync.internal.public_drive import PublicDriveClient
@@ -507,11 +540,26 @@ async def run_papers_todo(args: argparse.Namespace) -> int:
         started = set((await s.execute(text("SELECT replace(external_id, 'gdrive:', '') FROM source_documents "
                                             "WHERE tenant_id = :t AND external_id LIKE 'gdrive:%'"),
                                        {"t": tenant_id})).scalars())  # fmt: skip
-    todo = [u for u in units if u.target.exam is not None and u.target.exam.public_eligible
-            and u.primary.id not in complete and u.primary.id not in started]  # fmt: skip
+    # one paper often sits on the Drive as two or three files (with and without a code suffix, "MD19-…"): a paper
+    # is done when any file of the same title is in the bank or transcribed in either checkout
+    done_titles = {_paper_key(u.target.exam) for u in units if u.target.exam is not None
+                   and (u.primary.id in complete or u.primary.id in started)}  # fmt: skip
+    done_titles |= _transcribed_titles(Path(args.dir))
+    todo, seen = [], set(done_titles)
+    for u in units:
+        if u.target.exam is None or not u.target.exam.public_eligible:
+            continue
+        if u.primary.id in complete or u.primary.id in started or _paper_key(u.target.exam) in seen:
+            continue
+        seen.add(_paper_key(u.target.exam))
+        todo.append(u)
     todo.reverse()  # the daily harvest works from the top of the plan: the authors take it from the other end
-    lines = [f"# Đề trường/sở chưa có trong kho – {spec.label} ({len(todo)} đề)", "",
-             f'Ghi vào file JSON: "exam_root": "{spec.key}", "drive_file_id" và "drive_file_name" đúng như dưới.', ""]
+    lines = [
+        f"# Đề trường/sở chưa có trong kho – {spec.label} ({len(todo)} đề)",
+        "",
+        f'Ghi vào file JSON: "exam_root": "{spec.key}", "drive_file_id" và "drive_file_name" đúng như dưới.',
+        "",
+    ]
     for u in todo[: args.limit]:
         e = u.primary
         lines.append(f"- **{u.target.exam.title}**")
@@ -911,22 +959,29 @@ async def run_status(args: argparse.Namespace) -> int:
             )
         ).all()
         held = (
-            await s.execute(
-                text(
-                    "SELECT aggregate_id, payload_json->'reason_codes' AS codes FROM outbox_events "
-                    "WHERE tenant_id = :t AND event_type IN ('question.quarantined', 'question.review.required') "
-                    "AND aggregate_id = ANY(:ids)"
-                ),
-                {"t": tenant_id, "ids": [r.id for r in rows]},
-            )
-        ).all() if rows else []
+            (
+                await s.execute(
+                    text(
+                        "SELECT aggregate_id, payload_json->'reason_codes' AS codes FROM outbox_events "
+                        "WHERE tenant_id = :t AND event_type IN ('question.quarantined', 'question.review.required') "
+                        "AND aggregate_id = ANY(:ids)"
+                    ),
+                    {"t": tenant_id, "ids": [r.id for r in rows]},
+                )
+            ).all()
+            if rows
+            else []
+        )
         lessons = (
             await s.execute(
-                text("SELECT publication_status, count(*) FROM content_items WHERE tenant_id = :t "
-                     "AND slug LIKE 'auth-%' AND slug NOT LIKE '%example%' GROUP BY 1"),  # fmt: skip
+                text(
+                    "SELECT publication_status, count(*) FROM content_items WHERE tenant_id = :t "
+                    "AND slug LIKE 'auth-%' AND slug NOT LIKE '%example%' GROUP BY 1"
+                ),  # fmt: skip
                 {"t": tenant_id},
             )
         ).all()
+
     def source(code: str) -> str:
         return "paper" if code.startswith("AUTH-P-") else "variant" if code.startswith("AUTH-V-") else "authored"
 
@@ -1088,26 +1143,34 @@ async def run_reference(args: argparse.Namespace) -> int:
             )
         ).all()
         lessons = (
-            await s.execute(
-                text(
-                    "SELECT DISTINCT cv.title FROM content_items i "
-                    "JOIN taxonomy_nodes n ON n.id = i.primary_taxonomy_node_id "
-                    "JOIN content_versions cv ON cv.content_item_id = i.id "
-                    "WHERE n.code_path <@ CAST(:p AS ltree) AND i.publication_status <> 'ARCHIVED' LIMIT 60"
-                ),
-                {"p": root.code_path},
+            (
+                await s.execute(
+                    text(
+                        "SELECT DISTINCT cv.title FROM content_items i "
+                        "JOIN taxonomy_nodes n ON n.id = i.primary_taxonomy_node_id "
+                        "JOIN content_versions cv ON cv.content_item_id = i.id "
+                        "WHERE n.code_path <@ CAST(:p AS ltree) AND i.publication_status <> 'ARCHIVED' LIMIT 60"
+                    ),
+                    {"p": root.code_path},
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         prefixes = sorted({r.stable_code.split("-")[1] for r in rows if r.stable_code.startswith("GDRIVE-")})
         files = (
-            await s.execute(
-                text(
-                    "SELECT DISTINCT title, substring(external_id from 8) AS fid FROM source_documents "
-                    "WHERE external_id LIKE 'gdrive:%' AND substring(external_id from 8 for 12) = ANY(:p)"
-                ),
-                {"p": prefixes},
-            )
-        ).all() if prefixes else []
+            (
+                await s.execute(
+                    text(
+                        "SELECT DISTINCT title, substring(external_id from 8) AS fid FROM source_documents "
+                        "WHERE external_id LIKE 'gdrive:%' AND substring(external_id from 8 for 12) = ANY(:p)"
+                    ),
+                    {"p": prefixes},
+                )
+            ).all()
+            if prefixes
+            else []
+        )
     # coverage: dạng x item type x level
     cov: dict[str, dict[str, int]] = {}
     for r in rows:
@@ -1130,8 +1193,10 @@ async def run_reference(args: argparse.Namespace) -> int:
             keys = dict(
                 (
                     await g.execute(
-                        text("SELECT question_version_id, answer_schema FROM question_version_answers "
-                             "WHERE question_version_id = ANY(:ids)"),  # fmt: skip
+                        text(
+                            "SELECT question_version_id, answer_schema FROM question_version_answers "
+                            "WHERE question_version_id = ANY(:ids)"
+                        ),  # fmt: skip
                         {"ids": [r.vid for r in samples]},
                     )
                 ).all()
