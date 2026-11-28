@@ -43,3 +43,5 @@ authoring/papers/preview/
 authoring/papers/out_test/
 authoring/papers/src/
 authoring/papers/archive_*/
+authoring/topics/src/
+authoring/topics/todo_*.md

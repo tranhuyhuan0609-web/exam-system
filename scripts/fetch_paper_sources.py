@@ -142,7 +142,7 @@ def pdf_markdown(raw: bytes) -> str:
 async def fetch(entry: dict[str, str]) -> str:
     from app.modules.drive_sync.internal.public_drive import PublicDriveClient
 
-    folder = SRC / entry["id"]
+    folder = Path(entry.get("dest") or SRC) / entry["id"]
     folder.mkdir(parents=True, exist_ok=True)
     kept = next(iter(folder.glob("original.*")), None) if entry.get("reconvert") else None
     raw = kept.read_bytes() if kept else await PublicDriveClient().download(entry["id"])
@@ -189,6 +189,7 @@ async def fetch(entry: dict[str, str]) -> str:
         "drive_file_name": name,
         "exam_root": entry["exam_root"],
         "notes": notes,
+        **{k: v for k, v in entry.items() if k.startswith("meta_")},  # what the caller knows (topic, lesson, role)
     }
     (folder / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return "; ".join(notes)

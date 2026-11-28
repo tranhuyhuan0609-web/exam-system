@@ -3,7 +3,9 @@ import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
 import React, { cache } from "react";
 import { EnterExamByCodeShell } from "@/components/exam-room/EnterExamByCodeShell";
+import { PaperDownloadButtons } from "@/components/public/PaperDownloadButtons";
 import { PublicSiteHeader } from "@/components/public/PublicSiteHeader";
+import { SiteFooter } from "@/components/site/SiteFooter";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import { isPublicPaperSlug, paperHref, questionHref } from "@/lib/public-seo-links";
 import {
@@ -28,6 +30,14 @@ const ITEM_TYPE_LABELS: Readonly<Record<string, string>> = {
   SHORT_NUMERIC: "Trả lời ngắn",
   ESSAY: "Tự luận",
 };
+
+/** The asset ids of a stem's pictures (`stem.media`: `{type: "image", asset_id}`). */
+function stemFigures(media: unknown): string[] {
+  if (!Array.isArray(media)) return [];
+  return media
+    .map((m) => (m && typeof m === "object" ? String((m as Record<string, unknown>).asset_id ?? "") : ""))
+    .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -109,109 +119,159 @@ export default async function ExamShareCodePage({ params, searchParams }: ExamSh
       ]),
     ],
   };
-
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[var(--bg-canvas)]">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
       <PublicSiteHeader active="de-thi" />
-      <main data-testid="de-thi-paper-main" className="mx-auto max-w-4xl space-y-6 px-4 py-8">
-        <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-          <Link href="/" className="hover:underline">
+      <main data-testid="de-thi-paper-main" className="container-x py-6 sm:py-8">
+        <nav aria-label="Breadcrumb" className="muted flex flex-wrap items-center gap-1.5 text-xs">
+          <Link href="/" className="hover:text-blue-600 hover:underline">
             Trang chủ
           </Link>
-          <span>/</span>
-          <Link href="/de-thi" className="hover:underline">
+          <span aria-hidden>›</span>
+          <Link href="/de-thi" className="hover:text-blue-600 hover:underline">
             Đề thi thử
           </Link>
-          <span>/</span>
-          <span className="font-semibold text-slate-800">{p.title}</span>
+          <span aria-hidden>›</span>
+          <span className="font-semibold text-slate-800 dark:text-slate-100">{p.title}</span>
         </nav>
 
-        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">{p.title}</h1>
-          <dl className="mt-4 grid grid-cols-3 gap-3 text-center" data-testid="de-thi-specs">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <dt className="text-[11px] font-bold uppercase text-slate-500">Số câu</dt>
-              <dd className="text-lg font-extrabold">{p.question_count}</dd>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <dt className="text-[11px] font-bold uppercase text-slate-500">Thời gian</dt>
-              <dd className="text-lg font-extrabold">{durationLabel(p.duration_seconds)}</dd>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <dt className="text-[11px] font-bold uppercase text-slate-500">Thang điểm</dt>
-              <dd className="text-lg font-extrabold">{Number(p.total_points)}</dd>
-            </div>
-          </dl>
-          <Link
-            href={`${paperHref(p.slug)}?lam-bai=1`}
-            rel="nofollow"
-            data-testid="de-thi-start"
-            className="mt-5 inline-flex items-center rounded-xl bg-blue-700 px-5 py-3 text-sm font-bold text-white hover:bg-blue-800"
-          >
-            Làm bài thi thử ngay
-          </Link>
-          <p className="mt-2 text-xs text-slate-500">Bấm giờ, tự chấm khi nộp bài. Cần đăng nhập để lưu kết quả.</p>
-        </section>
-
-        <section aria-label="Ma trận đề" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h2 className="text-base font-extrabold">Cấu trúc đề</h2>
-          <table className="mt-3 w-full text-left text-sm" data-testid="de-thi-matrix">
-            <thead className="text-xs text-slate-500">
-              <tr>
-                <th className="py-1">Phần</th>
-                <th className="py-1">Dạng câu</th>
-                <th className="py-1 text-right">Số câu</th>
-                <th className="py-1 text-right">Điểm</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paper.sections.map((s, idx) => (
-                <tr key={s.section_code} className="border-t border-slate-100">
-                  <td className="py-1.5">Phần {idx + 1}</td>
-                  <td className="py-1.5">{ITEM_TYPE_LABELS[s.item_type] ?? s.item_type}</td>
-                  <td className="py-1.5 text-right">{s.question_count}</td>
-                  <td className="py-1.5 text-right">{Number(s.points)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-
-        <section aria-label="Danh sách câu hỏi" className="space-y-3">
-          <h2 className="text-base font-extrabold">Đề bài</h2>
-          <ol className="space-y-3">
-            {paper.items.map((item) => (
-              <li
-                key={item.sequence_order}
-                data-testid={`de-thi-item-${item.sequence_order}`}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
-              >
-                <p className="text-xs font-bold text-slate-500">Câu {item.sequence_order}</p>
-                <div className="mt-1 text-sm">
-                  <QuestionContent text={item.stem.text ?? ""} kind="stem" />
+        <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="min-w-0 space-y-5">
+            <section className="card relative overflow-hidden p-6 sm:p-8">
+              <div className="grid-dots pointer-events-none absolute inset-0 opacity-30" aria-hidden />
+              <div className="relative">
+                <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400">
+                  Đề thi thử TN THPT · Có đáp án và lời giải
+                </p>
+                <h1 className="h-page mt-2">{p.title}</h1>
+                <dl className="mt-5 grid grid-cols-3 gap-3 text-center" data-testid="de-thi-specs">
+                  {[
+                    ["Số câu", String(p.question_count)],
+                    ["Thời gian", durationLabel(p.duration_seconds)],
+                    ["Thang điểm", String(Number(p.total_points))],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-2xl bg-blue-50 p-3 dark:bg-blue-500/10">
+                      <dt className="muted text-[11px] font-bold uppercase">{label}</dt>
+                      <dd className="text-lg font-extrabold text-blue-700 dark:text-blue-300">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="mt-5 flex flex-wrap items-start gap-2">
+                  <Link
+                    href={`${paperHref(p.slug)}?lam-bai=1`}
+                    rel="nofollow"
+                    data-testid="de-thi-start"
+                    className="btn btn-primary btn-lg"
+                  >
+                    Vào phòng thi
+                  </Link>
+                  <PaperDownloadButtons slug={p.slug} />
                 </div>
-                {item.options.length > 0 && (
-                  <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-                    {item.options.map((o, idx) => (
-                      <li key={`${item.sequence_order}-${o.key ?? idx}`} className="flex gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm">
-                        <span className="font-bold text-indigo-800">{o.key ?? String.fromCharCode(65 + idx)}.</span>
-                        <QuestionContent text={o.text ?? ""} kind="option" />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <Link
-                  href={questionHref(item.question_id, item.stem.text)}
-                  className="mt-2 inline-block text-xs font-bold text-blue-700 hover:underline"
-                >
-                  Xem đáp án và lời giải câu này →
-                </Link>
-              </li>
-            ))}
-          </ol>
-        </section>
+                <p className="muted mt-3 text-xs">
+                  Phòng thi bấm giờ, tự chấm khi nộp bài. Đăng nhập để lưu kết quả và tải file PDF có đáp án.
+                </p>
+              </div>
+            </section>
+
+            <section aria-label="Danh sách câu hỏi" className="space-y-3">
+              <h2 className="text-lg font-extrabold">Đề bài</h2>
+              <ol className="space-y-3">
+                {paper.items.map((item) => (
+                  <li
+                    key={item.sequence_order}
+                    data-testid={`de-thi-item-${item.sequence_order}`}
+                    className="card p-4 sm:p-5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-extrabold text-blue-700 dark:text-blue-300">
+                        Câu {item.sequence_order}.
+                      </span>
+                      <span className="chip bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {ITEM_TYPE_LABELS[item.item_type] ?? item.item_type}
+                      </span>
+                    </div>
+                    <div className="mt-2 text-[15px] leading-relaxed">
+                      <QuestionContent text={item.stem.text ?? ""} kind="stem" />
+                    </div>
+                    {stemFigures(item.stem.media).length > 0 && (
+                      <div className="mt-3 flex flex-wrap justify-center gap-3">
+                        {stemFigures(item.stem.media).map((assetId, n) => (
+                          // eslint-disable-next-line @next/next/no-img-element -- a figure served by the public question route
+                          <img
+                            key={assetId}
+                            data-testid={`de-thi-figure-${assetId}`}
+                            src={`/api/v1/questions/published/${encodeURIComponent(item.question_id)}/assets/${encodeURIComponent(assetId)}`}
+                            alt={`Hình câu ${item.sequence_order}${n ? ` (${n + 1})` : ""}`}
+                            loading="lazy"
+                            className="max-h-72 max-w-full rounded-xl border border-slate-200 bg-white p-2 dark:border-slate-700"
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {item.options.length > 0 && (
+                      <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+                        {item.options.map((o, idx) => (
+                          <li key={`${item.sequence_order}-${o.key ?? idx}`} className="opt">
+                            <span className="opt-letter">{o.key ?? String.fromCharCode(65 + idx)}</span>
+                            <div className="min-w-0 flex-1 pt-0.5">
+                              <QuestionContent text={o.text ?? ""} kind="option" />
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="mt-3 flex justify-end">
+                      <Link href={questionHref(item.question_id, item.stem.text)} className="btn btn-soft btn-sm">
+                        Xem đáp án và lời giải câu này →
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          </div>
+
+          <aside className="space-y-4 lg:sticky lg:top-32 lg:self-start" aria-label="Thông tin đề">
+            <section aria-label="Ma trận đề" className="card p-5">
+              <h2 className="text-base font-extrabold">Cấu trúc đề</h2>
+              <table className="mt-3 w-full text-left text-sm" data-testid="de-thi-matrix">
+                <thead className="muted text-xs">
+                  <tr>
+                    <th className="py-1">Phần</th>
+                    <th className="py-1">Dạng câu</th>
+                    <th className="py-1 text-right">Số câu</th>
+                    <th className="py-1 text-right">Điểm</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paper.sections.map((s, idx) => (
+                    <tr key={s.section_code} className="border-t border-slate-100 dark:border-slate-800">
+                      <td className="py-1.5">Phần {idx + 1}</td>
+                      <td className="py-1.5">{ITEM_TYPE_LABELS[s.item_type] ?? s.item_type}</td>
+                      <td className="py-1.5 text-right">{s.question_count}</td>
+                      <td className="py-1.5 text-right">{Number(s.points)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+            <section className="card p-5">
+              <h2 className="text-base font-extrabold">File PDF của đề</h2>
+              <p className="muted mt-1 text-xs leading-relaxed">
+                Hai file A4 có logo H2Edu: đề bài để in làm, và đáp án kèm lời giải chi tiết để tự chấm.
+              </p>
+              <div className="mt-3">
+                <PaperDownloadButtons slug={p.slug} />
+              </div>
+            </section>
+            <Link href="/de-thi" className="btn btn-ghost w-full">
+              ← Các đề thi thử khác
+            </Link>
+          </aside>
+        </div>
       </main>
+      <SiteFooter />
     </div>
   );
 }

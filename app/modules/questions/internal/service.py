@@ -1338,6 +1338,7 @@ async def ingest_question(
     source_option_texts: Sequence[str] | None = None,
     source_asset_id: uuid.UUID | None = None,
     correlation_id: str | None = None,
+    visibility_scope: str = "TENANT_PRIVATE",
 ) -> IngestedQuestion:
     """Create a DRAFT question unless the tenant already holds the same content (dedup on `content_hash`).
 
@@ -1382,6 +1383,7 @@ async def ingest_question(
                 asset_ids=figure_asset_ids,
                 stem_media=stem_media,
                 hash_source=(hash_stem, hash_options),
+                visibility_scope=visibility_scope,
             )
         except QuestionConflictError as exc:
             if exc.code == "STABLE_CODE_TAKEN":

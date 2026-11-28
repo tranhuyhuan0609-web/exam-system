@@ -340,11 +340,21 @@ def parse_exam_name(
         token = found[0].group(1)
         attempt = int(token) if token.isdigit() else {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}[token]
     paper_no = None
-    base, found = _cut(base, r"\bde\s*(?:so\s*)?(\d{1,3})\b(?!\s*-\s*\d)")
-    if not found:
-        base, found = _cut(base, r"(?:^|(?<=[\s\-]))so\s*(\d{1,3})\b")
+    # `(ĐỀ CƠ BẢN SỐ 2)`, `(ĐỀ NÂNG CAO SỐ 3,4)`: a school's set of papers by level
+    level, level_extra = None, None
+    base, found = _cut(
+        base, r"\(?\s*de\s+(co ban|nang cao|van dung cao|van dung)\s+so\s*(\d{1,3})(?:\s*[,&+]\s*(\d{1,3}))?\s*\)?"
+    )
     if found:
-        paper_no = int(found[0].group(1))
+        levels = {"co ban": "cơ bản", "nang cao": "nâng cao", "van dung": "vận dụng", "van dung cao": "vận dụng cao"}
+        level = levels[found[0].group(1)]
+        paper_no, level_extra = int(found[0].group(2)), found[0].group(3)
+    else:
+        base, found = _cut(base, r"\bde\s*(?:so\s*)?(\d{1,3})\b(?!\s*-\s*\d)")
+        if not found:
+            base, found = _cut(base, r"(?:^|(?<=[\s\-]))so\s*(\d{1,3})\b")
+        if found:
+            paper_no = int(found[0].group(1))
     if kind == "BO_DE":
         base, _ = _cut(base, r"\bbo (?:\d+ )?de\b|\b\d+ de\b|\bkhoa luyen de\b|\bde vip\b(?: \d+\+?)?|\bve dich\b")
 
@@ -407,7 +417,9 @@ def parse_exam_name(
     if attempt:
         title += f" – Lần {attempt}"
     number = paper_no if paper_no is not None else (ordinal if not organizer else None)
-    if number is not None:
+    if level and paper_no is not None:
+        title += f" – Đề {level} số {paper_no}" + (f", {int(level_extra)}" if level_extra else "")
+    elif number is not None:
         title += f" – Đề số {number}"
     group_slug = slugify(title)
     if paper_code:

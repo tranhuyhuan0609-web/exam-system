@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
@@ -381,8 +382,13 @@ async def get_public_papers(
         )
     next_cursor = (
         encode_cursor(
-            sort_field="id", sort_value=str(entries[-1].id), tie_id=str(entries[-1].id), direction="asc",
-            secret=secret, tenant_id=system, route=PUBLIC_PAPERS_ROUTE,
+            sort_field="id",
+            sort_value=str(entries[-1].id),
+            tie_id=str(entries[-1].id),
+            direction="asc",
+            secret=secret,
+            tenant_id=system,
+            route=PUBLIC_PAPERS_ROUTE,
         )  # fmt: skip
         if has_more and entries
         else None
@@ -411,12 +417,66 @@ async def get_public_paper(slug_or_id: str, request: Request) -> Any:
         paper=_paper_entry(paper.entry),
         sections=[PublicPaperSectionResponse(**s) for s in paper.sections()],
         items=[
-            PublicPaperItemResponse(**{name: getattr(i, name) for name in i.__dataclass_fields__})
-            for i in paper.items
+            PublicPaperItemResponse(**{name: getattr(i, name) for name in i.__dataclass_fields__}) for i in paper.items
         ],
     )
     return JSONResponse(
         content=body.model_dump(mode="json"), headers={**_PUBLIC_PAPER_CACHE, "X-Correlation-Id": correlation_id}
+    )
+
+
+@router.get("/assessments/published/{slug}/pdf")
+async def get_public_paper_pdf(
+    slug: str, request: Request, part: str = "de", credentials: OptionalBearer = None
+) -> Any:
+    """A public paper as a printable A4 PDF for a signed-in user: `part=de` the paper, `part=dap-an` its key and
+    worked solutions. A key is printed only as the question's own public page would show it (not while a school has
+    the question in an assignment open now: that question reads "đang ẩn"). 401 without a sign-in; 404 for anything
+    that is not a public, free, published paper."""
+    from app.modules.assembly.internal.paper_pdf import file_name, load_paper_for_print, locked_codes, render_paper_pdf
+    from app.modules.assets.public import AssetNotFoundError, fetch_asset_bytes, locate_asset
+
+    correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+    try:
+        verify_actor(request, credentials)
+    except (AuthTokenError, TenantSpoofingError) as exc:
+        return _problem(PlatformErrorCode.UNAUTHORIZED, str(exc), request, correlation_id)
+    if part not in ("de", "dap-an") or len(slug) > 160 or not re.fullmatch(r"[a-z0-9-]+", slug):
+        return _problem(PlatformErrorCode.NOT_FOUND, "paper not found", request, correlation_id)
+    locations = {}
+    async with tenant_transaction(SYSTEM_PUBLIC_TENANT_ID, role=DbRole.APP_RW) as session:
+        paper = await load_paper_for_print(session, slug)
+        if paper is not None:
+            for item in paper.items:
+                for asset_id in item.figure_ids:
+                    try:
+                        locations[asset_id] = await locate_asset(session, asset_id=asset_id)
+                    except AssetNotFoundError:
+                        continue
+    if paper is None:
+        return _problem(PlatformErrorCode.NOT_FOUND, "paper not found", request, correlation_id)
+    for item in paper.items:  # storage reads after the transaction (network I/O)
+        for asset_id in item.figure_ids:
+            if (loc := locations.get(asset_id)) is not None and loc.mime_type.startswith("image/"):
+                try:
+                    item.figures.append((loc.mime_type, await fetch_asset_bytes(loc)))
+                except AssetNotFoundError:
+                    continue
+    if part == "dap-an":
+        locked = await locked_codes({i.stable_code for i in paper.items})
+        for item in paper.items:
+            item.locked = item.stable_code in locked
+    data = await render_paper_pdf(paper, part)
+    name = file_name(paper, part)
+    ascii_name = re.sub(r"[^A-Za-z0-9.-]+", "-", paper.slug + ("-dap-an" if part == "dap-an" else "")) + ".pdf"
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
+            "Cache-Control": "private, no-store",
+            "X-Correlation-Id": correlation_id,
+        },
     )
 
 
@@ -506,9 +566,7 @@ async def get_assessments(
 
 
 @router.get("/assessments/by-code/{code}", response_model=ShareAssessmentResponse)
-async def get_assessment_by_share_code(
-    code: str, request: Request, credentials: OptionalBearer = None
-) -> Any:
+async def get_assessment_by_share_code(code: str, request: Request, credentials: OptionalBearer = None) -> Any:
     """Resolve a published paper by its short `share_code` or UUID link for any signed-in tenant member."""
     correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
     try:
@@ -768,7 +826,9 @@ def _draft_response(result: TeacherPaperDraftResult) -> TeacherPaperDraftRespons
         question_count=len(result.questions),
         skipped_question_count=len(draft.skipped),
         questions=[
-            DraftQuestionItem(**{**vars_of(q), "options": list(q.options), "figure_asset_ids": list(q.figure_asset_ids)})  # noqa: E501
+            DraftQuestionItem(
+                **{**vars_of(q), "options": list(q.options), "figure_asset_ids": list(q.figure_asset_ids)}
+            )  # noqa: E501
             for q in result.questions
         ],
         skipped_questions=[SkippedQuestionItem(**vars_of(s)) for s in draft.skipped],

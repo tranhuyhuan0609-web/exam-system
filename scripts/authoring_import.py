@@ -60,6 +60,7 @@ def _fold(text: str) -> str:
 MAX_FIGURES = 4
 FIGURE_RE = re.compile(r"media/[\w.-]+\.(?:png|jpe?g)", re.I)
 PAPER_SRC = Path(__file__).resolve().parents[1] / "authoring" / "papers" / "src"
+SYSTEM_TENANT = "00000000-0000-0000-0000-000000000000"
 
 
 def figure_png(drive_file_id: str, rel: str) -> bytes:
@@ -234,6 +235,9 @@ async def _context(tenant_slug: str, operator: str | None) -> tuple[uuid.UUID, u
     if tenant_id is None:
         raise SystemExit(f"NO_SUCH_TENANT {tenant_slug!r}")
     actor = await _operator_user(tenant_id, uuid.UUID(operator) if operator else None)
+    if actor is None and operator and str(tenant_id) == "00000000-0000-0000-0000-000000000000":
+        # the system tenant has no members: its public catalogue is signed by the H2Edu operator named explicitly
+        actor = uuid.UUID(operator)
     return tenant_id, actor
 
 
@@ -685,6 +689,7 @@ async def run_papers(args: argparse.Namespace) -> int:
                         s, tenant_id=tenant_id, created_by=actor, stable_code=paper.stable_code(number),
                         item_type=q.item_type, stem_text=q.stem,
                         figure_asset_ids=figure_ids, stem_media=media_for(figure_ids),
+                        visibility_scope="SYSTEM_PUBLIC" if str(tenant_id) == SYSTEM_TENANT else "TENANT_PRIVATE",
                         answer_schema=answer_schema_for(q.item_type, q.answer, options=list(options)),
                         options=tuple(OptionInput(key=k, text=t) for k, t in options), difficulty_level=q.difficulty,
                         rationale=rationale, primary_taxonomy_node_id=node.id,
@@ -692,7 +697,7 @@ async def run_papers(args: argparse.Namespace) -> int:
                         correlation_id=f"authoring-paper-{paper.drive_file_id}",
                     )  # fmt: skip
                     totals["stored" if ingested.created else "duplicate"] += 1
-                for number, k, v in paper.variants:
+                for number, k, v in [] if args.originals_only else paper.variants:
                     node = nodes.get(v.skill)
                     if node is None:
                         print(f"  {paper.drive_file_name} Câu {number} bt {k}: skill {v.skill!r} not in the catalog")
@@ -709,6 +714,7 @@ async def run_papers(args: argparse.Namespace) -> int:
                         s, tenant_id=tenant_id, created_by=actor, stable_code=paper.variant_code(number, k),
                         item_type=v.item_type, stem_text=v.stem,
                         figure_asset_ids=figure_ids, stem_media=media_for(figure_ids),
+                        visibility_scope="TENANT_PRIVATE",  # variants stay internal (antigravity-authoring policy)
                         answer_schema=answer_schema_for(v.item_type, v.answer, options=list(options)),
                         options=tuple(OptionInput(key=k2, text=t) for k2, t in options), difficulty_level=v.difficulty,
                         rationale=rationale, primary_taxonomy_node_id=node.id,
@@ -754,6 +760,8 @@ async def run_papers(args: argparse.Namespace) -> int:
                 created = await create_assessment(
                     s, tenant_id=tenant_id, title=plan.title, subject_code=spec.subject_code, grade_band="GRADE_12",
                     exam_type_code="THPT_MOCK", access_tier="FREE", rights_status="ALLOWED_DERIVATIVE",
+                    # a school / Sở paper in the system tenant is the public catalogue (the rights policy allows it)
+                    visibility_scope="SYSTEM_PUBLIC" if str(tenant_id) == str(SYSTEM_TENANT) else "TENANT_PRIVATE",
                 )  # fmt: skip
                 await s.execute(text("UPDATE assessments SET slug = :s WHERE id = :id"),
                                 {"s": paper.exam.slug, "id": created.id})  # fmt: skip
@@ -1313,6 +1321,11 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--dir", default="authoring/papers/out")
     pp.add_argument("--apply", action="store_true", help="store the questions as DRAFTs")
     pp.add_argument("--build", action="store_true", help="rebuild papers whose questions are published as exams")
+    pp.add_argument(
+        "--originals-only",
+        action="store_true",
+        help="store only the paper's own questions, not the variants (the public catalogue: --tenant system-public)",
+    )
     pp.add_argument("--min-ratio", type=float, default=0.9, help="published share of a paper needed to build it")
     pp.add_argument("--tool", default="antigravity")
     pp.add_argument("--todo", action="store_true", help="list the school papers of --exam-root not in the bank yet")

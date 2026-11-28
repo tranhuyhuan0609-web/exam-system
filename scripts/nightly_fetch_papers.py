@@ -5,6 +5,7 @@ agents always have papers to read without a browser. No AI is called: Drive down
     .venv\\Scripts\\python scripts\\nightly_fetch_papers.py --budget 200  # a bigger catch-up run
     .venv\\Scripts\\python scripts\\nightly_fetch_papers.py --status      # how far each bank is
 
+Then it fetches topic documents (chuyên đề, dạng, lý thuyết: scripts/fetch_topic_sources.py) with --topic-budget.
 Each run refreshes the todo list of every bank (`authoring_import.py papers --todo`: one entry per paper, papers
 already in the bank or transcribed left out), then fetches from the banks in the order below until the budget is
 spent. A paper already fetched is skipped, so a run that stops halfway loses nothing. Log: logs/fetch_papers.log.
@@ -67,10 +68,17 @@ def status() -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--budget", type=int, default=60, help="papers to fetch this run (default 60)")
+    parser.add_argument(
+        "--topic-budget", type=int, default=150, help="topic documents (chuyên đề, dạng) after the papers (default 150)"
+    )
     parser.add_argument("--status", action="store_true")
     args = parser.parse_args(argv)
     if args.status:
         status()
+        import fetch_topic_sources
+
+        print("Tài liệu chuyên đề:")
+        fetch_topic_sources.status()
         return 0
 
     left = args.budget
@@ -89,7 +97,15 @@ def main(argv: list[str] | None = None) -> int:
         done = asyncio.run(fps.run(entries))
         left -= len(entries)
         log(f"  {root}: fetched {done}/{len(entries)} ({todo} papers on the list)")
-    log(f"end: {args.budget - left} attempted")
+    log(f"end: {args.budget - left} papers attempted")
+    if args.topic_budget > 0:
+        import fetch_topic_sources
+
+        from app.modules.drive_sync.internal.thpt_manifest import ALL_DRIVE_ROOTS
+
+        roots = [r for r in ALL_DRIVE_ROOTS if not r.startswith("EXAM")]
+        done = asyncio.run(fetch_topic_sources.run(roots, args.topic_budget))
+        log(f"end: {done} topic documents attempted")
     return 0
 
 

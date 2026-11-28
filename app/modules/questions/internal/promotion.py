@@ -474,7 +474,8 @@ def public_answer_of(answer_schema: Mapping[str, Any], rationale_json: Mapping[s
     """What a visitor may read of an answer: the key (whitelisted fields only) and the solution steps. Never the
     rationale's provenance, votes, warnings or solver details."""
     key = {k: answer_schema[k] for k in PUBLIC_ANSWER_KEYS if k in answer_schema}
-    solution = _solution_text(rationale_json.get("solution_steps"))
+    # harvested questions keep `solution_steps`; authored ones (scripts/authoring_import.py) keep `explanation_md`
+    solution = _solution_text(rationale_json.get("solution_steps") or rationale_json.get("explanation_md"))
     if not key and not solution:
         return None
     return PublicAnswer(correct_answer=key or None, solution_summary=solution)
