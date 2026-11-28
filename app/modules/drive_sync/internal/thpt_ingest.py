@@ -655,7 +655,17 @@ async def _load_drive_completion_state(
                 {"t": tenant_id},
             )
         ).scalars().all()
-    complete_ids = frozenset(str(fid) for fid, _ in rows if fid)
+        # papers an author already transcribed (scripts/authoring_import.py papers: `AUTH-P-<drive id>-Qnnn`)
+        authored = (
+            await session.execute(
+                text(
+                    "SELECT DISTINCT substring(stable_code from 'AUTH-P-(.+)-Q[0-9]{3}') FROM questions "
+                    "WHERE tenant_id = :t AND stable_code LIKE 'AUTH-P-%'"
+                ),
+                {"t": tenant_id},
+            )
+        ).scalars().all()
+    complete_ids = frozenset(str(fid) for fid, _ in rows if fid) | frozenset(str(f) for f in authored if f)
     theory_ids = frozenset(str(fid) for fid, need in rows if fid and need)
     return complete_ids, theory_ids, frozenset(str(s) for s in slugs if s)
 

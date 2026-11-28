@@ -37,6 +37,9 @@ ITEM_TYPES = ("SINGLE_CHOICE", "CLUSTER_TRUE_FALSE", "SHORT_NUMERIC")
 LEVELS = ("NB", "TH", "VD", "VDC")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{2,60}$")
 CODE_PREFIX = "AUTH-"
+# how a variant was made from its source question (the 'multiply one good question' workflow)
+VARIANT_KINDS = ("REWORD", "NEW_NUMBERS", "NEW_ANGLE", "NEW_CONTEXT", "HARDER", "EASIER", "TO_TRUE_FALSE",
+                 "TO_SHORT_ANSWER", "TO_SINGLE_CHOICE")  # fmt: skip
 # lesson `## ` headings -> content block types (accent-insensitive prefixes)
 SECTION_BLOCKS = (
     (("cong thuc",), "FORMULA_BOX"),
@@ -69,6 +72,8 @@ class AuthoredQuestion:
     solution: str
     sympy: str | None
     inspired_by: str | None = None  # the reference it was modelled on (a Drive file / bank question): derivative
+    variant_of: str | None = None  # the stable code of the bank question this one was derived from
+    variant_kind: str | None = None  # one of VARIANT_KINDS
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -78,7 +83,7 @@ class AuthoredQuestion:
     @property
     def rights(self) -> str | None:
         """ALLOWED_DERIVATIVE for a question modelled on a reference; None: the command's --rights (OWNED)."""
-        return "ALLOWED_DERIVATIVE" if self.inspired_by else None
+        return "ALLOWED_DERIVATIVE" if self.inspired_by or self.variant_of else None
 
 
 def parse_question(raw: dict[str, Any]) -> AuthoredQuestion:
@@ -91,7 +96,11 @@ def parse_question(raw: dict[str, Any]) -> AuthoredQuestion:
         solution=_clean(str(raw.get("solution") or "")), sympy=(str(raw["sympy"]).strip() or None)
         if raw.get("sympy") else None, inspired_by=str(raw["inspired_by"]).strip()[:300] or None
         if raw.get("inspired_by") else None,
+        variant_of=str(raw.get("variant_of") or "").strip() or None,
+        variant_kind=str(raw.get("variant_kind") or "").strip().upper() or None,
     )  # fmt: skip
+    if (q.variant_of or q.variant_kind) and q.variant_kind not in VARIANT_KINDS:
+        q.errors.append(f"variant_kind: one of {', '.join(VARIANT_KINDS)}")
     if not ID_RE.fullmatch(q.id):
         q.errors.append("id: 3-61 chars of a-z 0-9 - _")
     if not q.skill:
@@ -240,7 +249,8 @@ async def _curriculum_of(session: Any, node: Any, nodes: dict[str, Any]) -> uuid
 def _files(args: argparse.Namespace, pattern: str) -> list[Path]:
     """The authored files of `--dir`; the `_example` files are checked but never stored."""
     files = sorted(p for p in Path(args.dir).glob(f"**/{pattern}") if p.name.upper() not in ("AGENTS.MD", "README.MD"))
-    return [p for p in files if not (args.apply and p.name.startswith("_"))]
+    storing = getattr(args, "apply", False) or getattr(args, "build", False)
+    return [p for p in files if not (storing and p.name.startswith("_"))]
 
 
 async def run_catalog(args: argparse.Namespace) -> int:
@@ -306,6 +316,7 @@ async def run_questions(args: argparse.Namespace) -> int:
                     "answer_source": "AUTHORED", "explanation_md": q.solution, "authoring_tool": args.tool,
                     **({"numeric_expression": q.sympy} if q.sympy else {}),
                     **({"inspired_by": q.inspired_by} if q.inspired_by else {}),
+                    **({"variant_of": q.variant_of, "variant_kind": q.variant_kind} if q.variant_of else {}),
                 }  # fmt: skip
                 ingested = await ingest_question(
                     s, tenant_id=tenant_id, created_by=actor, stable_code=q.stable_code, item_type=q.item_type,
@@ -371,6 +382,276 @@ async def run_lessons(args: argparse.Namespace) -> int:
             totals["stored"] += 1
     print(json.dumps({"mode": "apply" if args.apply else "check", "files": len(files), **totals}, ensure_ascii=False))
     return 1 if totals["errors"] and not args.apply else 0
+
+
+# ------------------------------------------------------------------------------------------------------ papers ---
+
+DRIVE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,60}$")
+
+
+@dataclass(slots=True)
+class TranscribedPaper:
+    drive_file_id: str
+    drive_file_name: str
+    exam_root: str
+    exam: Any  # ExamName
+    questions: list[tuple[int, AuthoredQuestion]]
+    variants: list[tuple[int, int, AuthoredQuestion]] = field(default_factory=list)  # (question no, k, variant)
+    errors: list[str] = field(default_factory=list)
+
+    def stable_code(self, number: int) -> str:
+        return f"AUTH-P-{self.drive_file_id}-Q{number:03d}"
+
+    def variant_code(self, number: int, k: int) -> str:
+        """`AUTH-V-…`: never matched by the paper's own `AUTH-P-<id>-Q%` codes when the paper is rebuilt."""
+        return f"AUTH-V-{self.drive_file_id}-Q{number:03d}-V{k}"
+
+
+def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
+    """A school / Sở / Bộ paper transcribed in full from the Drive: its file, its exam bank and every question in
+    the printed order (each one checked like an authored question)."""
+    from app.modules.drive_sync.internal.exam_naming import parse_exam_name
+    from app.modules.drive_sync.internal.thpt_manifest import THPT_EXAM_ROOTS
+
+    paper = TranscribedPaper(
+        drive_file_id=str(raw.get("drive_file_id") or "").strip(),
+        drive_file_name=str(raw.get("drive_file_name") or "").strip(),
+        exam_root=str(raw.get("exam_root") or "").strip().upper(), exam=None, questions=[],
+    )  # fmt: skip
+    if not DRIVE_ID_RE.fullmatch(paper.drive_file_id):
+        paper.errors.append("drive_file_id: the id in the file's Drive link (…/file/d/<id>/view)")
+    spec = THPT_EXAM_ROOTS.get(paper.exam_root)
+    if spec is None:
+        paper.errors.append(f"exam_root: one of {', '.join(THPT_EXAM_ROOTS)}")
+    elif not paper.drive_file_name:
+        paper.errors.append("drive_file_name: the file name as shown on the Drive")
+    else:
+        paper.exam = parse_exam_name(
+            paper.drive_file_name, subject_label=spec.subject_label, default_year=spec.exam_year or 2025,
+            default_kind=spec.exam_default_kind, school_folder=spec.school_folder,
+        )  # fmt: skip
+        if paper.exam is None:
+            paper.errors.append("drive_file_name: not an exam paper (matrix, cover, note…)")
+        elif not paper.exam.public_eligible:
+            paper.errors.append(
+                f"not a school / Sở paper ({paper.exam.kind}, {paper.exam.source_class}): review sets go through "
+                "'questions' with inspired_by"
+            )
+    items = raw.get("questions") or []
+    if not isinstance(items, list) or len(items) < 5:
+        paper.errors.append("questions: the whole paper (at least 5 questions)")
+        return paper
+    seen: set[int] = set()
+    for item in items:
+        number = int(item.get("number") or 0) if isinstance(item, dict) else 0
+        if number < 1 or number in seen:
+            paper.errors.append(f"questions: number {number} missing or repeated")
+            continue
+        seen.add(number)
+        q = parse_question({**item, "id": f"paper-q{number:03d}"})
+        if q.errors:
+            paper.errors.append(f"Câu {number}: " + "; ".join(q.errors))
+        paper.questions.append((number, q))
+        for k, var in enumerate(item.get("variants") or [], start=1):
+            var = var if isinstance(var, dict) else {}
+            v = parse_question({"skill": q.skill, **var, "id": f"paper-q{number:03d}-v{k}",
+                                "variant_of": f"Câu {number}", "variant_kind": var.get("kind")})  # fmt: skip
+            if _fold(v.stem) == _fold(q.stem):
+                v.errors.append("same stem as the source question")
+            if v.errors:
+                paper.errors.append(f"Câu {number} biến thể {k}: " + "; ".join(v.errors))
+            paper.variants.append((number, k, v))
+    if seen and sorted(seen) != list(range(1, max(seen) + 1)):
+        paper.errors.append("questions: numbers must run 1..N without gaps")
+    return paper
+
+
+async def run_papers_todo(args: argparse.Namespace) -> int:
+    """The school / Sở papers of one exam bank that nobody has ingested or transcribed yet, for the authors."""
+    from app.modules.drive_sync.internal.public_drive import PublicDriveClient
+    from app.modules.drive_sync.internal.thpt_ingest import _load_drive_completion_state
+    from app.modules.drive_sync.internal.thpt_manifest import THPT_EXAM_ROOTS, plan_ingest_units
+
+    spec = THPT_EXAM_ROOTS.get(args.exam_root.upper())
+    if spec is None:
+        raise SystemExit(f"exam_root: one of {', '.join(THPT_EXAM_ROOTS)}")
+    tenant_id, _ = await _context(args.tenant, None)
+    entries = await PublicDriveClient().list_folder(spec.folder_id, folder_path=f"/{spec.key}", recursive=True,
+                                                    max_depth=6, limit=5000)  # fmt: skip
+    units, _ = plan_ingest_units(spec, entries)
+    from sqlalchemy import text
+
+    from app.platform.tenancy import tenant_transaction
+
+    complete, _, _ = await _load_drive_completion_state(tenant_id)
+    async with tenant_transaction(tenant_id) as s:  # also the papers the harvest has started: it finishes them
+        started = set((await s.execute(text("SELECT replace(external_id, 'gdrive:', '') FROM source_documents "
+                                            "WHERE tenant_id = :t AND external_id LIKE 'gdrive:%'"),
+                                       {"t": tenant_id})).scalars())  # fmt: skip
+    todo = [u for u in units if u.target.exam is not None and u.target.exam.public_eligible
+            and u.primary.id not in complete and u.primary.id not in started]  # fmt: skip
+    todo.reverse()  # the daily harvest works from the top of the plan: the authors take it from the other end
+    lines = [f"# Đề trường/sở chưa có trong kho – {spec.label} ({len(todo)} đề)", "",
+             f'Ghi vào file JSON: "exam_root": "{spec.key}", "drive_file_id" và "drive_file_name" đúng như dưới.', ""]
+    for u in todo[: args.limit]:
+        e = u.primary
+        lines.append(f"- **{u.target.exam.title}**")
+        lines.append(f"  - drive_file_name: `{e.name}`")
+        lines.append(f"  - drive_file_id: `{e.id}` — https://drive.google.com/file/d/{e.id}/view")
+        if u.solution_companion:
+            lines.append(f"  - đáp án / lời giải: https://drive.google.com/file/d/{u.solution_companion.id}/view")
+    out = Path(args.dir).parent / f"todo_{spec.key}.md"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{out}: {len(todo)} papers to do (listed {min(len(todo), args.limit)})")
+    return 0
+
+
+async def run_papers(args: argparse.Namespace) -> int:
+    """Store transcribed papers (their questions, DRAFT, ALLOWED_DERIVATIVE: school papers are cleared for the
+    public catalogue) or, with --build, rebuild each paper whose questions Flow 3 published as a named exam."""
+    from sqlalchemy import text
+
+    from app.modules.questions.public import OptionInput, ingest_question, keyed_options
+    from app.platform.tenancy import DbRole, tenant_transaction
+
+    files = _files(args, "*.json")
+    if args.todo:
+        return await run_papers_todo(args)
+    tenant_id, actor = await _context(args.tenant, args.operator_user_id)
+    if (args.apply or args.build) and actor is None:
+        raise SystemExit("NO_OPERATOR_USER")
+    totals = {"ok": 0, "errors": 0, "stored": 0, "variants_stored": 0, "duplicate": 0, "built": 0, "not_ready": 0}
+    papers: list[TranscribedPaper] = []
+    for path in files:
+        try:
+            paper = parse_paper(json.loads(path.read_text(encoding="utf-8")))
+        except json.JSONDecodeError as exc:
+            print(f"  {path.name}: invalid JSON ({exc.msg})")
+            totals["errors"] += 1
+            continue
+        if paper.errors:
+            print(f"  {path.name}: " + " | ".join(paper.errors[:8]))
+            totals["errors"] += 1
+            continue
+        async with tenant_transaction(tenant_id) as s:
+            harvested = (
+                await s.execute(
+                    text("SELECT 1 FROM source_documents WHERE tenant_id = :t AND external_id = :e"),
+                    {"t": tenant_id, "e": f"gdrive:{paper.drive_file_id}"},
+                )
+            ).first()
+        if harvested:
+            print(f"  {path.name}: the Drive harvest has this paper (done or in progress) - skipped, pick another")
+            totals["skipped_harvested"] = totals.get("skipped_harvested", 0) + 1
+            continue
+        totals["ok"] += 1
+        papers.append(paper)
+        counts = f"{len(paper.questions)} câu + {len(paper.variants)} biến thể"
+        print(f"  {path.name}: {paper.exam.title} ({counts})")
+    if args.apply:
+        from app.infrastructure.ai_solver import answer_schema_for
+
+        async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
+            nodes = await _nodes(s)
+            for paper in papers:
+                for number, q in paper.questions:
+                    node = nodes.get(q.skill)
+                    if node is None:
+                        print(f"  {paper.drive_file_name} Câu {number}: skill {q.skill!r} not in the catalog")
+                        totals["errors"] += 1
+                        continue
+                    options = keyed_options(q.item_type, q.options)
+                    rationale = {
+                        "answer_source": "AUTHORED", "key_source": "PRINTED_ON_PAPER", "explanation_md": q.solution,
+                        "authoring_tool": args.tool,
+                        "drive_file_id": paper.drive_file_id, "exam": paper.exam.as_metadata(),
+                        "exam_question_no": number, **({"numeric_expression": q.sympy} if q.sympy else {}),
+                    }  # fmt: skip
+                    ingested = await ingest_question(
+                        s, tenant_id=tenant_id, created_by=actor, stable_code=paper.stable_code(number),
+                        item_type=q.item_type, stem_text=q.stem,
+                        answer_schema=answer_schema_for(q.item_type, q.answer, options=list(options)),
+                        options=tuple(OptionInput(key=k, text=t) for k, t in options), difficulty_level=q.difficulty,
+                        rationale=rationale, primary_taxonomy_node_id=node.id,
+                        curriculum_node_id=await _curriculum_of(s, node, nodes), rights_status="ALLOWED_DERIVATIVE",
+                        correlation_id=f"authoring-paper-{paper.drive_file_id}",
+                    )  # fmt: skip
+                    totals["stored" if ingested.created else "duplicate"] += 1
+                for number, k, v in paper.variants:
+                    node = nodes.get(v.skill)
+                    if node is None:
+                        print(f"  {paper.drive_file_name} Câu {number} bt {k}: skill {v.skill!r} not in the catalog")
+                        totals["errors"] += 1
+                        continue
+                    options = keyed_options(v.item_type, v.options)
+                    rationale = {
+                        "answer_source": "AUTHORED", "explanation_md": v.solution, "authoring_tool": args.tool,
+                        "variant_of": paper.stable_code(number), "variant_kind": v.variant_kind,
+                        "drive_file_id": paper.drive_file_id, **({"numeric_expression": v.sympy} if v.sympy else {}),
+                    }  # fmt: skip
+                    ingested = await ingest_question(
+                        s, tenant_id=tenant_id, created_by=actor, stable_code=paper.variant_code(number, k),
+                        item_type=v.item_type, stem_text=v.stem,
+                        answer_schema=answer_schema_for(v.item_type, v.answer, options=list(options)),
+                        options=tuple(OptionInput(key=k2, text=t) for k2, t in options), difficulty_level=v.difficulty,
+                        rationale=rationale, primary_taxonomy_node_id=node.id,
+                        curriculum_node_id=await _curriculum_of(s, node, nodes), rights_status="ALLOWED_DERIVATIVE",
+                        correlation_id=f"authoring-paper-{paper.drive_file_id}",
+                    )  # fmt: skip
+                    totals["variants_stored" if ingested.created else "duplicate"] += 1
+    if args.build:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import build_drive_exams as bde
+
+        from app.modules.assembly.public import assemble_from_question_versions, create_assessment, publish_assessment
+        from app.modules.drive_sync.public import THPT_EXAM_ROOTS
+
+        for paper in papers:
+            spec = THPT_EXAM_ROOTS[paper.exam_root]
+            async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
+                taken = set((await s.execute(text("SELECT slug FROM assessments WHERE tenant_id = :t AND slug "
+                                                  "IS NOT NULL"), {"t": tenant_id})).scalars())  # fmt: skip
+                if paper.exam.slug in taken:
+                    continue  # built before
+                rows = (
+                    await s.execute(
+                        text(
+                            "SELECT stable_code, current_version_id, item_type, "
+                            "  (publication_status = 'PUBLISHED' AND verification_status = 'VERIFIED') AS ok "
+                            "FROM questions WHERE tenant_id = :t AND stable_code LIKE :p "
+                            "AND current_version_id IS NOT NULL"
+                        ),
+                        {"t": tenant_id, "p": f"AUTH-P-{paper.drive_file_id}-Q%"},
+                    )
+                ).all()
+                bank = [bde.BankQuestion(int(re.search(r"-Q(\d{3})", r.stable_code).group(1)), r.current_version_id,
+                                         r.item_type, bool(r.ok)) for r in rows]  # fmt: skip
+                plan = bde.plan_paper(
+                    source_document_id=uuid.uuid4(), exam=paper.exam.as_metadata(), subject_code=spec.subject_code,
+                    questions=bank, expected=len(paper.questions), min_ratio=args.min_ratio, min_questions=5,
+                )  # fmt: skip
+                if plan.skipped_reason:
+                    print(f"  not ready: {paper.exam.title}: {plan.skipped_reason}")
+                    totals["not_ready"] += 1
+                    continue
+                created = await create_assessment(
+                    s, tenant_id=tenant_id, title=plan.title, subject_code=spec.subject_code, grade_band="GRADE_12",
+                    exam_type_code="THPT_MOCK", access_tier="FREE", rights_status="ALLOWED_DERIVATIVE",
+                )  # fmt: skip
+                await s.execute(text("UPDATE assessments SET slug = :s WHERE id = :id"),
+                                {"s": paper.exam.slug, "id": created.id})  # fmt: skip
+                await assemble_from_question_versions(
+                    s, created.id, items=plan.items, framework_code=bde.FRAMEWORK_CODE,
+                    random_seed=int(uuid.uuid5(uuid.NAMESPACE_URL, paper.exam.slug).hex[:8], 16),
+                    duration_seconds=bde.DURATION_MINUTES.get(spec.subject_code, bde.DEFAULT_DURATION_MINUTES) * 60,
+                    snapshot_framework_code=bde.SNAPSHOT_FRAMEWORK_CODE,
+                )  # fmt: skip
+                await publish_assessment(s, created.id, published_by=actor, correlation_id=f"paper:{paper.exam.slug}")
+                totals["built"] += 1
+                print(f"  built: {plan.title}")
+    mode = "build" if args.build else ("apply" if args.apply else "check")
+    print(json.dumps({"mode": mode, "files": len(files), **totals}, ensure_ascii=False))
+    return 1 if totals["errors"] and not (args.apply or args.build) else 0
 
 
 # ------------------------------------------------------------------------------------------------------ skills ---
@@ -613,6 +894,15 @@ def main(argv: list[str] | None = None) -> int:
         q.add_argument("--rights", default="OWNED", choices=("OWNED", "PENDING_REVIEW"),
                        help="OWNED for content written from scratch (default)")  # fmt: skip
         q.add_argument("--tool", default="antigravity", help="recorded as the authoring tool")
+    pp = sub.add_parser("papers", help="check / store (--apply) / rebuild (--build) transcribed school papers")
+    pp.add_argument("--dir", default="authoring/papers/out")
+    pp.add_argument("--apply", action="store_true", help="store the questions as DRAFTs")
+    pp.add_argument("--build", action="store_true", help="rebuild papers whose questions are published as exams")
+    pp.add_argument("--min-ratio", type=float, default=0.9, help="published share of a paper needed to build it")
+    pp.add_argument("--tool", default="antigravity")
+    pp.add_argument("--todo", action="store_true", help="list the school papers of --exam-root not in the bank yet")
+    pp.add_argument("--exam-root", default="EXAM25_MATH", help="with --todo: e.g. EXAM25_MATH, EXAM25_HIST")
+    pp.add_argument("--limit", type=int, default=60, help="with --todo: papers listed")
     sk = sub.add_parser("skills", help="check (and with --apply create) the dạng proposed for a bài")
     sk.add_argument("--dir", default="authoring/skills/out")
     sk.add_argument("--apply", action="store_true", help="create the SKILL nodes (default: check only)")
@@ -620,12 +910,12 @@ def main(argv: list[str] | None = None) -> int:
     rf.add_argument("--node", required=True, help="a bài or dạng code from the catalog")
     rf.add_argument("--samples", type=int, default=30)
     rf.add_argument("--out", default="authoring/reference")
-    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf):
+    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp):
         q.add_argument("--tenant", default="h2edu-demo")
         q.add_argument("--operator-user-id")
     args = p.parse_args(argv)
     runner = {"catalog": run_catalog, "questions": run_questions, "lessons": run_lessons, "skills": run_skills,
-              "reference": run_reference}[args.cmd]  # fmt: skip
+              "papers": run_papers, "reference": run_reference}[args.cmd]  # fmt: skip
     return asyncio.run(runner(args))
 
 

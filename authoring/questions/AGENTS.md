@@ -54,6 +54,9 @@ Mỗi dòng của file `out/<mã dạng>.jsonl` là một đối tượng JSON. 
 | `solution` | có | Lời giải từng bước, có giải thích các phương án nhiễu |
 | `sympy` | **nên có** với câu tính toán | Biểu thức SymPy cho ra giá trị của đáp án, ví dụ `"Rational(1,4)"`. Với `SINGLE_CHOICE` thì đó là giá trị của phương án đúng |
 | `inspired_by` | khi có tham khảo | Mã `ref` của câu mẫu hoặc tên file Drive đã tham khảo |
+| `variant_of`, `variant_kind` | khi nhân bản từ một câu có sẵn trong kho | `variant_of` là mã `ref` của câu gốc (ví dụ `GDRIVE-1OP6oCxTHNsS-Q003`). `variant_kind` lấy một giá trị trong `../papers/AGENTS.md`, ví dụ `HARDER` hoặc `TO_TRUE_FALSE` |
+
+> Muốn chép cả một đề trường/sở rồi nhân bản từng câu thì làm theo `../papers/AGENTS.md`.
 
 ## Quy tắc kỹ thuật
 1. **Câu tự đứng được, không cần hình.** Bảng thì viết bằng bảng Markdown. Không viết "như hình vẽ".

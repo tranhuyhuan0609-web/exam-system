@@ -32,3 +32,4 @@ pilot-out/
 
 # authoring study packs hold third-party material (scripts/authoring_import.py reference)
 authoring/reference/
+authoring/papers/todo_*.md

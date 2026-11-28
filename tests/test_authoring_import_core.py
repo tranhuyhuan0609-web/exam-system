@@ -83,3 +83,31 @@ def test_skill_proposals() -> None:
     assert ai.parse_skills({"lesson": "x", "skills": ["Chỉ một dạng"]}).errors
     dup = ai.parse_skills({"lesson": "x", "skills": ["Nhận biết ester", "nhận biết ESTER"]})
     assert any("duplicate" in e for e in dup.errors)
+
+
+def test_transcribed_paper_with_variants() -> None:
+    raw = json.loads((ROOT / "authoring/papers/out/_example.json").read_text(encoding="utf-8"))
+    paper = ai.parse_paper(raw)
+    assert paper.errors == []
+    assert paper.exam.title == "Đề thi thử TN THPT 2025 môn Toán – Sở GD&ĐT Ninh Bình"
+    assert len(paper.questions) == 5 and len(paper.variants) == 4
+    assert paper.stable_code(1) == "AUTH-P-EXAMPLE_ONLY_not_a_real_drive_id_0001-Q001"
+    assert paper.variant_code(1, 3) == "AUTH-V-EXAMPLE_ONLY_not_a_real_drive_id_0001-Q001-V3"
+    kinds = [v.variant_kind for _, _, v in paper.variants]
+    assert kinds == ["NEW_NUMBERS", "HARDER", "TO_TRUE_FALSE", "TO_SHORT_ANSWER"]
+    assert all(v.rights == "ALLOWED_DERIVATIVE" for _, _, v in paper.variants)
+
+
+def test_paper_checks() -> None:
+    raw = json.loads((ROOT / "authoring/papers/out/_example.json").read_text(encoding="utf-8"))
+    review = ai.parse_paper({**raw, "drive_file_name": "Đề số 3 - Tổ 2.docx", "exam_root": "EXAM25_PHYS_SETS"})
+    assert any("not a school" in e for e in review.errors)
+    renumbered = [{**q, "number": 6} if q["number"] == 5 else q for q in raw["questions"]]
+    gap = ai.parse_paper({**raw, "questions": renumbered})
+    assert any("without gaps" in e for e in gap.errors)
+    same = json.loads(json.dumps(raw))
+    same["questions"][0]["variants"][0]["stem"] = same["questions"][0]["stem"]
+    assert any("same stem" in e for e in ai.parse_paper(same).errors)
+    bad_kind = json.loads(json.dumps(raw))
+    bad_kind["questions"][0]["variants"][0]["kind"] = "COPY"
+    assert any("variant_kind" in e for e in ai.parse_paper(bad_kind).errors)

@@ -1,0 +1,65 @@
+# Chép đề trường/sở và nhân bản câu hỏi (tài khoản Pro #1)
+
+Mục tiêu: **làm dày ngân hàng thật nhanh nhưng vẫn chất lượng**. Mỗi đề thi thử của trường/sở mang lại:
+1. **Bản gốc của đề**, chép đúng từng câu. Hệ thống ghép lại thành đề có tên cho học sinh luyện đúng đề thật.
+2. **Nhiều câu mới nhân bản từ mỗi câu gốc**: đổi lời, đổi số liệu, đổi cách hỏi, nâng độ khó, chuyển sang Đúng/Sai hoặc Trả lời ngắn. Các câu này vào ngân hàng thành câu riêng.
+
+Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90–110 câu**.
+
+## Quy trình
+1. **Chọn đề.** Mở `todo_<kho>.md` (ví dụ `todo_EXAM25_MATH.md`) và **lấy đề từ trên xuống**. Danh sách đã được đảo ngược sẵn; bộ cào tự động đi đầu bên kia nên hai bên không đụng nhau. Nếu chưa có file danh sách, tạo bằng lệnh:
+   ```
+   python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH
+   ```
+2. **Mở file đề bằng trình duyệt** (link Drive trong danh sách). Mở cả file đáp án hoặc lời giải nếu có.
+3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. Lời giải viết lại từng bước bằng lời của bạn.
+4. **Gắn dạng cho mỗi câu** bằng mã dạng trong `../catalog/<môn>_<lớp>.md`. Đề thi lớp 12 có cả câu thuộc lớp 10, 11, nên tra đúng catalog của lớp đó.
+5. **Nhân bản:** với mỗi câu, viết **2–4 biến thể** trong mảng `variants` (xem bảng bên dưới).
+6. **Tự kiểm tra:**
+   ```
+   python scripts/authoring_import.py papers --dir authoring/papers/out
+   ```
+   Sửa đến khi hết lỗi. **Không chạy lệnh với `--apply` hoặc `--build`**.
+
+## Định dạng file
+Xem mẫu đầy đủ ở `out/_example.json`.
+
+```json
+{
+  "drive_file_id": "1MnaxiezEDdchXKFjg6LtFdtjYYpqFAu6",
+  "drive_file_name": "THPT VĨNH LỘC.pdf",
+  "exam_root": "EXAM25_MATH",
+  "questions": [
+    {"number": 1, "skill": "toan-12.c1.b1.d2", "item_type": "SINGLE_CHOICE", "difficulty": "TH",
+     "stem": "...", "options": ["...", "...", "...", "..."], "answer": "A", "solution": "...", "sympy": null,
+     "variants": [
+       {"kind": "NEW_NUMBERS", "item_type": "SINGLE_CHOICE", "difficulty": "TH", "stem": "...", "options": [...], "answer": "B", "solution": "..."},
+       {"kind": "TO_TRUE_FALSE", "item_type": "CLUSTER_TRUE_FALSE", ...}
+     ]}
+  ]
+}
+```
+
+- `drive_file_id` và `drive_file_name` chép **đúng nguyên văn** từ danh sách todo. Tên đề kiểu "Đề thi thử TN THPT 2025 môn Toán – Trường THPT Vĩnh Lộc" do hệ thống tự đặt.
+- `number` đánh liền 1..N theo đúng đề. Phải chép **cả đề**, không bỏ câu.
+- Các trường của câu hỏi giống `../questions/AGENTS.md` (`skill`, `item_type`, `difficulty`, `stem`, `options`, `answer`, `solution`, `sympy`).
+
+## Các kiểu biến thể (`kind`)
+| kind | Làm gì |
+|---|---|
+| `REWORD` | Viết lại lời và cách diễn đạt, giữ nguyên bản chất |
+| `NEW_NUMBERS` | Đổi số liệu, hàm số hoặc hệ số, sao cho đáp án mới vẫn đẹp và có giải lại đầy đủ |
+| `NEW_ANGLE` | Hỏi ngược hoặc hỏi đại lượng khác trên cùng tình huống |
+| `NEW_CONTEXT` | Đặt vào bối cảnh thực tế khác (kinh tế, vật lí, đời sống…) |
+| `HARDER` | Nâng 1 mức độ (TH → VD, VD → VDC): thêm tham số, thêm bước suy luận |
+| `EASIER` | Hạ 1 mức để làm câu nền tảng |
+| `TO_TRUE_FALSE` | Chuyển thành cụm 4 mệnh đề Đúng/Sai, độ khó tăng dần |
+| `TO_SHORT_ANSWER` | Chuyển thành câu trả lời ngắn (đáp án là số, tối đa 4 ký tự) |
+| `TO_SINGLE_CHOICE` | Chuyển câu Đ/S hoặc trả lời ngắn thành câu 4 phương án |
+
+## Quy tắc chất lượng cho biến thể
+- Mỗi biến thể phải **thực sự khác**: không chỉ đổi một con số mà giữ nguyên mọi thứ. Đề bài trùng y câu gốc sẽ bị lệnh kiểm tra từ chối.
+- **Tự giải lại** mọi biến thể. Câu tính toán phải có `sympy`.
+- Ưu tiên `HARDER`, `TO_TRUE_FALSE`, `TO_SHORT_ANSWER`, vì kho đang thiếu câu vận dụng và hai loại câu mới của đề 2025.
+- Bỏ qua câu gốc cần hình vẽ mà không mô tả được bằng chữ hoặc bảng. Khi đó vẫn chép câu gốc, mô tả hình thật rõ bằng lời, nhưng **không nhân bản** câu đó.
+- Không đưa tên trường, tên người hay logo vào đề bài.

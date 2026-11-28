@@ -1,0 +1,56 @@
+{
+  "drive_file_id": "EXAMPLE_ONLY_not_a_real_drive_id_0001",
+  "drive_file_name": "11. SỞ GIÁO DỤC NINH BÌNH (Thi thử TN THPT 2025 môn Toán).docx",
+  "exam_root": "EXAM25_MATH",
+  "questions": [
+    {
+      "number": 1, "skill": "toan-12.c1.b1.d2", "item_type": "SINGLE_CHOICE", "difficulty": "TH",
+      "stem": "Hàm số $y = x^3 - 3x^2 + 2$ nghịch biến trên khoảng nào dưới đây?",
+      "options": ["$(0; 2)$", "$(-\\infty; 0)$", "$(2; +\\infty)$", "$(-2; 0)$"], "answer": "A",
+      "solution": "Ta có $y' = 3x^2 - 6x = 3x(x - 2)$, $y' < 0 \\Leftrightarrow 0 < x < 2$. Vậy hàm số nghịch biến trên $(0; 2)$.",
+      "variants": [
+        {"kind": "NEW_NUMBERS", "item_type": "SINGLE_CHOICE", "difficulty": "TH",
+         "stem": "Hàm số $y = x^3 - 6x^2 + 5$ nghịch biến trên khoảng nào dưới đây?",
+         "options": ["$(-\\infty; 0)$", "$(0; 4)$", "$(4; +\\infty)$", "$(-4; 0)$"], "answer": "B",
+         "solution": "Ta có $y' = 3x^2 - 12x = 3x(x - 4) < 0 \\Leftrightarrow 0 < x < 4$. Phương án A, C là các khoảng đồng biến; D nhầm dấu nghiệm."},
+        {"kind": "HARDER", "item_type": "SINGLE_CHOICE", "difficulty": "VD",
+         "stem": "Tìm tất cả các giá trị thực của tham số $m$ để hàm số $y = x^3 - 3x^2 + mx + 2$ đồng biến trên $\\mathbb{R}$.",
+         "options": ["$m \\ge 3$", "$m > 3$", "$m \\le 3$", "$m < 3$"], "answer": "A",
+         "solution": "Ta có $y' = 3x^2 - 6x + m$. Hàm số đồng biến trên $\\mathbb{R}$ khi $y' \\ge 0$ với mọi $x$, tức $\\Delta' = 9 - 3m \\le 0 \\Leftrightarrow m \\ge 3$. Với $m = 3$ thì $y' = 3(x-1)^2 \\ge 0$, chỉ bằng $0$ tại một điểm nên vẫn thỏa mãn (bẫy ở phương án B)."},
+        {"kind": "TO_TRUE_FALSE", "item_type": "CLUSTER_TRUE_FALSE", "difficulty": "TH",
+         "stem": "Cho hàm số $f(x) = x^3 - 3x^2 + 2$. Xét tính đúng sai của các mệnh đề sau.",
+         "options": ["$f'(x) = 3x^2 - 6x$.", "Hàm số nghịch biến trên khoảng $(0; 2)$.", "Hàm số đồng biến trên $(-\\infty; 0) \\cup (2; +\\infty)$.", "$f(1) > f\\left(\\frac{3}{2}\\right)$."],
+         "answer": "ĐĐSĐ",
+         "solution": "a) Đúng. b) Đúng vì $f'(x) < 0$ trên $(0; 2)$. c) Sai: phải nói đồng biến trên từng khoảng $(-\\infty; 0)$ và $(2; +\\infty)$, không dùng dấu hợp. d) Đúng vì $1 < \\frac{3}{2}$ cùng thuộc $(0; 2)$, nơi hàm số nghịch biến."},
+        {"kind": "TO_SHORT_ANSWER", "item_type": "SHORT_NUMERIC", "difficulty": "TH",
+         "stem": "Hàm số $y = x^3 - 3x^2 + 2$ nghịch biến trên khoảng $(a; b)$ với $a < b$. Tính $b - a$.",
+         "options": [], "answer": "2", "sympy": "2 - 0",
+         "solution": "Ta có $y' = 3x(x - 2) < 0 \\Leftrightarrow 0 < x < 2$, nên $a = 0$, $b = 2$ và $b - a = 2$."}
+      ]
+    },
+    {
+      "number": 2, "skill": "k12.math.toan_12.c1.b2.d6", "item_type": "SINGLE_CHOICE", "difficulty": "NB",
+      "stem": "Hàm số $y = x^4 - 2x^2$ có bao nhiêu điểm cực trị?",
+      "options": ["$1$", "$2$", "$3$", "$0$"], "answer": "C",
+      "solution": "Ta có $y' = 4x^3 - 4x = 4x(x^2 - 1)$, có 3 nghiệm đơn $x = 0, x = \\pm 1$ nên hàm số có 3 điểm cực trị."
+    },
+    {
+      "number": 3, "skill": "toan-12.c1.b3.d1", "item_type": "SINGLE_CHOICE", "difficulty": "TH",
+      "stem": "Giá trị lớn nhất của hàm số $y = -x^2 + 4x$ trên đoạn $[0; 3]$ bằng",
+      "options": ["$3$", "$4$", "$0$", "$5$"], "answer": "B", "sympy": "4",
+      "solution": "Ta có $y' = -2x + 4 = 0 \\Leftrightarrow x = 2 \\in [0; 3]$; $y(0) = 0$, $y(2) = 4$, $y(3) = 3$. Vậy giá trị lớn nhất là $4$."
+    },
+    {
+      "number": 4, "skill": "toan-12.c1.b3.d1", "item_type": "SHORT_NUMERIC", "difficulty": "TH",
+      "stem": "Tìm giá trị nhỏ nhất của hàm số $y = x + \\dfrac{4}{x}$ trên khoảng $(0; +\\infty)$.",
+      "options": [], "answer": "4", "sympy": "4",
+      "solution": "Ta có $y' = 1 - \\dfrac{4}{x^2} = 0 \\Leftrightarrow x = 2$ (vì $x > 0$). Lập bảng biến thiên được giá trị nhỏ nhất là $y(2) = 4$."
+    },
+    {
+      "number": 5, "skill": "toan-12.c1.b1.d2", "item_type": "SINGLE_CHOICE", "difficulty": "NB",
+      "stem": "Hàm số nào dưới đây đồng biến trên $\\mathbb{R}$?",
+      "options": ["$y = x^3 + x$", "$y = x^2 + 1$", "$y = x^4$", "$y = -x^3$"], "answer": "A",
+      "solution": "Hàm số $y = x^3 + x$ có $y' = 3x^2 + 1 > 0$ với mọi $x$ nên đồng biến trên $\\mathbb{R}$. Các hàm còn lại có đoạn nghịch biến."
+    }
+  ]
+}
