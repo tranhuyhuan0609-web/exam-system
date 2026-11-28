@@ -20,11 +20,11 @@ Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90
      ```
    - Đọc `src/<drive_file_id>/de.md` trước. Đáp án đúng thường được **gạch chân `<u>…</u>` hoặc tô `==…==`**; nhiều đề có cả lời giải ở cuối file.
    - Dòng đầu `de.md` cho biết cần xem gì thêm:
-     - công thức đã là LaTeX `$...$` thì **không cần mở ảnh nào**;
-     - thấy `⟦CT⟧` (công thức MathType) thì mở **ảnh trang** `src/<id>/pages/page-N.png` để chép công thức, **lần lượt từng trang**, chỉ mở trang đang chép;
+     - công thức (kể cả MathType) đã được chuyển sẵn thành LaTeX `$...$`: **chép nguyên văn, không cần mở ảnh trang**;
+     - chỉ chỗ nào còn `⟦CT⟧` (hiếm) mới mở **ảnh trang** `src/<id>/pages/page-N.png`, và chỉ trang chứa chỗ đó;
      - hình vẽ, đồ thị: mở ảnh `src/<id>/media/…` được link ngay trong `de.md`.
    - Chỉ mở link Drive bằng trình duyệt khi thư mục `src/<id>/` không tải được.
-3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. Lời giải viết lại từng bước bằng lời của bạn.
+3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. **Nếu `de.md` có lời giải chi tiết của đề** (thường ở cuối file), diễn đạt lại lời giải đó bằng lời của bạn thay vì tự giải lại từ đầu (nhanh và ít sai hơn); chỉ tự giải khi đề không có lời giải.
 4. **Gắn dạng cho mỗi câu** bằng mã dạng trong `../catalog/<môn>_<lớp>.md`. Đề thi lớp 12 có cả câu thuộc lớp 10, 11, nên tra đúng catalog của lớp đó.
 5. **Nhân bản:** với mỗi câu, viết **2–4 biến thể** trong mảng `variants` (xem bảng bên dưới).
 6. **Tự kiểm tra:**

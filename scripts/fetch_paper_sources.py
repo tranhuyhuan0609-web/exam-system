@@ -101,14 +101,18 @@ def render_pages(raw: bytes, ext: str, folder: Path, dpi: int = 130) -> int:
     return doc.page_count
 
 
-def docx_markdown(raw: bytes, folder: Path) -> tuple[str, int, int]:
-    """pandoc: Word equations as LaTeX, tables as pipe rows, figures extracted to media/. MathType equations
-    (pictures to pandoc) become ⟦CT⟧ markers to read off the page images. Returns (md, figures, equations)."""
+def docx_markdown(raw: bytes, folder: Path) -> tuple[str, int, int, int]:
+    """pandoc: Word equations as LaTeX, tables as pipe rows, figures extracted to media/. MathType equations are
+    decoded from the file itself (`parsers.replace_mathtype_objects`); one that is not decoded, and any equation left
+    as a picture, becomes a ⟦CT⟧ marker to read off the page images. Returns (md, figures, decoded, unreadable)."""
     import pypandoc
 
+    from app.modules.parsers.public import replace_mathtype_objects
+
+    marked, formulas = replace_mathtype_objects(raw)
     with tempfile.TemporaryDirectory(prefix="paper-") as tmp:
         src = Path(tmp) / "paper.docx"
-        src.write_bytes(raw)
+        src.write_bytes(marked)
         md = pypandoc.convert_file(
             str(src),
             to="markdown-simple_tables-multiline_tables-grid_tables-raw_html",
@@ -116,12 +120,16 @@ def docx_markdown(raw: bytes, folder: Path) -> tuple[str, int, int]:
         )
     # pandoc writes absolute paths; the agent reads links relative to the folder
     md = re.sub(r"\]\([^)\s]*?[\\/]media[\\/]", "](media/", md)
-    equations = len(_EQUATION_PICTURE.findall(md))
+    for marker, latex in formulas.items():
+        md = md.replace(marker, f"${latex}$" if latex else "⟦CT⟧")
+    pictures = len(_EQUATION_PICTURE.findall(md))
     md = _EQUATION_PICTURE.sub("⟦CT⟧", md)
     for pic in (folder / "media").glob("*") if (folder / "media").exists() else []:
         if pic.suffix.lower() in (".wmf", ".emf"):
             pic.unlink()  # nothing to read in them: the page images show the same formulas
-    return _marks(md), len(_IMAGE.findall(md)), equations
+    decoded = sum(1 for v in formulas.values() if v)
+    unreadable = len(formulas) - decoded + pictures
+    return _marks(md), len(_IMAGE.findall(md)), decoded, unreadable
 
 
 def pdf_markdown(raw: bytes) -> str:
@@ -136,25 +144,32 @@ async def fetch(entry: dict[str, str]) -> str:
 
     folder = SRC / entry["id"]
     folder.mkdir(parents=True, exist_ok=True)
-    raw = await PublicDriveClient().download(entry["id"])
+    kept = next(iter(folder.glob("original.*")), None) if entry.get("reconvert") else None
+    raw = kept.read_bytes() if kept else await PublicDriveClient().download(entry["id"])
     name = entry["name"]
-    ext = Path(name).suffix.lower() or (".pdf" if raw[:4] == b"%PDF" else ".docx")
-    (folder / f"original{ext}").write_bytes(raw)
+    ext = kept.suffix.lower() if kept else Path(name).suffix.lower() or (".pdf" if raw[:4] == b"%PDF" else ".docx")
+    if kept:
+        for old in ("pages", "media"):
+            shutil.rmtree(folder / old, ignore_errors=True)
+    else:
+        (folder / f"original{ext}").write_bytes(raw)
 
     notes: list[str] = []
     if ext == ".docx":
-        md, figures, equations = await asyncio.to_thread(docx_markdown, raw, folder)
+        md, figures, decoded, unreadable = await asyncio.to_thread(docx_markdown, raw, folder)
         if figures:
             notes.append(f"{figures} hình vẽ/bảng ảnh trong media/ (link ngay trong de.md)")
-        if equations:
+        if decoded:
+            notes.append(f"{decoded} công thức MathType đã chuyển sẵn thành LaTeX trong de.md")
+        if unreadable:
             pages = await asyncio.to_thread(render_pages, raw, ext, folder)
             notes.append(
-                f"{equations} công thức MathType được thay bằng ⟦CT⟧: đọc công thức trên pages/page-1..{pages}.png"
+                f"{unreadable} công thức chưa đọc được (⟦CT⟧): xem đúng chỗ đó trên pages/page-1..{pages}.png"
                 if pages
-                else f"{equations} công thức MathType (⟦CT⟧) nhưng máy chưa có LibreOffice để vẽ trang: mở file gốc"
+                else f"{unreadable} công thức chưa đọc được (⟦CT⟧) và máy chưa có LibreOffice để vẽ trang: mở file gốc"
             )
         else:
-            notes.append("công thức đã là LaTeX trong de.md: không cần mở ảnh trang")
+            notes.append("mọi công thức đã là LaTeX trong de.md: không cần mở ảnh trang")
     elif ext == ".pdf":
         md = await asyncio.to_thread(pdf_markdown, raw)
         pages = await asyncio.to_thread(render_pages, raw, ext, folder)
@@ -198,9 +213,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--id", action="append", help="a Drive file id to fetch (repeatable)")
     parser.add_argument("--name", default="", help="with one --id: its drive_file_name")
     parser.add_argument("--root", default="EXAM25_MATH", help="with --id: its exam_root")
+    parser.add_argument(
+        "--reconvert", action="store_true", help="rebuild de.md of every fetched paper from its kept original"
+    )
     args = parser.parse_args(argv)
 
-    if args.id:
+    if args.reconvert:
+        entries = []
+        for info in sorted(SRC.glob("*/info.json")):
+            meta = json.loads(info.read_text(encoding="utf-8"))
+            entries.append({"id": meta["drive_file_id"], "name": meta["drive_file_name"],
+                            "exam_root": meta["exam_root"], "reconvert": "1"})  # fmt: skip
+    elif args.id:
         known = {e["id"]: e for f in PAPERS.glob("todo_*.md") for e in todo_entries(f.stem.removeprefix("todo_"))}
         entries = [known.get(i) or {"id": i, "name": args.name or f"{i}.docx", "exam_root": args.root} for i in args.id]
     elif args.exam_root:

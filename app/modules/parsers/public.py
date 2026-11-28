@@ -15,6 +15,7 @@ from .internal.bulk_import import (
 from .internal.bulk_import import validate as validate_import_question
 from .internal.document_converter import convert_office_bytes_to_pdf, extract_docx_plain_text
 from .internal.docx_math import DocxReading, extract_docx_study_markdown, read_docx_formulas
+from .internal.mtef import mtef_to_latex, replace_mathtype_objects
 from .internal.pdf_extractor import (
     ExtractedQuestionDraft,
     ExtractedSectionDraft,
@@ -90,6 +91,8 @@ __all__ = [
     "DocumentXmlTooLargeError",
     "DangStudySection",
     "DocxReading",
+    "mtef_to_latex",
+    "replace_mathtype_objects",
     "ExtractedQuestionDraft",
     "ExtractedSectionDraft",
     "ExtractionRun",

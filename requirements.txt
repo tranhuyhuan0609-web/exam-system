@@ -11,6 +11,7 @@ email-validator>=2.2
 openpyxl>=3.1
 python-docx>=1.1
 pypandoc-binary>=1.13  # pandoc bundled: Word files (text + Equation objects) read locally as Markdown + LaTeX
+olefile>=0.47  # MathType equations (OLE objects of Word papers) decoded to LaTeX, app/modules/parsers/internal/mtef.py (BSD-2)
 pypdfium2>=5.0  # PDF reading and rendering (Apache-2.0/BSD)
 pdfplumber>=0.11  # words, tables and drawings with positions (MIT)
 pypdf>=5.0  # stamping overlays onto pages, PDF assembly helpers (BSD-3)
