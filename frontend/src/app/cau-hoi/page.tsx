@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import React, { cache } from "react";
 import { PublicSiteHeader } from "@/components/public/PublicSiteHeader";
+import { SiteFooter } from "@/components/site/SiteFooter";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
 import {
   breadcrumbJsonLd,
@@ -16,6 +17,7 @@ import {
   type PublishedQuestionEntry,
   questionHref,
   resolveSiteUrl,
+  subjectHref,
   subjectLabelOf,
 } from "@/lib/public-seo";
 
@@ -92,6 +94,38 @@ const loadDirectory = cache(async (type: string, difficulty: string, cursor: str
   return { page: page.data, versions: versions.status === "ok" ? versions.data : [] };
 });
 
+const PART_PILLS = [
+  { type: "SINGLE_CHOICE", label: "Phần I · Trắc nghiệm", tone: "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300" },
+  { type: "CLUSTER_TRUE_FALSE", label: "Phần II · Đúng/Sai", tone: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" },
+  { type: "SHORT_NUMERIC", label: "Phần III · Trả lời ngắn", tone: "bg-amber-50 text-amber-700 dark:bg-amber-400/10 dark:text-amber-300" },
+] as const;
+
+const DIFFICULTY_DOT: Readonly<Record<string, string>> = {
+  NB: "bg-emerald-500",
+  TH: "bg-blue-500",
+  VD: "bg-amber-500",
+  VDC: "bg-rose-500",
+};
+
+const DIFFICULTY_CHIP: Readonly<Record<string, string>> = {
+  NB: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300",
+  TH: "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300",
+  VD: "bg-amber-50 text-amber-700 dark:bg-amber-400/10 dark:text-amber-300",
+  VDC: "bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300",
+};
+
+/** One link per published book (Toán 12, Vật lí 11, ...), highest grade first. */
+function subjectLinks(versions: readonly PublicCurriculumVersion[]): { href: string; label: string }[] {
+  const seen = new Map<string, { href: string; label: string; grade: number }>();
+  for (const v of versions) {
+    const href = subjectHref(v);
+    if (!seen.has(href)) seen.set(href, { href, label: subjectLabelOf(v).short, grade: Number(v.grade_level) || 0 });
+  }
+  return [...seen.values()]
+    .sort((a, b) => b.grade - a.grade || a.label.localeCompare(b.label, "vi"))
+    .map(({ href, label }) => ({ href, label }));
+}
+
 function topicLabel(versions: readonly PublicCurriculumVersion[], q: PublishedQuestionEntry): string | null {
   const found = curriculumNodeTitle(versions, q.curriculum_node_id);
   return found ? `${subjectLabelOf(found.version).short} · ${found.node.title}` : null;
@@ -150,162 +184,246 @@ export default async function PublicQuestionDirectoryPage({ searchParams }: Publ
     ],
   };
 
+  const subjects = subjectLinks(versions);
+  const activeFilters = [
+    query.type ? { label: ITEM_TYPE_LABELS[query.type] ?? query.type, href: directoryHref({ difficulty: query.difficulty }) } : null,
+    query.difficulty
+      ? { label: DIFFICULTY_LABELS[query.difficulty] ?? query.difficulty, href: directoryHref({ type: query.type }) }
+      : null,
+  ].filter((f): f is { label: string; href: string } => f !== null);
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[var(--bg-canvas)]">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(jsonLd)} />
 
       <PublicSiteHeader active="cau-hoi" />
 
-      <main data-testid="cau-hoi-directory-main" className="mx-auto max-w-5xl space-y-6 px-4 py-8">
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500">
-          <Link href="/" className="hover:text-blue-700 hover:underline">
+      <main data-testid="cau-hoi-directory-main" className="container-x space-y-6 py-6 sm:py-8">
+        <nav aria-label="Breadcrumb" className="muted flex items-center gap-1.5 text-xs">
+          <Link href="/" className="hover:text-blue-600 hover:underline">
             Trang chủ
           </Link>
-          <span>/</span>
-          <span className="font-semibold text-slate-800">Ngân hàng câu hỏi</span>
+          <span aria-hidden>›</span>
+          <span className="font-semibold text-slate-800 dark:text-slate-100">Ngân hàng câu hỏi</span>
         </nav>
 
-        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+        <section className="card relative overflow-hidden p-6 sm:p-8">
+          <div className="grid-dots pointer-events-none absolute inset-0 opacity-40" aria-hidden />
+          <div className="relative flex flex-col justify-between gap-5 md:flex-row md:items-end">
             <div className="max-w-2xl space-y-2">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
-                Chuẩn cấu trúc THPTQG 2025+ · KaTeX sắc nét
+              <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400">
+                Chuẩn cấu trúc THPTQG 2025+
               </p>
-              <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-                Ngân hàng câu hỏi công khai
-              </h1>
-              <p className="text-sm leading-relaxed text-slate-600">
-                Mở từng câu để xem đề đầy đủ công thức toán học, đáp án và hướng dẫn giải, rồi học tiếp bài lý thuyết
-                tương ứng.
+              <h1 className="h-page">Ngân hàng câu hỏi có lời giải</h1>
+              <p className="muted text-sm leading-relaxed">
+                Câu hỏi đã kiểm chứng đáp án, trình bày công thức rõ ràng. Mở từng câu để xem đáp án, hướng dẫn giải và
+                bài lý thuyết tương ứng.
               </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {PART_PILLS.map((p) => (
+                  <Link
+                    key={p.type}
+                    href={directoryHref({ type: p.type, difficulty: query.difficulty })}
+                    className={`pill ${p.tone}`}
+                  >
+                    {p.label}
+                  </Link>
+                ))}
+              </div>
             </div>
-            <div className="text-xs font-semibold text-slate-500">
-              Trang này có{" "}
-              <span data-testid="cau-hoi-count" className="font-extrabold text-slate-900">
-                {page.items.length}
-              </span>{" "}
-              câu hỏi
-            </div>
-          </div>
-
-          <div className="mt-5 space-y-3 border-t border-slate-100 pt-4">
-            <div className="flex flex-wrap items-center gap-2" aria-label="Lọc theo dạng câu hỏi">
-              <span className="text-xs font-bold text-slate-500">Dạng câu:</span>
-              {["", ...FILTER_TYPES].map((typeCode) => (
-                <Link
-                  key={typeCode || "all"}
-                  href={directoryHref({ type: typeCode, difficulty: query.difficulty })}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-                    query.type === typeCode
-                      ? "bg-indigo-700 text-white"
-                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {typeCode ? ITEM_TYPE_LABELS[typeCode] : "Tất cả"}
-                </Link>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2" aria-label="Lọc theo mức độ nhận thức">
-              <span className="text-xs font-bold text-slate-500">Mức độ:</span>
-              {["", ...FILTER_DIFFICULTIES].map((diff) => (
-                <Link
-                  key={diff || "all"}
-                  href={directoryHref({ type: query.type, difficulty: diff })}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-                    query.difficulty === diff
-                      ? "bg-blue-700 text-white"
-                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {diff ? `${DIFFICULTY_LABELS[diff]} (${diff})` : "Mọi mức độ"}
-                </Link>
-              ))}
+            <div className="flex items-center gap-3">
+              <div className="rounded-2xl bg-blue-50 px-4 py-3 text-center dark:bg-blue-500/10">
+                <p data-testid="cau-hoi-count" className="text-2xl font-extrabold text-blue-700 dark:text-blue-300">
+                  {page.items.length}
+                </p>
+                <p className="muted text-[11px] font-semibold">câu ở trang này</p>
+              </div>
+              <Link href="/luyen-de" className="btn btn-primary">
+                Luyện đề theo ý
+              </Link>
             </div>
           </div>
         </section>
 
-        {page.items.length === 0 ? (
-          <section
-            data-testid="cau-hoi-directory-empty"
-            className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-xs"
-          >
-            <p className="text-base font-bold text-slate-900">Không có câu hỏi nào khớp với bộ lọc hiện tại.</p>
-            <Link
-              href="/cau-hoi"
-              className="mt-4 inline-flex rounded-xl bg-indigo-700 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-800"
-            >
-              Xóa bộ lọc
-            </Link>
-          </section>
-        ) : (
-          <section aria-label="Danh sách câu hỏi công khai" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {page.items.map((q) => {
-              const topic = topicLabel(versions, q);
-              return (
-                <article
-                  key={q.id}
-                  data-testid={`cau-hoi-card-${q.id}`}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-indigo-300 hover:shadow-sm"
-                >
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
-                        {ITEM_TYPE_LABELS[q.item_type] ?? q.item_type}
-                      </span>
-                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800">
-                        {DIFFICULTY_LABELS[q.difficulty_level] ?? q.difficulty_level}
-                      </span>
-                    </div>
-                    {topic && (
-                      <p data-testid={`cau-hoi-topic-${q.id}`} className="text-[11px] font-semibold text-slate-500">
-                        {topic}
-                      </p>
-                    )}
-                    <h2 className="text-sm font-semibold leading-relaxed text-slate-900">
-                      <Link href={questionHref(q.id, q.stem_excerpt)} className="hover:text-indigo-700">
-                        <QuestionContent text={q.stem_excerpt || `Câu hỏi ${q.stable_code}`} kind="stem" />
-                      </Link>
-                    </h2>
-                  </div>
-                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
-                    <span className="font-mono text-[10px] text-slate-400">{q.stable_code}</span>
-                    <Link href={questionHref(q.id, q.stem_excerpt)} className="font-bold text-indigo-700 hover:underline">
-                      Xem đề &amp; lời giải →
-                    </Link>
-                  </div>
-                </article>
-              );
-            })}
-          </section>
-        )}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+          {/* phones: the filters as two scrolling chip rows, so the questions stay near the top */}
+          <div className="min-w-0 space-y-2 lg:hidden" aria-label="Bộ lọc nhanh">
+            {[
+              ["", ...FILTER_TYPES].map((t) => ({
+                key: `t-${t || "all"}`,
+                on: query.type === t,
+                label: t ? ITEM_TYPE_LABELS[t] : "Mọi dạng câu",
+                href: directoryHref({ type: t, difficulty: query.difficulty }),
+              })),
+              ["", ...FILTER_DIFFICULTIES].map((d) => ({
+                key: `d-${d || "all"}`,
+                on: query.difficulty === d,
+                label: d ? DIFFICULTY_LABELS[d] : "Mọi mức độ",
+                href: directoryHref({ type: query.type, difficulty: d }),
+              })),
+            ].map((row, i) => (
+              <div key={i} className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
+                {row.map((c) => (
+                  <Link
+                    key={c.key}
+                    href={c.href}
+                    className={`chip shrink-0 whitespace-nowrap ${
+                      c.on
+                        ? "bg-blue-600 text-white"
+                        : "border border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    }`}
+                  >
+                    {c.label}
+                  </Link>
+                ))}
+              </div>
+            ))}
+          </div>
 
-        {(links.previous || links.next) && (
-          <nav aria-label="Phân trang" data-testid="cau-hoi-pagination" className="flex justify-between gap-3 text-sm">
-            {links.previous ? (
-              <Link
-                rel="prev"
-                data-testid="cau-hoi-page-previous"
-                href={directoryHref({ type: query.type, difficulty: query.difficulty, ...links.previous })}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 font-bold text-slate-800 hover:bg-slate-50"
-              >
-                ← Trang trước
-              </Link>
+          <aside className="hidden space-y-4 lg:sticky lg:top-32 lg:block lg:self-start" aria-label="Bộ lọc câu hỏi">
+            <div className="card p-3">
+              <p className="px-2.5 pb-1 pt-1 text-[11px] font-extrabold uppercase tracking-wide text-slate-500">Dạng câu</p>
+              <div aria-label="Lọc theo dạng câu hỏi">
+                {["", ...FILTER_TYPES].map((typeCode) => (
+                  <Link
+                    key={typeCode || "all"}
+                    href={directoryHref({ type: typeCode, difficulty: query.difficulty })}
+                    aria-current={query.type === typeCode ? "true" : undefined}
+                    className={`menu-item ${
+                      query.type === typeCode ? "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300" : ""
+                    }`}
+                  >
+                    {typeCode ? ITEM_TYPE_LABELS[typeCode] : "Tất cả dạng câu"}
+                  </Link>
+                ))}
+              </div>
+            </div>
+
+            <div className="card p-3">
+              <p className="px-2.5 pb-1 pt-1 text-[11px] font-extrabold uppercase tracking-wide text-slate-500">Mức độ</p>
+              <div aria-label="Lọc theo mức độ nhận thức">
+                {["", ...FILTER_DIFFICULTIES].map((diff) => (
+                  <Link
+                    key={diff || "all"}
+                    href={directoryHref({ type: query.type, difficulty: diff })}
+                    aria-current={query.difficulty === diff ? "true" : undefined}
+                    className={`menu-item justify-between ${
+                      query.difficulty === diff ? "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300" : ""
+                    }`}
+                  >
+                    <span>{diff ? DIFFICULTY_LABELS[diff] : "Mọi mức độ"}</span>
+                    {diff && <span className={`h-2 w-2 rounded-full ${DIFFICULTY_DOT[diff]}`} aria-hidden />}
+                  </Link>
+                ))}
+              </div>
+            </div>
+
+            {subjects.length > 0 && (
+              <div className="card p-3" data-testid="cau-hoi-subjects">
+                <p className="px-2.5 pb-1 pt-1 text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                  Học theo môn
+                </p>
+                <div className="max-h-72 overflow-y-auto">
+                  {subjects.map((s) => (
+                    <Link key={s.href} href={s.href} className="menu-item">
+                      {s.label}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
+
+          <div className="space-y-4">
+            {activeFilters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="muted font-semibold">Đang lọc:</span>
+                {activeFilters.map((f) => (
+                  <Link key={f.label} href={f.href} className="chip bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+                    {f.label} ✕
+                  </Link>
+                ))}
+                <Link href="/cau-hoi" className="font-bold text-blue-600 hover:underline dark:text-blue-400">
+                  Xóa lọc
+                </Link>
+              </div>
+            )}
+
+            {page.items.length === 0 ? (
+              <section data-testid="cau-hoi-directory-empty" className="card p-8 text-center">
+                <p className="text-base font-bold">Không có câu hỏi nào khớp với bộ lọc hiện tại.</p>
+                <Link href="/cau-hoi" className="btn btn-primary mt-4">
+                  Xóa bộ lọc
+                </Link>
+              </section>
             ) : (
-              <span />
+              <section aria-label="Danh sách câu hỏi công khai" className="space-y-3">
+                {page.items.map((q, idx) => {
+                  const topic = topicLabel(versions, q);
+                  const href = questionHref(q.id, q.stem_excerpt);
+                  return (
+                    <article key={q.id} data-testid={`cau-hoi-card-${q.id}`} className="card card-hover p-4 sm:p-5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-extrabold text-blue-700 dark:text-blue-300">Câu {idx + 1}.</span>
+                        <span className="chip bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
+                          {ITEM_TYPE_LABELS[q.item_type] ?? q.item_type}
+                        </span>
+                        <span className={`chip ${DIFFICULTY_CHIP[q.difficulty_level] ?? "bg-slate-100 text-slate-700"}`}>
+                          {DIFFICULTY_LABELS[q.difficulty_level] ?? q.difficulty_level}
+                        </span>
+                        {topic && (
+                          <span data-testid={`cau-hoi-topic-${q.id}`} className="muted text-[11px] font-semibold">
+                            {topic}
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="mt-3 text-[15px] font-medium leading-relaxed text-slate-900 dark:text-slate-100">
+                        <Link href={href} className="hover:text-blue-700 dark:hover:text-blue-300">
+                          <QuestionContent text={q.stem_excerpt || `Câu hỏi ${q.stable_code}`} kind="stem" />
+                        </Link>
+                      </h2>
+                      <div className="mt-4 flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+                        <Link href={href} className="btn btn-soft btn-sm">
+                          Xem đáp án &amp; lời giải →
+                        </Link>
+                      </div>
+                    </article>
+                  );
+                })}
+              </section>
             )}
-            {links.next && (
-              <Link
-                rel="next"
-                data-testid="cau-hoi-page-next"
-                href={directoryHref({ type: query.type, difficulty: query.difficulty, ...links.next })}
-                className="rounded-xl bg-indigo-700 px-4 py-2 font-bold text-white hover:bg-indigo-800"
-              >
-                Trang sau →
-              </Link>
+
+            {(links.previous || links.next) && (
+              <nav aria-label="Phân trang" data-testid="cau-hoi-pagination" className="flex justify-between gap-3 text-sm">
+                {links.previous ? (
+                  <Link
+                    rel="prev"
+                    data-testid="cau-hoi-page-previous"
+                    href={directoryHref({ type: query.type, difficulty: query.difficulty, ...links.previous })}
+                    className="btn btn-ghost"
+                  >
+                    ← Trang trước
+                  </Link>
+                ) : (
+                  <span />
+                )}
+                {links.next && (
+                  <Link
+                    rel="next"
+                    data-testid="cau-hoi-page-next"
+                    href={directoryHref({ type: query.type, difficulty: query.difficulty, ...links.next })}
+                    className="btn btn-primary"
+                  >
+                    Trang sau →
+                  </Link>
+                )}
+              </nav>
             )}
-          </nav>
-        )}
+          </div>
+        </div>
       </main>
+
+      <SiteFooter />
     </div>
   );
 }

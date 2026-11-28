@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
 import React, { cache } from "react";
+import { PublicSiteHeader } from "@/components/public/PublicSiteHeader";
+import { SiteFooter } from "@/components/site/SiteFooter";
 import { DragDropQuestionWidget } from "@/components/workspace/DragDropQuestionWidget";
 import { resolveDragDropSpec } from "@/components/workspace/drag-drop-spec";
 import { QuestionContent } from "@/components/workspace/QuestionContent";
@@ -11,11 +13,13 @@ import {
   curriculumNodeTitle,
   fetchCurriculumVersions,
   fetchFreeLessons,
+  fetchPublishedQuestions,
   formatCorrectAnswer,
   jsonLdScript,
   lessonForNodes,
   lessonHref,
   type PublicCorrectAnswer,
+  type PublishedQuestionEntry,
   PublicBackendUnavailableError,
   readPublicJson,
   resolveSiteUrl,
@@ -138,6 +142,23 @@ const DIFFICULTY_LABELS: Readonly<Record<string, string>> = {
   VDC: "Vận dụng cao",
 };
 
+const DIFFICULTY_CHIP: Readonly<Record<string, string>> = {
+  NB: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300",
+  TH: "bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300",
+  VD: "bg-amber-50 text-amber-700 dark:bg-amber-400/10 dark:text-amber-300",
+  VDC: "bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300",
+};
+
+/** Up to five other published questions on the same lesson (or taxonomy node); none when the read fails. */
+async function loadRelatedQuestions(question: PublicQuestionRecord): Promise<PublishedQuestionEntry[]> {
+  const curriculumNodeId = question.curriculum_node_id ?? null;
+  const taxonomyNodeId = curriculumNodeId ? null : (question.primary_taxonomy_node_id ?? null);
+  if (!curriculumNodeId && !taxonomyNodeId) return [];
+  const page = await fetchPublishedQuestions({ limit: 6, curriculumNodeId, taxonomyNodeId });
+  if (page.status !== "ok") return [];
+  return page.data.items.filter((q) => q.id !== question.id).slice(0, 5);
+}
+
 interface QuestionTopic {
   readonly href: string;
   readonly name: string;
@@ -257,243 +278,234 @@ export default async function PublicQuestionPage({ params }: PublicQuestionPageP
     ],
   };
 
+  const related = await loadRelatedQuestions(question);
+  const typeLabel = question.exam_framework_tags.includes("DRAG_DROP")
+    ? "Kéo thả (Điền từ / Nối bảng)"
+    : ITEM_TYPE_LABELS[question.item_type] ?? question.item_type;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-[var(--bg-canvas)]">
       <script type="application/ld+json" dangerouslySetInnerHTML={jsonLdScript(qaJsonLd)} />
 
-      <header className="border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="text-base font-extrabold tracking-tight text-slate-900">H2Edu</span>
-            <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-              Ngân hàng câu hỏi chuẩn hóa
-            </span>
-          </Link>
-          <nav aria-label="Điều hướng câu hỏi" className="flex items-center gap-4 text-xs font-semibold text-slate-700">
-            <Link href="/cau-hoi" className="hover:text-blue-700">
-              Ngân hàng câu hỏi
-            </Link>
-            <Link href="/hoc-lieu" className="hover:text-blue-700">
-              Kho học liệu
-            </Link>
-            {topic && (
-              <Link href={topic.href} className="hover:text-blue-700">
-                Lý thuyết chuyên đề
-              </Link>
-            )}
-          </nav>
-        </div>
-      </header>
+      <PublicSiteHeader active="cau-hoi" />
 
-      <main data-testid="cau-hoi-seo-main" className="mx-auto max-w-4xl space-y-6 px-4 py-8">
-        <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-          <Link href="/" className="hover:text-blue-700 hover:underline">
+      <main data-testid="cau-hoi-seo-main" className="container-x py-6 sm:py-8">
+        <nav aria-label="Breadcrumb" className="muted flex flex-wrap items-center gap-1.5 text-xs">
+          <Link href="/" className="hover:text-blue-600 hover:underline">
             Trang chủ
           </Link>
-          <span>/</span>
-          <Link href="/cau-hoi" className="hover:text-blue-700 hover:underline">
+          <span aria-hidden>›</span>
+          <Link href="/cau-hoi" className="hover:text-blue-600 hover:underline">
             Ngân hàng câu hỏi
           </Link>
           {topic && (
             <>
-              <span>/</span>
-              <Link href={topic.href} data-testid="cau-hoi-topic-link" className="hover:text-blue-700 hover:underline">
+              <span aria-hidden>›</span>
+              <Link href={topic.href} data-testid="cau-hoi-topic-link" className="hover:text-blue-600 hover:underline">
                 {topic.name}
               </Link>
             </>
           )}
-          <span>/</span>
-          <span className="font-mono font-semibold text-slate-800">{question.stable_code}</span>
+          <span aria-hidden>›</span>
+          <span className="font-semibold text-slate-800 dark:text-slate-100">Câu hỏi</span>
         </nav>
 
-        <article className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-900">
-                  {question.exam_framework_tags.includes("DRAG_DROP")
-                    ? "Kéo thả (Điền từ / Nối bảng)"
-                    : ITEM_TYPE_LABELS[question.item_type] ?? question.item_type}
-                </span>
-                {question.item_type === "SHORT_NUMERIC" && question.exam_framework_tags.includes("ALSO_ESSAY") && (
-                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold text-violet-900">
-                    + Tự luận
+        <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="min-w-0 space-y-5">
+            <article className="card space-y-5 p-5 sm:p-7">
+              <div className="space-y-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="chip bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300">
+                    {typeLabel}
                   </span>
-                )}
-                <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-800">
-                  Mức độ: {DIFFICULTY_LABELS[question.difficulty_level] ?? question.difficulty_level}
-                </span>
+                  {question.item_type === "SHORT_NUMERIC" && question.exam_framework_tags.includes("ALSO_ESSAY") && (
+                    <span className="chip bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300">
+                      + Tự luận
+                    </span>
+                  )}
+                  <span className={`chip ${DIFFICULTY_CHIP[question.difficulty_level] ?? "bg-slate-100 text-slate-700"}`}>
+                    Mức độ: {DIFFICULTY_LABELS[question.difficulty_level] ?? question.difficulty_level}
+                  </span>
+                </div>
+                <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">
+                  {topic ? `${topic.name} — Câu hỏi luyện tập` : `Câu hỏi ${question.stable_code}`}
+                </h1>
               </div>
-              <h1 className="pt-1 text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
-                {topic ? `${topic.name} — Câu hỏi luyện tập` : `Câu hỏi ${question.stable_code}`}
-              </h1>
+
+              {hasStimulus && (
+                <section
+                  data-testid="cau-hoi-stimulus"
+                  aria-label="Đề dẫn chung"
+                  className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4 text-sm leading-relaxed dark:border-indigo-500/20 dark:bg-indigo-500/5"
+                >
+                  <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                    Đề dẫn chung
+                  </p>
+                  {stimulusContent.text && <QuestionContent text={stimulusContent.text} kind="stem" />}
+                  {stimulusFigures.length > 0 && (
+                    <div className="mt-3 flex flex-col gap-3">
+                      {stimulusFigures.map((fig) => (
+                        <figure
+                          key={`stimulus-fig-${fig.assetId}`}
+                          className="overflow-hidden rounded-xl border border-slate-200 bg-white p-2"
+                        >
+                          <img
+                            data-testid={`cau-hoi-public-figure-${fig.assetId}`}
+                            src={buildPublicQuestionAssetUrl(question.id, fig.assetId)}
+                            alt={fig.alt}
+                            loading="lazy"
+                            className="mx-auto max-h-96 max-w-full object-contain"
+                          />
+                        </figure>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              <section aria-label="Nội dung câu hỏi" className="text-base leading-relaxed">
+                <QuestionContent text={stemText} kind="stem" />
+                {(() => {
+                  const dd = resolveDragDropSpec(payload.shown_version?.stem);
+                  return dd ? <DragDropQuestionWidget spec={dd} questionKey={question.id} /> : null;
+                })()}
+                {stemFigures.length > 0 && (
+                  <div className="mt-4 flex flex-col gap-3">
+                    {stemFigures.map((fig) => (
+                      <figure
+                        key={`stem-fig-${fig.assetId}`}
+                        className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-3"
+                      >
+                        <img
+                          data-testid={`cau-hoi-public-figure-${fig.assetId}`}
+                          src={buildPublicQuestionAssetUrl(question.id, fig.assetId)}
+                          alt={fig.alt}
+                          loading="lazy"
+                          className="mx-auto max-h-96 max-w-full object-contain"
+                        />
+                        <figcaption className="mt-2 text-center text-xs text-slate-500">{fig.alt}</figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {options.length > 0 && (
+                <section aria-label="Các phương án lựa chọn">
+                  <ul className="grid gap-2.5 sm:grid-cols-2">
+                    {options.map((opt, idx) => {
+                      const label = opt.key ?? String.fromCharCode(65 + idx);
+                      return (
+                        <li
+                          key={`${question.id}-opt-${label}-${idx}`}
+                          data-testid={`cau-hoi-option-${label}`}
+                          className="opt flex items-start gap-2.5"
+                        >
+                          <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-50 text-xs font-extrabold text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
+                            {label}
+                          </span>
+                          <div className="min-w-0 flex-1 pt-0.5">
+                            <QuestionContent text={opt.text ?? ""} kind="option" />
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </article>
+
+            {hasPublicAnswer && (
+              // in the server HTML (indexable), folded so a reader can try the question first
+              <details
+                id="dap-an"
+                data-testid="cau-hoi-answer-box"
+                className="card group scroll-mt-32 border-emerald-200 p-5 sm:p-6 dark:border-emerald-500/30"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
+                  <span className="text-base font-extrabold text-emerald-700 dark:text-emerald-300">
+                    Đáp án &amp; Hướng dẫn giải
+                  </span>
+                  <span className="btn btn-emerald btn-sm group-open:hidden">Xem lời giải</span>
+                  <span className="muted hidden text-xs font-semibold group-open:inline">Thu gọn ▲</span>
+                </summary>
+                {answerText && (
+                  <div data-testid="cau-hoi-correct-answer" className="mt-4 flex gap-1.5 text-sm">
+                    <span className="font-bold">Đáp án:</span>
+                    <QuestionContent text={answerText} kind="explanation" />
+                  </div>
+                )}
+                {solution && (
+                  <div
+                    data-testid="cau-hoi-solution"
+                    className="mt-3 space-y-1 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4 text-sm leading-relaxed dark:border-emerald-500/20 dark:bg-emerald-500/5"
+                  >
+                    {solution.split("\n").map((line, idx) => (
+                      <QuestionContent key={`sol-${idx}`} text={line} kind="explanation" />
+                    ))}
+                  </div>
+                )}
+              </details>
+            )}
+
+            {related.length > 0 && (
+              <section aria-label="Câu hỏi cùng chuyên đề" data-testid="cau-hoi-related" className="card p-5 sm:p-6">
+                <h2 className="text-base font-extrabold">Câu hỏi cùng chuyên đề</h2>
+                <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+                  {related.map((r) => (
+                    <li key={r.id} className="py-3">
+                      <Link href={questionHref(r.id, r.stem_excerpt)} className="group flex items-start gap-3">
+                        <span className={`chip mt-0.5 shrink-0 ${DIFFICULTY_CHIP[r.difficulty_level] ?? "bg-slate-100 text-slate-700"}`}>
+                          {r.difficulty_level}
+                        </span>
+                        <span className="line-clamp-2 text-sm group-hover:text-blue-700 dark:group-hover:text-blue-300">
+                          <QuestionContent text={r.stem_excerpt || `Câu hỏi ${r.stable_code}`} kind="stem" />
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </div>
+
+          <aside className="space-y-4 lg:sticky lg:top-32 lg:self-start" aria-label="Luyện tập tương tác trên H2Edu">
+            <div className="card p-5">
+              <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-blue-600 dark:text-blue-400">Học tiếp</p>
+              <h2 className="mt-1 text-base font-extrabold">Ôn lý thuyết và luyện thêm câu cùng dạng</h2>
+              <p className="muted mt-1 text-xs leading-relaxed">
+                Bài học có lý thuyết đóng khung, phương pháp giải từng bước và các câu hỏi khác cùng dạng.
+              </p>
+              <div className="mt-4 flex flex-col gap-2">
+                <Link href={topic?.href ?? "/hoc-lieu"} data-testid="cau-hoi-cta-hoc-lieu" className="btn btn-primary">
+                  {topic ? "Học bài lý thuyết của câu này" : "Mở Kho học liệu"}
+                </Link>
+                <Link href="/phong-thi/demo-attempt?demo=1" data-testid="cau-hoi-cta-exam" className="btn btn-ghost">
+                  Vào phòng thi thử THPTQG
+                </Link>
+                <Link href="/cau-hoi" className="btn btn-ghost">
+                  ← Về ngân hàng câu hỏi
+                </Link>
+              </div>
             </div>
 
             {examFrameworkTags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5" aria-label="Thẻ chuyên đề">
-                {examFrameworkTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
-                  >
-                    #{tag}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {hasStimulus && (
-            <section
-              data-testid="cau-hoi-stimulus"
-              aria-label="Đề dẫn chung"
-              className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4 text-sm leading-relaxed text-slate-800"
-            >
-              <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-indigo-800">
-                Đề dẫn chung
-              </p>
-              {stimulusContent.text && <QuestionContent text={stimulusContent.text} kind="stem" />}
-              {stimulusFigures.length > 0 && (
-                <div className="mt-3 flex flex-col gap-3">
-                  {stimulusFigures.map((fig) => (
-                    <figure
-                      key={`stimulus-fig-${fig.assetId}`}
-                      className="overflow-hidden rounded-xl border border-slate-200 bg-white p-2"
-                    >
-                      <img
-                        data-testid={`cau-hoi-public-figure-${fig.assetId}`}
-                        src={buildPublicQuestionAssetUrl(question.id, fig.assetId)}
-                        alt={fig.alt}
-                        loading="lazy"
-                        className="mx-auto max-h-96 max-w-full object-contain"
-                      />
-                    </figure>
+              <div className="card p-5">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">Thẻ chuyên đề</p>
+                <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Thẻ chuyên đề">
+                  {examFrameworkTags.map((tag) => (
+                    <span key={tag} className="chip bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      #{tag}
+                    </span>
                   ))}
                 </div>
-              )}
-            </section>
-          )}
-
-          <section aria-label="Nội dung câu hỏi" className="text-base leading-relaxed text-slate-900">
-            <QuestionContent text={stemText} kind="stem" />
-            {(() => {
-              const dd = resolveDragDropSpec(payload.shown_version?.stem);
-              return dd ? <DragDropQuestionWidget spec={dd} questionKey={question.id} /> : null;
-            })()}
-            {stemFigures.length > 0 && (
-              <div className="mt-4 flex flex-col gap-3">
-                {stemFigures.map((fig) => (
-                  <figure
-                    key={`stem-fig-${fig.assetId}`}
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/50 p-3"
-                  >
-                    <img
-                      data-testid={`cau-hoi-public-figure-${fig.assetId}`}
-                      src={buildPublicQuestionAssetUrl(question.id, fig.assetId)}
-                      alt={fig.alt}
-                      loading="lazy"
-                      className="mx-auto max-h-96 max-w-full object-contain"
-                    />
-                    <figcaption className="mt-2 text-center text-xs text-slate-500">
-                      {fig.alt}
-                    </figcaption>
-                  </figure>
-                ))}
               </div>
             )}
-          </section>
-
-          {options.length > 0 && (
-            <section aria-label="Các phương án lựa chọn">
-              <ul className="grid gap-3 sm:grid-cols-2">
-                {options.map((opt, idx) => {
-                  const label = opt.key ?? String.fromCharCode(65 + idx);
-                  return (
-                    <li
-                      key={`${question.id}-opt-${label}-${idx}`}
-                      data-testid={`cau-hoi-option-${label}`}
-                      className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-800"
-                    >
-                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white font-bold text-indigo-800 ring-1 ring-slate-300">
-                        {label}
-                      </span>
-                      <div className="min-w-0 flex-1 pt-0.5">
-                        <QuestionContent text={opt.text ?? ""} kind="option" />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-        </article>
-
-        {hasPublicAnswer && (
-          // in the server HTML (indexable), folded so a reader can try the question first
-          <details
-            id="dap-an"
-            data-testid="cau-hoi-answer-box"
-            className="group rounded-3xl border border-emerald-200 bg-white p-6 shadow-xs sm:p-7"
-          >
-            <summary className="cursor-pointer list-none text-base font-extrabold text-emerald-900">
-              Đáp án &amp; Hướng dẫn giải
-              <span className="ml-2 text-xs font-semibold text-emerald-700 group-open:hidden">(bấm để xem)</span>
-            </summary>
-            {answerText && (
-              <div data-testid="cau-hoi-correct-answer" className="mt-4 flex gap-1.5 text-sm text-slate-900">
-                <span className="font-bold">Đáp án:</span>
-                <QuestionContent text={answerText} kind="explanation" />
-              </div>
-            )}
-            {solution && (
-              <div
-                data-testid="cau-hoi-solution"
-                className="mt-3 space-y-1 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4 text-sm leading-relaxed text-slate-800"
-              >
-                {solution.split("\n").map((line, idx) => (
-                  <QuestionContent key={`sol-${idx}`} text={line} kind="explanation" />
-                ))}
-              </div>
-            )}
-          </details>
-        )}
-
-        {/* Conversion CTA funnel into H2Edu Study Hub & Exam Room */}
-        <section
-          aria-label="Luyện tập tương tác trên H2Edu"
-          className="rounded-3xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-indigo-50 p-6 shadow-xs sm:p-7"
-        >
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-            <div className="max-w-xl">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-blue-700">
-                Giải thích từng bước &amp; Luyện tập tương tác
-              </p>
-              <h2 className="mt-1 text-lg font-extrabold text-slate-900">
-                Ôn lại lý thuyết và luyện thêm câu cùng chuyên đề?
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Mở bài học để xem lý thuyết đóng khung, phương pháp giải từng bước và các câu hỏi khác cùng dạng.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2.5">
-              <Link
-                href={topic?.href ?? "/hoc-lieu"}
-                data-testid="cau-hoi-cta-hoc-lieu"
-                className="inline-flex items-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-blue-800"
-              >
-                {topic ? "Học bài lý thuyết của câu này" : "Mở Kho học liệu"}
-              </Link>
-              <Link
-                href="/phong-thi/demo-attempt?demo=1"
-                data-testid="cau-hoi-cta-exam"
-                className="inline-flex items-center rounded-xl border border-indigo-200 bg-white px-4 py-2.5 text-sm font-bold text-indigo-800 transition hover:bg-indigo-50"
-              >
-                Vào phòng thi thử THPTQG
-              </Link>
-            </div>
-          </div>
-        </section>
+          </aside>
+        </div>
       </main>
+
+      <SiteFooter />
     </div>
   );
 }
