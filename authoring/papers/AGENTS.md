@@ -8,6 +8,14 @@ Mục tiêu: **làm dày ngân hàng thật nhanh nhưng vẫn chất lượng**
 
 Một đề 22 câu, mỗi câu thêm **6 biến thể**, sẽ cho khoảng **150 câu**.
 
+
+## Quy tắc chung (áp dụng cho mọi file)
+- **Đầu mỗi lượt làm việc, đọc `authoring/auto_import_report.md`**: file nào bị ❌ từ chối thì **sửa đúng lỗi được ghi** rồi mới làm file mới. Câu được ghi "giữ lại để duyệt" thì kiểm tra lại đề bài và đáp án so với tài liệu gốc.
+- **Mã dạng (`skill`) chỉ được chép từ `authoring/catalog/<môn>_<lớp>.md`, không tự đặt.** Nếu bài chưa có dạng nào trong catalog, dùng dạng gần nhất của **cùng chương** có trong catalog. Không bao giờ tự thêm `.d1`, `.d2` hay đoán số bài. Mã sai thì cả file bị từ chối.
+- **Phương án không ghi chữ cái đầu**: viết `"$(-3; -7; -9)$"`, không viết `"A. $(-3; -7; -9)$"`. Mệnh đề Đúng/Sai không ghi `a)`.
+- **Làm song song không trùng việc:** ngay khi chọn một đề hoặc tài liệu, tạo ngay file `out/<drive_file_id>.json` (có thể chưa có câu nào) để giữ chỗ. Agent khác thấy file đã có thì bỏ qua và lấy cái tiếp theo.
+- Nạp vào ngân hàng là việc của lệnh tự động (`scripts/auto_import.py`, chạy 30 phút một lần). Agent **không** chạy `--apply`.
+
 ## Quy trình
 1. **Chọn đề.** Mở `todo_<kho>.md` (ví dụ `todo_EXAM25_MATH.md`) và **lấy đề từ trên xuống**. Danh sách đã được đảo ngược sẵn; bộ cào tự động đi đầu bên kia nên hai bên không đụng nhau. Nếu chưa có file danh sách, tạo bằng lệnh:
    ```

@@ -93,6 +93,7 @@ class AuthoredQuestion:
     variant_of: str | None = None  # the stable code of the bank question this one was derived from
     variant_kind: str | None = None  # one of VARIANT_KINDS
     figures: list[str] = field(default_factory=list)  # pictures shown with the stem: paths in the paper's src folder
+    review_note: str | None = None  # set by scripts/auto_import.py: the gate holds the question for a person
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -118,6 +119,7 @@ def parse_question(raw: dict[str, Any]) -> AuthoredQuestion:
         variant_of=str(raw.get("variant_of") or "").strip() or None,
         variant_kind=str(raw.get("variant_kind") or "").strip().upper() or None,
         figures=[str(f).strip().replace("\\", "/") for f in (raw.get("figures") or []) if str(f).strip()],
+        review_note=str(raw["review_note"])[:500] if raw.get("review_note") else None,
     )  # fmt: skip
     if len(q.figures) > MAX_FIGURES:
         q.errors.append(f"figures: at most {MAX_FIGURES} pictures")
@@ -364,6 +366,7 @@ async def run_questions(args: argparse.Namespace) -> int:
                 rationale: dict[str, Any] = {
                     "answer_source": "AUTHORED", "explanation_md": q.solution, "authoring_tool": args.tool,
                     **({"numeric_expression": q.sympy} if q.sympy else {}),
+                        **({"needs_review": True, "review_note": q.review_note} if q.review_note else {}),
                     **({"inspired_by": q.inspired_by} if q.inspired_by else {}),
                     **({"variant_of": q.variant_of, "variant_kind": q.variant_kind} if q.variant_of else {}),
                 }  # fmt: skip
@@ -708,7 +711,7 @@ async def run_topics(args: argparse.Namespace) -> int:
             continue
         totals["ok"] += 1
         docs.append(doc)
-        state = "" if doc.complete else "  CHƯA XONG: chép tiếp đến câu cuối rồi thêm \"complete\": true"
+        state = "" if doc.complete else '  CHƯA XONG: chép tiếp đến câu cuối rồi thêm "complete": true'
         print(f"  {path.name}: {doc.root} ({len(doc.questions)} câu + {len(doc.variants)} biến thể){state}")
         made = [str(v.answer) for _, _, v in doc.variants if v.item_type == "SINGLE_CHOICE"]
         if warning := letter_balance_warning(made):
@@ -740,6 +743,7 @@ async def run_topics(args: argparse.Namespace) -> int:
                     "topic_root": doc.root,
                     **({"variant_of": doc.stable_code(number), "variant_kind": q.variant_kind} if k else {}),
                     **({"numeric_expression": q.sympy} if q.sympy else {}),
+                    **({"needs_review": True, "review_note": q.review_note} if q.review_note else {}),
                 }
                 figure_ids = await _store_figures(s, tenant_id, doc.drive_file_id, q.figures, doc.base)
                 ingested = await ingest_question(
@@ -844,6 +848,7 @@ async def run_papers(args: argparse.Namespace) -> int:
                         "authoring_tool": args.tool,
                         "drive_file_id": paper.drive_file_id, "exam": paper.exam.as_metadata(),
                         "exam_question_no": number, **({"numeric_expression": q.sympy} if q.sympy else {}),
+                        **({"needs_review": True, "review_note": q.review_note} if q.review_note else {}),
                     }  # fmt: skip
                     figure_ids = await _store_figures(s, tenant_id, paper.drive_file_id, q.figures)
                     ingested = await ingest_question(
@@ -1128,6 +1133,7 @@ async def run_review(args: argparse.Namespace) -> int:
             rationale.update({
                 "explanation_md": q.solution, "key_review": {"by": args.tool, "verdict": v.verdict, "note": v.note},
                 **({"numeric_expression": q.sympy} if q.sympy else {}),
+                        **({"needs_review": True, "review_note": q.review_note} if q.review_note else {}),
             })  # fmt: skip
             await apply_repaired_draft(
                 s, question_id=row.id, version_id=row.vid, item_type=q.item_type,

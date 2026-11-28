@@ -61,6 +61,12 @@ def _name(filename: str, subject: str = "Toán", **kw: object):  # type: ignore[
             "107. THPT TRẦN QUỐC TUẤN - PHÚ YÊN (Thi thử TN THPT 2025 môn Toán)_q3E86h0xMa(ĐỀ CƠ BẢN SỐ 3,4).docx",
             "Đề thi thử TN THPT 2025 môn Toán – Trường THPT Trần Quốc Tuấn (Phú Yên) – Đề cơ bản số 3, 4",
         ),
+        ("62. SGD-TUYÊN-QUANG (L2) (Thi thử TN THPT năm 2025 môn Toán).docx",
+         "Đề thi thử TN THPT 2025 môn Toán – Sở GD&ĐT Tuyên Quang – Lần 2"),
+        ("114. SỞ-ĐẮK-LẮK (Thi thử TN THPT 2025 môn Toán)_uHWBhupuDx.docx",
+         "Đề thi thử TN THPT 2025 môn Toán – Sở GD&ĐT Đắk Lắk"),
+        ("66-LỚP-12-LẦN-1-SỞ-PHÚ-THỌ-NH-24-25-NHÓM-GVTVN.docx",
+         "Đề thi thử TN THPT 2025 môn Toán – Sở GD&ĐT Phú Thọ – Lần 1"),
     ],
 )
 def test_school_mock_titles(filename: str, title: str) -> None:

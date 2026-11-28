@@ -281,10 +281,19 @@ def parse_exam_name(
     base = _RANDOM_SUFFIX.sub("", base)
     base = re.sub(r"\s*\(\d\)\s*$", "", base)
     base = base.replace("_", " ")
+    # a school-year span (`NH-24-25`, `2024-2025`) keeps its hyphen while word hyphens become spaces
+    base = re.sub(r"(?<!\d)(\d{2}|20\d\d)-(\d{2}|20\d\d)(?!\d)", r"\1~\2", base)
     if len(re.findall(r"(?<=\w)-(?=\w)", base)) >= 3:  # `CHUYÊN-HÙNG-VƯƠNG-PHÚ-THỌ`
         base = re.sub(r"(?<=\w)-(?=\w)", " ", base)
     elif " " not in base.strip():
         base = base.replace("-", " ")
+    # `SGD-TUYÊN-QUANG`, `SỞ-ĐẮK-LẮK`, `SGD-Bắc Giang`: a department name hyphenated to its province
+    base = re.sub(
+        r"(?i)\b(sgd|sở(?:\s+gd(?:&?đt)?)?)\s*-\s*([^\W\d_]+(?:-[^\W\d_]+)?)",
+        lambda m: f"{m.group(1)} {m.group(2).replace('-', ' ')}",
+        base,
+    )
+    base = base.replace("~", "-")
     base = re.sub(r"\s+", " ", "".join("-" if c in "–—−" else c for c in base)).strip()
 
     ordinal = None
