@@ -32,6 +32,7 @@ from app.contracts.practice_blueprint import (
     PracticePaperContract,
     StudentPracticeBlueprintRequest,
 )
+from app.modules.assembly.public import availability_by_book
 from app.modules.curriculum.public import get_published_curriculum_with_nodes
 from app.modules.delivery.public import (
     DeliveryConflictError,
@@ -314,6 +315,24 @@ async def get_quota_endpoint(request: Request, credentials: OptionalBearer = Non
         quota = await daily_paper_quota(session, membership_id=auth.membership_id)
     body = QuotaResponse(used=quota.used, limit=quota.limit, remaining=quota.remaining, resets_at=quota.resets_at)
     return _ok(body, correlation_id)
+
+
+class BookTotalsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    totals: dict[uuid.UUID, int]
+
+
+@blueprint_router.get("/book-totals", response_model=BookTotalsResponse)
+async def get_book_totals_endpoint(request: Request, credentials: OptionalBearer = None) -> JSONResponse:
+    """How many questions the learner can draw from each book (a book with none is absent), for the book picker."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id)
+    if isinstance(auth, JSONResponse):
+        return auth
+    async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW, membership_id=auth.membership_id) as session:
+        totals = await availability_by_book(session, tenant_id=auth.tenant_id)
+    return _ok(BookTotalsResponse(totals=totals), correlation_id)
 
 
 @blueprint_router.post("/preview", response_model=PreviewResponse)

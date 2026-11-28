@@ -35,16 +35,18 @@ _SKILL_JOIN = """
 LEFT JOIN taxonomy_nodes tn ON tn.id = q.primary_taxonomy_node_id
 LEFT JOIN taxonomy_node_versions tv ON tv.taxonomy_node_id = tn.id AND tv.version_no = tn.current_version_no
 """
-_WHERE = """
+_WHERE_TEMPLATE = """
 WHERE (
         q.tenant_id = :tenant
         OR (
             q.tenant_id = system_public_tenant_id()
             AND q.visibility_scope = 'SYSTEM_PUBLIC'
             AND NOT EXISTS (
-                SELECT 1 FROM questions oq
-                JOIN question_versions ov ON ov.id = oq.current_version_id
-                WHERE oq.tenant_id = :tenant
+                SELECT 1 FROM question_versions ov
+                -- reached through the version's own question (primary key), not a scan of the tenant's bank
+                JOIN questions oq ON oq.id = ov.question_id AND oq.tenant_id = ov.tenant_id
+                WHERE ov.tenant_id = :tenant
+                  AND oq.current_version_id = ov.id
                   AND oq.publication_status = 'PUBLISHED'
                   AND oq.verification_status = 'VERIFIED'
                   AND ov.content_hash = v.content_hash
@@ -56,7 +58,7 @@ WHERE (
   AND q.rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE')
   AND v.is_immutable IS TRUE
   AND q.item_type = ANY(CAST(:item_types AS varchar[]))
-  AND q.curriculum_node_id = ANY(CAST(:lesson_ids AS uuid[]))
+  AND __LESSON_FILTER__
   AND q.difficulty_level IN ('NB', 'TH', 'VD', 'VDC')
   AND (
         q.item_type NOT IN ('SINGLE_CHOICE', 'CLUSTER_TRUE_FALSE')
@@ -65,6 +67,9 @@ WHERE (
            = CASE WHEN q.item_type = 'SINGLE_CHOICE' THEN ARRAY['A', 'B', 'C', 'D'] ELSE ARRAY['a', 'b', 'c', 'd'] END
       )
 """
+_WHERE = _WHERE_TEMPLATE.replace("__LESSON_FILTER__", "q.curriculum_node_id = ANY(CAST(:lesson_ids AS uuid[]))")
+# every lesson of every book: what a learner can draw per book, for the book picker
+_WHERE_ANY_LESSON = _WHERE_TEMPLATE.replace("__LESSON_FILTER__", "cn.node_level = 'LESSON'")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +121,27 @@ async def matrix_availability(
         )
         for r in rows
     )
+
+
+async def availability_by_book(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    item_types: Sequence[str] = LEARNER_ITEM_TYPES,
+) -> dict[uuid.UUID, int]:
+    """How many questions each book (curriculum version) can draw from over all its lessons; a book with none is
+    absent. Same eligibility as `matrix_availability`, so the picker never promises what a paper cannot draw."""
+    rows = await session.execute(
+        text(
+            "SELECT cn.curriculum_version_id AS book, count(*) AS n "
+            + _FROM
+            + " JOIN curriculum_nodes cn ON cn.id = q.curriculum_node_id "
+            + _WHERE_ANY_LESSON
+            + " GROUP BY 1"
+        ),
+        {"tenant": tenant_id, "item_types": [t for t in item_types if t in LEARNER_ITEM_TYPES]},
+    )
+    return {r.book: int(r.n) for r in rows}
 
 
 async def load_matrix_pool(

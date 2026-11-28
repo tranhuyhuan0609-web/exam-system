@@ -332,6 +332,21 @@ def test_the_matrix_tree_needs_a_signed_in_learner_and_a_known_version(client, w
     assert bad_cutoff.status_code == 422 and bad_cutoff.json()["domain_code"] == "UNKNOWN_CUTOFF"
 
 
+def test_book_totals_match_the_whole_book_matrix_tree_for_each_school(client, world):
+    assert client.get("/api/v1/practice-blueprints/book-totals").status_code == 401
+    version = str(world["version"])
+    for learner in ("a1", "b1"):
+        whole = client.get(
+            "/api/v1/practice-blueprints/matrix-tree",
+            params={"curriculum_version_id": version},
+            headers=_learner(world, learner),
+        ).json()
+        totals = client.get("/api/v1/practice-blueprints/book-totals", headers=_learner(world, learner))
+        assert totals.status_code == 200, totals.text
+        # the picker promises exactly what the whole-book tree can draw: the school's own bank plus the system bank
+        assert totals.json()["totals"][version] == whole["counts"]["total"]
+
+
 # --- practice paper --------------------------------------------------------------------------------------------------
 
 

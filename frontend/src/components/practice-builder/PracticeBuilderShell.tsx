@@ -81,6 +81,7 @@ export function PracticeBuilderShell({ fetchFn, apiBase = "" }: PracticeBuilderS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; status: number | null } | null>(null);
   const [quota, setQuota] = useState<PaperQuota | null>(null);
+  const [bookTotals, setBookTotals] = useState<Record<string, number> | null>(null);
 
   // 0. how many papers the learner may still build today (the server enforces it on /generate)
   const loadQuota = useCallback(() => {
@@ -99,16 +100,14 @@ export function PracticeBuilderShell({ fetchFn, apiBase = "" }: PracticeBuilderS
     setState((prev) => ({ ...prev, ...next }));
   }, []);
 
-  // 1. the published books (subject, grade, chapters, lessons)
+  // 1. the published books (subject, grade, chapters, lessons) and how many questions each can draw
   useEffect(() => {
     let cancelled = false;
-    void workspaceCall<{ versions?: PublicCurriculumVersion[] }>({
-      url: "/api/v1/curriculum/public/tree",
-      method: "GET",
-      fetchFn,
-      apiBase,
-      redirectOn401: false,
-    }).then((res) => {
+    const call = { method: "GET" as const, fetchFn, apiBase, redirectOn401: false };
+    void Promise.all([
+      workspaceCall<{ versions?: PublicCurriculumVersion[] }>({ url: "/api/v1/curriculum/public/tree", ...call }),
+      workspaceCall<{ totals?: Record<string, number> }>({ url: "/api/v1/practice-blueprints/book-totals", ...call }),
+    ]).then(([res, totalsRes]) => {
       if (cancelled) return;
       if (!res.ok) {
         setError({ message: problemMessage(res.problem, res.error), status: res.status });
@@ -116,11 +115,16 @@ export function PracticeBuilderShell({ fetchFn, apiBase = "" }: PracticeBuilderS
         return;
       }
       const list = res.data?.versions ?? [];
+      // the counts only label the picker: without them every book is still offered
+      const totals = totalsRes.ok ? (totalsRes.data?.totals ?? null) : null;
+      setBookTotals(totals);
       setVersions(list);
-      // open on the highest-grade Toán book (the fullest bank), else the first book
-      const first =
-        [...list].filter((v) => v.subject_code === "MATH").sort((a, b) => Number(b.grade_level) - Number(a.grade_level))[0] ??
-        list[0];
+      // open on the book with the most questions; without counts, the highest-grade Toán book
+      const first = totals
+        ? [...list].sort((a, b) => (totals[b.id] ?? 0) - (totals[a.id] ?? 0))[0]
+        : ([...list]
+            .filter((v) => v.subject_code === "MATH")
+            .sort((a, b) => Number(b.grade_level) - Number(a.grade_level))[0] ?? list[0]);
       if (first) setState((prev) => (prev.versionId ? prev : { ...prev, versionId: first.id }));
     });
     return () => {
@@ -306,11 +310,35 @@ export function PracticeBuilderShell({ fetchFn, apiBase = "" }: PracticeBuilderS
                     value={state.versionId}
                     onChange={(e) => patch({ versionId: e.target.value, lessonIds: [], cutoffId: null, matrix: {} })}
                   >
-                    {versions.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.title || `${SUBJECT_LABEL[v.subject_code] ?? v.subject_code} ${v.grade_level}`}
-                      </option>
-                    ))}
+                    {bookTotals ? (
+                      // books that can make a paper first, with their size; the rest marked as being filled
+                      <>
+                        <optgroup label="Đã có câu hỏi">
+                          {versions
+                            .filter((v) => (bookTotals[v.id] ?? 0) > 0)
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {bookLabel(v)} · {bookTotals[v.id]} câu
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="Đang cập nhật">
+                          {versions
+                            .filter((v) => !(bookTotals[v.id] ?? 0))
+                            .map((v) => (
+                              <option key={v.id} value={v.id} data-testid={`builder-version-empty-${v.id}`}>
+                                {bookLabel(v)} (đang cập nhật)
+                              </option>
+                            ))}
+                        </optgroup>
+                      </>
+                    ) : (
+                      versions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {bookLabel(v)}
+                        </option>
+                      ))
+                    )}
                   </select>
                   <p className="label mt-4">Loại đề</p>
                   <div className="tabbar" role="tablist" aria-label="Loại đề">
@@ -584,6 +612,10 @@ function shortageMessage(problem: { detail?: string; title?: string } | undefine
     return `Ngân hàng không đủ câu cho ${shortfalls.length} ô — ${lines.join("; ")}. Hãy giảm số câu hoặc cho phép lấy câu lân cận.`;
   }
   return problemMessage(problem, fallback);
+}
+
+function bookLabel(v: PublicCurriculumVersion): string {
+  return v.title || `${SUBJECT_LABEL[v.subject_code] ?? v.subject_code} ${v.grade_level}`;
 }
 
 function Section({ step, title, children }: { step: number; title: string; children: React.ReactNode }) {

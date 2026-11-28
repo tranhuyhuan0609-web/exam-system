@@ -4,6 +4,7 @@ from app.modules.assembly.internal.answer_guard import assessment_versions_using
 from app.modules.assembly.internal.matrix_pool import (
     LEARNER_ITEM_TYPES,
     PoolCellCount,
+    availability_by_book,
     load_matrix_pool,
     matrix_availability,
 )
@@ -100,6 +101,7 @@ __all__ = [
     "generate_attempt_permutation",
     "get_assessment",
     "list_assessments",
+    "availability_by_book",
     "load_matrix_pool",
     "lookup_shareable_assessment",
     "matrix_availability",
