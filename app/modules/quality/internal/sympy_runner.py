@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -194,8 +194,12 @@ def verify_numeric_answer(
     if source is None:
         return AnswerCheck(matches=False, computed=str(computed), error=UNPARSEABLE_SOURCE_ANSWER)
     diff = abs(computed - source)
+    # A THPT short answer is the computed value rounded to fit its four boxes (`0,6` for 3*sqrt(3)/8, `42,7` for
+    # 128/3): it matches when the value rounds (half up) to the answer at the answer's own precision.
+    places = max(0, -source.as_tuple().exponent) if isinstance(source.as_tuple().exponent, int) else 0
+    rounds_to_source = computed.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP) == source
     return AnswerCheck(
-        matches=diff <= tolerance,
+        matches=diff <= tolerance or rounds_to_source,
         computed=str(round(computed, 4)),
         source=str(source),
         abs_diff=str(round(diff, 4)),

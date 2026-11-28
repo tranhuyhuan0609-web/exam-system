@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--budget", type=int, default=60, help="papers to fetch this run (default 60)")
     parser.add_argument(
-        "--topic-budget", type=int, default=150, help="topic documents (chuyên đề, dạng) after the papers (default 150)"
+        "--topic-budget", type=int, default=1000, help="topic documents (chuyên đề, dạng) after the papers (default 1000)"
     )
     parser.add_argument("--status", action="store_true")
     args = parser.parse_args(argv)

@@ -324,6 +324,17 @@ def test_verify_numeric_answer_uses_the_sandbox(monkeypatch):
     assert quality.verify_numeric_answer("1+", "1").error == "SANDBOX_PARSE_ERROR"
 
 
+def test_a_short_answer_rounded_to_its_boxes_matches_its_exact_value(monkeypatch):
+    # 3*sqrt(3)/8 = 0.6495…: the paper asks for one decimal, the four boxes read 0,6
+    _fake_run(monkeypatch, stdout=json.dumps({"ok": True, "value": "0.649519052838329"}))
+    assert quality.verify_numeric_answer("3*sqrt(3)/8", "0,6").matches
+    assert not quality.verify_numeric_answer("3*sqrt(3)/8", "0,7").matches
+    # 45.99…: an integer key that is not the rounded value is still a conflict
+    _fake_run(monkeypatch, stdout=json.dumps({"ok": True, "value": "45.9943"}))
+    assert quality.verify_numeric_answer("a", "46").matches
+    assert not quality.verify_numeric_answer("a", "39").matches
+
+
 # --- static guard over app/ ------------------------------------------------------------------
 
 SYMPY_IMPORT_RE = re.compile(r"^\s*(import\s+sympy\b|from\s+sympy\b)", re.MULTILINE)

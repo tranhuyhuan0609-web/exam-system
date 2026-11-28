@@ -1,0 +1,49 @@
+# Chép tài liệu chuyên đề trên Drive và nhân bản câu hỏi
+
+> **Phạm vi được phép:** chỉ tạo hoặc sửa file trong `authoring/topics/out/` (và các thư mục `out/` khác của `authoring/`). **Không sửa** code, giao diện, cấu hình, tài liệu khác; không `git commit`/`git push`; không cài thêm thư viện. **Không mở trình duyệt.**
+
+Tài liệu chuyên đề trên Drive (bài tập theo dạng, lý thuyết kèm bài tập) là **tài liệu công khai**. Mỗi tài liệu cho hai thứ:
+1. **Câu hỏi của tài liệu, chép nguyên văn** (đúng đề, đúng đáp án của tài liệu). Các câu này vào ngân hàng công khai.
+2. **Biến thể** của từng câu (đổi số, khó hơn, chuyển Đúng/Sai, trả lời ngắn…). Các câu này vào ngân hàng nội bộ.
+
+## Quy trình cho mỗi tài liệu
+1. **Chọn tài liệu** trong `authoring/topics/todo_<ROOT>.md` (ví dụ `todo_MATH_12.md`). Chỉ lấy mục **"✓ đã tải"**, làm từ trên xuống, bỏ qua tài liệu đã có file trong `authoring/topics/out/`.
+2. **Đọc `authoring/topics/src/<ROOT>/<drive_file_id>/de.md`**:
+   - công thức đã là LaTeX `$...$`: chép nguyên văn;
+   - chỗ nào còn `⟦CT⟧` thì mở **ảnh trang** `pages/page-N.png`, chỉ trang chứa chỗ đó;
+   - đáp án đúng thường được gạch chân `<u>…</u>`, tô `==…==`, hoặc nằm trong bảng đáp án hay lời giải cuối file;
+   - có thư mục `loigiai/` thì đó là file lời giải đi kèm: đọc `loigiai/<id>/de.md`.
+   - `info.json` cho biết bài (`meta_lesson`), vai trò của tài liệu (`meta_role`) và thư mục Drive.
+3. **Chép mọi câu hỏi có đáp án** của tài liệu vào `authoring/topics/out/<drive_file_id>.json`, đánh số 1..N theo thứ tự trong tài liệu.
+   - Phần lý thuyết thuần (không có câu hỏi) thì bỏ qua.
+   - Câu tự luận dài không đổi được sang trắc nghiệm, Đúng/Sai hay trả lời ngắn thì bỏ qua.
+   - Lời giải: **diễn đạt lại lời giải của tài liệu** bằng lời của bạn; chỉ tự giải khi tài liệu không có lời giải.
+4. **Gắn mã dạng** (`skill`) từ `authoring/catalog/<môn>_<lớp>.md`, đúng bài ghi trong `info.json`.
+5. **Câu có hình:** thêm `"figures": ["media/imageNN.png"]` (ảnh link trong `de.md`). Không tả hình bằng lời, không viết vào đề những gì phải đọc từ hình.
+6. **Mỗi câu 2–3 biến thể** theo bảng kiểu biến thể trong `authoring/papers/AGENTS.md` (ưu tiên `HARDER`, `TO_TRUE_FALSE`, `TO_SHORT_ANSWER`), tự giải lại, câu tính toán có `sympy`, đáp án trắc nghiệm rải đều A/B/C/D.
+7. **Kiểm tra:**
+   ```
+   .venv/Scripts/python scripts/authoring_import.py topics --dir authoring/topics/out
+   ```
+   Sửa đến khi hết lỗi. **Không chạy `--apply`.**
+
+## Định dạng file
+Xem `authoring/topics/out/_example.json`.
+
+```json
+{
+  "drive_file_id": "1RN4T7gTKpTMgeHZBXSUddiqqxSOzN35t",
+  "root": "MATH_12",
+  "questions": [
+    {"number": 1, "skill": "toan-12.c1.b1.d1", "item_type": "SINGLE_CHOICE", "difficulty": "NB",
+     "stem": "...", "options": ["...", "...", "...", "..."], "answer": "B", "solution": "...", "sympy": null,
+     "figures": ["media/image3.png"],
+     "variants": [{"kind": "HARDER", "item_type": "SINGLE_CHOICE", "difficulty": "VD", "stem": "...", "options": [...], "answer": "C", "solution": "..."}]}
+  ]
+}
+```
+
+- `root` và `drive_file_id` lấy đúng tên thư mục `src/<ROOT>/<drive_file_id>/`.
+- Các trường của câu hỏi giống `authoring/questions/AGENTS.md`.
+- **Trả lời ngắn (`SHORT_NUMERIC`)** tối đa 4 ký tự theo chuẩn đề 2025 (ví dụ `0,6`, `42,7`, `-1,5`). Nếu tài liệu ghi nhiều chữ số hơn thì làm tròn cho vừa 4 ô; `sympy` vẫn ghi giá trị đúng (ví dụ `128/3`).
+- Không đưa tên tác giả, nhóm, trang web hay logo của bên thứ ba vào đề bài và lời giải.

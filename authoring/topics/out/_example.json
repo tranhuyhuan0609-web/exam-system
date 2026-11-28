@@ -1,0 +1,34 @@
+{
+  "drive_file_id": "EXAMPLE_ONLY_not_a_real_drive_id_0001",
+  "root": "MATH_12",
+  "questions": [
+    {
+      "number": 1,
+      "skill": "toan-12.c1.b1.d1",
+      "item_type": "SINGLE_CHOICE",
+      "difficulty": "NB",
+      "stem": "Hàm số $y = x^3 - 3x$ nghịch biến trên khoảng nào dưới đây?",
+      "options": [
+        "$(-1; 1)$",
+        "$(-\\infty; -1)$",
+        "$(1; +\\infty)$",
+        "$(0; 2)$"
+      ],
+      "answer": "A",
+      "solution": "Ta có $y' = 3x^2 - 3 < 0 \\Leftrightarrow -1 < x < 1$.",
+      "sympy": null,
+      "variants": [
+        {
+          "kind": "HARDER",
+          "item_type": "SHORT_NUMERIC",
+          "difficulty": "VD",
+          "stem": "Có bao nhiêu giá trị nguyên của $m$ để hàm số $y = x^3 - 3mx$ nghịch biến trên khoảng $(-1; 1)$ và $m \\le 5$?",
+          "options": [],
+          "answer": "5",
+          "solution": "$y' = 3x^2 - 3m \\le 0$ trên $(-1;1)$ khi $m \\ge 1$; kết hợp $m \\le 5$ có $m \\in \\{1;2;3;4;5\\}$, tức 5 giá trị.",
+          "sympy": "5"
+        }
+      ]
+    }
+  ]
+}

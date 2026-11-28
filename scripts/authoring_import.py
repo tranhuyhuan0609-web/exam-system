@@ -63,11 +63,11 @@ PAPER_SRC = Path(__file__).resolve().parents[1] / "authoring" / "papers" / "src"
 SYSTEM_TENANT = "00000000-0000-0000-0000-000000000000"
 
 
-def figure_png(drive_file_id: str, rel: str) -> bytes:
-    """A picture of the paper's src folder as PNG bytes (JPEGs are converted; the asset store keeps PNG)."""
+def figure_png(drive_file_id: str, rel: str, base: Path | None = None) -> bytes:
+    """A picture of the document's src folder as PNG bytes (JPEGs are converted; the asset store keeps PNG)."""
     import pymupdf
 
-    path = PAPER_SRC / drive_file_id / rel
+    path = (base or PAPER_SRC) / drive_file_id / rel
     pix = pymupdf.Pixmap(str(path))
     if pix.alpha:
         pix = pymupdf.Pixmap(pix, 0)
@@ -457,9 +457,9 @@ class TranscribedPaper:
         return f"AUTH-V-{self.drive_file_id}-Q{number:03d}-V{k}"
 
 
-def _missing_figures(drive_file_id: str, figures: list[str]) -> list[str]:
-    folder = PAPER_SRC / drive_file_id
-    return [f"figures: {f} not found in authoring/papers/src/{drive_file_id}/" for f in figures
+def _missing_figures(drive_file_id: str, figures: list[str], base: Path | None = None) -> list[str]:
+    folder = (base or PAPER_SRC) / drive_file_id
+    return [f"figures: {f} not found in {folder.as_posix()}/" for f in figures
             if FIGURE_RE.fullmatch(f) and not (folder / f).is_file()]  # fmt: skip
 
 
@@ -608,13 +608,168 @@ async def run_papers_todo(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _store_figures(session: Any, tenant_id: uuid.UUID, drive_file_id: str, figures: list[str]) -> list[Any]:
+# ------------------------------------------------------------------------------------------------------ topics ---
+
+TOPIC_SRC = Path(__file__).resolve().parents[1] / "authoring" / "topics" / "src"
+
+
+@dataclass(slots=True)
+class TranscribedTopicDoc:
+    drive_file_id: str
+    root: str
+    questions: list[tuple[int, AuthoredQuestion]]
+    variants: list[tuple[int, int, AuthoredQuestion]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def base(self) -> Path:
+        return TOPIC_SRC / self.root
+
+    def stable_code(self, number: int) -> str:
+        return f"AUTH-T-{self.drive_file_id}-Q{number:03d}"
+
+    def variant_code(self, number: int, k: int) -> str:
+        return f"AUTH-V-{self.drive_file_id}-Q{number:03d}-V{k}"
+
+
+def parse_topic_doc(raw: dict[str, Any]) -> TranscribedTopicDoc:
+    """A topic document of the Drive (chuyên đề, dạng: authoring/topics/src/<ROOT>/<id>/) transcribed question by
+    question, each with its variants, checked like a transcribed paper (no paper structure to respect)."""
+    doc = TranscribedTopicDoc(
+        drive_file_id=str(raw.get("drive_file_id") or "").strip(),
+        root=str(raw.get("root") or "").strip().upper(),
+        questions=[],
+    )
+    if not DRIVE_ID_RE.fullmatch(doc.drive_file_id):
+        doc.errors.append("drive_file_id: the id of the fetched document (authoring/topics/src/<ROOT>/<id>/)")
+    elif not doc.drive_file_id.startswith("EXAMPLE_ONLY") and not (doc.base / doc.drive_file_id).is_dir():
+        doc.errors.append(f"root/drive_file_id: authoring/topics/src/{doc.root}/{doc.drive_file_id}/ was not fetched")
+    items = raw.get("questions") or []
+    if not isinstance(items, list) or not items:
+        doc.errors.append("questions: at least one question")
+        return doc
+    seen: set[int] = set()
+    for item in items:
+        number = int(item.get("number") or 0) if isinstance(item, dict) else 0
+        if number < 1 or number in seen:
+            doc.errors.append(f"questions: number {number} missing or repeated")
+            continue
+        seen.add(number)
+        q = parse_question({**item, "id": f"topic-q{number:03d}"})
+        q.errors += _missing_figures(doc.drive_file_id, q.figures, doc.base)
+        if q.errors:
+            doc.errors.append(f"Câu {number}: " + "; ".join(q.errors))
+        doc.questions.append((number, q))
+        for k, var in enumerate(item.get("variants") or [], start=1):
+            var = var if isinstance(var, dict) else {}
+            v = parse_question(
+                {
+                    "skill": q.skill,
+                    **var,
+                    "id": f"topic-q{number:03d}-v{k}",
+                    "variant_of": f"Câu {number}",
+                    "variant_kind": var.get("kind"),
+                }
+            )
+            v.errors += _missing_figures(doc.drive_file_id, v.figures, doc.base)
+            if _fold(v.stem) == _fold(q.stem):
+                v.errors.append("same stem as the source question")
+            if v.errors:
+                doc.errors.append(f"Câu {number} biến thể {k}: " + "; ".join(v.errors))
+            doc.variants.append((number, k, v))
+    return doc
+
+
+async def run_topics(args: argparse.Namespace) -> int:
+    """Store transcribed topic documents: each question as it is in the document (ALLOWED_DERIVATIVE: the Drive's
+    documents are public; in the system tenant they join the public bank) and its variants (always internal)."""
+    from app.infrastructure.ai_solver import answer_schema_for
+    from app.modules.questions.public import OptionInput, ingest_question, keyed_options, media_for
+    from app.platform.tenancy import DbRole, tenant_transaction
+
+    tenant_id, actor = await _context(args.tenant, args.operator_user_id)
+    if args.apply and actor is None:
+        raise SystemExit("NO_OPERATOR_USER")
+    public = str(tenant_id) == SYSTEM_TENANT
+    totals = {"ok": 0, "errors": 0, "stored": 0, "variants_stored": 0, "duplicate": 0}
+    docs: list[TranscribedTopicDoc] = []
+    for path in _files(args, "*.json"):
+        try:
+            doc = parse_topic_doc(json.loads(path.read_text(encoding="utf-8")))
+        except json.JSONDecodeError as exc:
+            print(f"  {path.name}: invalid JSON ({exc.msg})")
+            totals["errors"] += 1
+            continue
+        if doc.errors:
+            print(f"  {path.name}: " + " | ".join(doc.errors[:8]))
+            totals["errors"] += 1
+            continue
+        totals["ok"] += 1
+        docs.append(doc)
+        print(f"  {path.name}: {doc.root} ({len(doc.questions)} câu + {len(doc.variants)} biến thể)")
+        made = [str(v.answer) for _, _, v in doc.variants if v.item_type == "SINGLE_CHOICE"]
+        if warning := letter_balance_warning(made):
+            print(f"    WARNING variants: {warning}")
+    if not args.apply:
+        print(json.dumps({"mode": "check", **totals}))
+        return 0 if totals["errors"] == 0 else 1
+    async with tenant_transaction(tenant_id, role=DbRole.APP_RW) as s:
+        nodes = await _nodes(s)
+        for doc in docs:
+            pieces: list[tuple[int, int | None, AuthoredQuestion]] = [(n, None, q) for n, q in doc.questions]
+            if not args.originals_only:
+                pieces += [(n, k, v) for n, k, v in doc.variants]
+            for number, k, q in pieces:
+                node = nodes.get(q.skill)
+                if node is None:
+                    print(f"  {doc.drive_file_id} Câu {number}: skill {q.skill!r} not in the catalog")
+                    totals["errors"] += 1
+                    continue
+                options = keyed_options(q.item_type, q.options)
+                rationale = {
+                    "answer_source": "AUTHORED",
+                    "explanation_md": q.solution,
+                    "authoring_tool": args.tool,
+                    "drive_file_id": doc.drive_file_id,
+                    "topic_root": doc.root,
+                    **({"variant_of": doc.stable_code(number), "variant_kind": q.variant_kind} if k else {}),
+                    **({"numeric_expression": q.sympy} if q.sympy else {}),
+                }
+                figure_ids = await _store_figures(s, tenant_id, doc.drive_file_id, q.figures, doc.base)
+                ingested = await ingest_question(
+                    s,
+                    tenant_id=tenant_id,
+                    created_by=actor,
+                    stable_code=doc.variant_code(number, k) if k else doc.stable_code(number),
+                    item_type=q.item_type,
+                    stem_text=q.stem,
+                    figure_asset_ids=figure_ids,
+                    stem_media=media_for(figure_ids),
+                    # the document's own questions are public material; variants stay internal
+                    visibility_scope="SYSTEM_PUBLIC" if public and not k else "TENANT_PRIVATE",
+                    answer_schema=answer_schema_for(q.item_type, q.answer, options=list(options)),
+                    options=tuple(OptionInput(key=k2, text=t) for k2, t in options),
+                    difficulty_level=q.difficulty,
+                    rationale=rationale,
+                    primary_taxonomy_node_id=node.id,
+                    curriculum_node_id=await _curriculum_of(s, node, nodes),
+                    rights_status="ALLOWED_DERIVATIVE",
+                    correlation_id=f"authoring-topic-{doc.drive_file_id}",
+                )
+                totals[("variants_stored" if k else "stored") if ingested.created else "duplicate"] += 1
+    print(json.dumps({"mode": "apply", **totals}))
+    return 0 if totals["errors"] == 0 else 1
+
+
+async def _store_figures(
+    session: Any, tenant_id: uuid.UUID, drive_file_id: str, figures: list[str], base: Path | None = None
+) -> list[Any]:
     """The question's pictures as tenant-private FIGURE_CROP assets (the same picture twice is one asset)."""
     if not figures:
         return []
     from app.modules.questions.public import store_figure_assets
 
-    pngs = [figure_png(drive_file_id, f) for f in figures]
+    pngs = [figure_png(drive_file_id, f, base) for f in figures]
     return await store_figure_assets(
         session, tenant_id=tenant_id, pngs=pngs, correlation_id=f"authoring-paper-{drive_file_id}"
     )
@@ -1331,6 +1486,11 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--todo", action="store_true", help="list the school papers of --exam-root not in the bank yet")
     pp.add_argument("--exam-root", default="EXAM25_MATH", help="with --todo: e.g. EXAM25_MATH, EXAM25_HIST")
     pp.add_argument("--limit", type=int, default=60, help="with --todo: papers listed")
+    tp = sub.add_parser("topics", help="check / store (--apply) transcribed topic documents (chuyên đề, dạng)")
+    tp.add_argument("--dir", default="authoring/topics/out")
+    tp.add_argument("--apply", action="store_true", help="store the questions as DRAFTs")
+    tp.add_argument("--originals-only", action="store_true", help="the document's questions only, not variants")
+    tp.add_argument("--tool", default="antigravity")
     rv = sub.add_parser("review", help="export held-back bank questions for review, or check / apply the verdicts")
     rv.add_argument("--dir", default="authoring/review/out", help="the verdict files (exports go to ../in)")
     rv.add_argument("--export", action="store_true", help="write a batch of held-back questions to review/in")
@@ -1349,12 +1509,12 @@ def main(argv: list[str] | None = None) -> int:
     rf.add_argument("--node", required=True, help="a bài or dạng code from the catalog")
     rf.add_argument("--samples", type=int, default=30)
     rf.add_argument("--out", default="authoring/reference")
-    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp, st, rv):
+    for q in (sub.choices["questions"], sub.choices["lessons"], c, sk, rf, pp, tp, st, rv):
         q.add_argument("--tenant", default="h2edu-demo")
         q.add_argument("--operator-user-id")
     args = p.parse_args(argv)
     runner = {"catalog": run_catalog, "questions": run_questions, "lessons": run_lessons, "skills": run_skills,
-              "papers": run_papers, "reference": run_reference,
+              "papers": run_papers, "topics": run_topics, "reference": run_reference,
               "status": run_status, "review": run_review}[args.cmd]  # fmt: skip
     return asyncio.run(runner(args))
 

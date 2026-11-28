@@ -45,3 +45,5 @@ authoring/papers/src/
 authoring/papers/archive_*/
 authoring/topics/src/
 authoring/topics/todo_*.md
+authoring/topics/out/*
+!authoring/topics/out/_example.json

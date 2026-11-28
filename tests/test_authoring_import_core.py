@@ -140,6 +140,21 @@ def test_paper_figures_must_be_pictures_of_the_fetched_paper(tmp_path: Path, mon
     assert any("must be media/" in e for e in ai.parse_paper(outside).errors)
 
 
+def test_transcribed_topic_documents(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(ai, "TOPIC_SRC", tmp_path)
+    drive_id = "1RN4T7gTKpTMgeHZBXSUddiqqxSOzN35t"
+    harder = {**_q(), "kind": "HARDER", "difficulty": "VD", "stem": "Hàm số $y = x^3 - 12x$ nghịch biến ở đâu?"}
+    raw = {"drive_file_id": drive_id, "root": "MATH_12", "questions": [{**_q(), "number": 1, "variants": [harder]}]}
+    missing = ai.parse_topic_doc(raw)
+    assert any("was not fetched" in e for e in missing.errors)
+    (tmp_path / "MATH_12" / drive_id).mkdir(parents=True)
+    doc = ai.parse_topic_doc(raw)
+    assert doc.errors == []
+    assert doc.stable_code(1) == f"AUTH-T-{drive_id}-Q001"
+    assert doc.variant_code(1, 1) == f"AUTH-V-{drive_id}-Q001-V1"
+    assert doc.variants[0][2].rights == "ALLOWED_DERIVATIVE"
+
+
 def test_letter_balance_and_heading_codes() -> None:
     assert ai.letter_balance_warning(["A"] * 6 + ["B"] * 2) is not None
     assert ai.letter_balance_warning(list("ABCDABCDAB")) is None
