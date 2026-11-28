@@ -41,3 +41,4 @@ authoring/papers/out/*
 !authoring/papers/out/_example.json
 authoring/papers/preview/
 authoring/papers/out_test/
+authoring/papers/src/

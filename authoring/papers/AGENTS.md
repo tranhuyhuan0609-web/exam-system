@@ -13,7 +13,17 @@ Một đề 22 câu, mỗi câu thêm 3–4 biến thể, sẽ cho khoảng **90
    ```
    .venv/Scripts/python scripts/authoring_import.py papers --todo --exam-root EXAM25_MATH
    ```
-2. **Mở file đề bằng trình duyệt** (link Drive trong danh sách). Mở cả file đáp án hoặc lời giải nếu có.
+2. **Đọc bản đã tải sẵn, KHÔNG mở trình duyệt** (trình duyệt tốn quota gấp nhiều lần):
+   - Đề đã được tải về `src/<drive_file_id>/`. Nếu chưa có, chạy:
+     ```
+     .venv/Scripts/python scripts/fetch_paper_sources.py --exam-root EXAM25_MATH --limit 5
+     ```
+   - Đọc `src/<drive_file_id>/de.md` trước. Đáp án đúng thường được **gạch chân `<u>…</u>` hoặc tô `==…==`**; nhiều đề có cả lời giải ở cuối file.
+   - Dòng đầu `de.md` cho biết cần xem gì thêm:
+     - công thức đã là LaTeX `$...$` thì **không cần mở ảnh nào**;
+     - thấy `⟦CT⟧` (công thức MathType) thì mở **ảnh trang** `src/<id>/pages/page-N.png` để chép công thức, **lần lượt từng trang**, chỉ mở trang đang chép;
+     - hình vẽ, đồ thị: mở ảnh `src/<id>/media/…` được link ngay trong `de.md`.
+   - Chỉ mở link Drive bằng trình duyệt khi thư mục `src/<id>/` không tải được.
 3. **Chép từng câu theo đúng thứ tự** vào `out/<drive_file_id>.json`. Đáp án phải lấy theo **đáp án chính thức của đề**; nếu đề không có thì tự giải. Lời giải viết lại từng bước bằng lời của bạn.
 4. **Gắn dạng cho mỗi câu** bằng mã dạng trong `../catalog/<môn>_<lớp>.md`. Đề thi lớp 12 có cả câu thuộc lớp 10, 11, nên tra đúng catalog của lớp đó.
 5. **Nhân bản:** với mỗi câu, viết **2–4 biến thể** trong mảng `variants` (xem bảng bên dưới).
