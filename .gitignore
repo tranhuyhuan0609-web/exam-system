@@ -39,3 +39,4 @@ authoring/review/out/*
 # transcribed papers are imported into the DB, not committed (agents may write them in either checkout)
 authoring/papers/out/*
 !authoring/papers/out/_example.json
+authoring/papers/preview/
