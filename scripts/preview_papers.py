@@ -173,7 +173,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", action="append", help="a folder of transcribed papers (repeatable)")
     parser.add_argument("--out", default=str(ROOT / "authoring" / "papers" / "preview" / "index.html"))
     parser.add_argument("--no-open", action="store_true")
-    parser.add_argument("--pdf", action="store_true", help="also write one A4 PDF per paper (paper, then key)")
+    parser.add_argument(
+        "--pdf", action="store_true", help="also write two A4 PDFs per paper: the paper, and its key with solutions"
+    )
     args = parser.parse_args(argv)
 
     dirs = [Path(d) for d in (args.dir or [ROOT / "authoring" / "papers" / "out"])]
@@ -200,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.pdf:
         pdf_dir = out.parent / "pdf"
         written = write_pdfs(files, pdf_dir)
-        print(f"Đã xuất {written} file PDF vào {pdf_dir}")
+        print(f"Đã xuất PDF của {written} đề vào {pdf_dir}")
         if not args.no_open:
             webbrowser.open(pdf_dir.as_uri())
     elif not args.no_open:
@@ -220,8 +222,9 @@ h2{font-size:12.5pt;margin:12pt 0 6pt}
 .opts{display:grid;grid-template-columns:repeat(4,1fr);gap:2pt 10pt;margin:3pt 0 0 14pt}
 .opts.two{grid-template-columns:1fr 1fr}.opts.one{grid-template-columns:1fr}
 .tf{margin:3pt 0 0 14pt}
-.key{break-before:page}
 table{border-collapse:collapse;margin:4pt 0 10pt}td,th{border:1px solid #000;padding:2pt 6pt;text-align:center;font-size:11pt}
+table.keyt{width:100%}table.keyt th:first-child{width:52pt;background:#f1f5f9}table.keyt td i{font-size:11.5pt}
+.part{font-weight:700;margin:6pt 0 0}
 .sol{margin:0 0 6pt;break-inside:avoid}
 .foot{text-align:center;font-size:10pt;margin-top:10pt}
 table.mt{margin:4pt auto}table.mt th,table.mt td{font-size:11pt}
@@ -259,7 +262,8 @@ def _option_layout(options: list[str]) -> str:
     return "" if longest <= 22 else "two" if longest <= 55 else "one"
 
 
-def print_html(raw: dict[str, Any], title: str) -> str:
+def print_html(raw: dict[str, Any], title: str) -> tuple[str, str]:
+    """The paper and its key as two printable pages."""
     questions = sorted(
         (q for q in raw.get("questions") or [] if isinstance(q, dict)), key=lambda q: int(q.get("number") or 0)
     )
@@ -282,8 +286,8 @@ def print_html(raw: dict[str, Any], title: str) -> str:
             block += "".join(f'<div class="tf">{"abcd"[i]}) {rich(o)}</div>' for i, o in enumerate(options[:4]))
         body.append(block + "</div>")
 
-    # the key, part by part, then the solutions
-    key_rows: list[str] = []
+    # the key: one table per part (question numbers over italic answers), then the worked solutions
+    by_part: dict[str, list[tuple[int, str]]] = {}
     sols: list[str] = []
     counters: dict[str, int] = {}
     for q in questions:
@@ -291,29 +295,45 @@ def print_html(raw: dict[str, Any], title: str) -> str:
         counters[item_type] = counters.get(item_type, 0) + 1
         n = counters[item_type]
         part = {"SINGLE_CHOICE": "I", "CLUSTER_TRUE_FALSE": "II", "SHORT_NUMERIC": "III"}.get(item_type, "IV")
-        key_rows.append(f"<tr><td>{part}</td><td>{n}</td><td>{esc(q.get('answer'))}</td></tr>")
+        by_part.setdefault(part, []).append((n, str(q.get("answer") or "")))
         if q.get("solution"):
             sols.append(f'<div class="sol"><b>Phần {part} – Câu {n}.</b> {rich(q.get("solution"))}</div>')
-    key = (
-        '<section class="key">'
-        + _brand()
-        + '<h1>Đáp án và lời giải</h1><p class="sub">'
-        + esc(title)
-        + '</p><hr class="rule">'
-        "<table><tr><th>Phần</th><th>Câu</th><th>Đáp án</th></tr>"
-        + "".join(key_rows)
-        + "</table>"
-        + "".join(sols)
-        + "</section>"
+    tables = "".join(
+        f'<p class="part">Phần {part}</p><table class="keyt"><tr><th>Câu</th>'
+        + "".join(f"<th>{n}</th>" for n, _ in rows)
+        + "</tr><tr><th>Đáp án</th>"
+        + "".join(f"<td><i>{esc(_key_text(a))}</i></td>" for _, a in rows)
+        + "</tr></table>"
+        for part, rows in by_part.items()
     )
+    paper_html = _page(
+        title,
+        f'<h1>{esc(title)}</h1><p class="sub">Thời gian làm bài: 90 phút, không kể thời gian phát đề</p>'
+        f'<hr class="rule">{"".join(body)}<p class="foot">——— HẾT ———</p>',
+    )
+    key_html = _page(
+        f"{title} – Đáp án",
+        f'<h1>Đáp án và lời giải</h1><p class="sub">{esc(title)}</p><hr class="rule">'
+        f"<h2>Bảng đáp án</h2>{tables}<h2>Lời giải chi tiết</h2>{''.join(sols)}",
+    )
+    return paper_html, key_html
+
+
+def _key_text(answer: str) -> str:
+    """`ĐĐSĐ` reads as a) Đ b) Đ c) S d) Đ in the key; other answers as given."""
+    a = answer.strip()
+    if len(a) == 4 and all(ch.upper() in "ĐDS" for ch in a):
+        return " ".join(f"{'abcd'[i]}){'S' if ch.upper() == 'S' else 'Đ'}" for i, ch in enumerate(a))
+    return a
+
+
+def _page(title: str, content: str) -> str:
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>{esc(title)}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-<style>{PRINT_CSS}</style></head><body>
-{_brand()}<h1>{esc(title)}</h1><p class="sub">Thời gian làm bài: 90 phút, không kể thời gian phát đề</p><hr class="rule">
-{"".join(body)}<p class="foot">——— HẾT ———</p>{key}
-<script>renderMathInElement(document.body,{{delimiters:[{{left:'$$',right:'$$',display:true}},{{left:'$',right:'$',display:false}}],throwOnError:false}});window.__typeset=true;</script>
+<style>{PRINT_CSS}</style></head><body>{_brand()}{content}
+<script>renderMathInElement(document.body,{{delimiters:[{{left:'$$',right:'$$',display:true}},{{left:'$',right:'$',display:false}}],throwOnError:false}});document.querySelectorAll('.katex-display').forEach(d=>{{const w=d.clientWidth,r=Math.max(...[...d.querySelectorAll('.katex-html .base')].map(b=>b.getBoundingClientRect().right))-d.getBoundingClientRect().left;if(r>w){{d.style.fontSize=(w/r*96).toFixed(1)+'%';}}}});window.__typeset=true;</script>
 </body></html>"""
 
 
@@ -323,32 +343,35 @@ def _file_name(title: str) -> str:
 
 
 def write_pdfs(files: list[Path], pdf_dir: Path) -> int:
-    """One A4 PDF per paper (the paper, then the key and solutions), typeset by Chromium."""
+    """Two A4 PDFs per paper (the paper; its key and solutions), typeset by Chromium."""
     from playwright.sync_api import sync_playwright
 
     pdf_dir.mkdir(parents=True, exist_ok=True)
     written = 0
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page()
+        # the A4 text width (210 - 2 x 16 mm at 96 dpi), so formulas are measured at the width they print
+        page = browser.new_page(viewport={"width": 672, "height": 1000})
+        page.emulate_media(media="print")
         for path in files:
             raw = json.loads(path.read_text(encoding="utf-8"))
             paper = parse_paper(raw)
             title = paper.exam.title if paper.exam is not None else (paper.drive_file_name or path.stem)
-            html_path = pdf_dir / f"{path.stem}.html"
-            html_path.write_text(print_html(raw, title), encoding="utf-8")
-            page.goto(html_path.as_uri(), wait_until="networkidle")
-            page.wait_for_function("window.__typeset === true", timeout=30_000)
-            page.pdf(
-                path=str(pdf_dir / _file_name(title)),
-                format="A4",
-                print_background=True,
-                display_header_footer=True,
-                header_template="<span></span>",
-                footer_template='<div style="width:100%;text-align:center;font-size:9pt;color:#475569">H2Edu · h2edu.vn — Trang <span class="pageNumber"></span>/<span class="totalPages"></span></div>',
-                margin={"top": "16mm", "bottom": "18mm", "left": "16mm", "right": "16mm"},
-            )
-            html_path.unlink()
+            for html, name in zip(print_html(raw, title), (title, f"{title} – Đáp án và lời giải"), strict=True):
+                html_path = pdf_dir / f"{path.stem}.html"
+                html_path.write_text(html, encoding="utf-8")
+                page.goto(html_path.as_uri(), wait_until="networkidle")
+                page.wait_for_function("window.__typeset === true", timeout=30_000)
+                page.pdf(
+                    path=str(pdf_dir / _file_name(name)),
+                    format="A4",
+                    print_background=True,
+                    display_header_footer=True,
+                    header_template="<span></span>",
+                    footer_template='<div style="width:100%;text-align:center;font-size:9pt;color:#475569">H2Edu · h2edu.vn — Trang <span class="pageNumber"></span>/<span class="totalPages"></span></div>',
+                    margin={"top": "16mm", "bottom": "18mm", "left": "16mm", "right": "16mm"},
+                )
+                html_path.unlink()
             written += 1
             print(f"  ✓ {title}")
         browser.close()
