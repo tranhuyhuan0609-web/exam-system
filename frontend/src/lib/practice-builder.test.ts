@@ -62,7 +62,14 @@ const baseState: BuilderState = {
   lessonIds: [],
   cutoffId: "b3",
   source: "CUSTOM_MATRIX",
-  random: { singleChoice: 12, trueFalse: 4, shortNumeric: 6, mix: { NB: 1, TH: 1, VD: 1, VDC: 1 }, lessonIds: [] },
+  random: {
+    singleChoice: 12,
+    trueFalse: 4,
+    shortNumeric: 6,
+    mix: { NB: 1, TH: 1, VD: 1, VDC: 1 },
+    lessonIds: [],
+    skillIds: [],
+  },
   matrix: {},
   fillPolicy: "STRICT",
   delivery: "PRACTICE",
@@ -119,6 +126,16 @@ describe("practice builder", () => {
       random: { single_choice_count: 12, true_false_count: 4, short_numeric_count: 6 },
     });
     expect(drill).not.toHaveProperty("cutoff_lesson_id");
+    // every "dạng" by default; only the picked ones when the learner narrows it
+    expect((drill.random as Record<string, unknown>).skill_node_ids).toBeUndefined();
+    const bySkill = buildBlueprintRequest({
+      ...baseState,
+      kind: "LESSON_DRILL",
+      lessonIds: ["b1"],
+      source: "RANDOM_BY_TOPIC",
+      random: { ...baseState.random, skillIds: ["s1"] },
+    });
+    expect(bySkill).toMatchObject({ random: { skill_node_ids: ["s1"] } });
   });
 
   it("explains in Vietnamese why a request cannot be sent yet", () => {

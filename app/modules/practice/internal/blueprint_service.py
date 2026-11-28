@@ -21,7 +21,7 @@ import secrets
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
@@ -80,6 +80,62 @@ _KIND_LABEL = {"LESSON_DRILL": "Luyện theo bài", "MIDTERM_PREP": "Ôn giữa 
 
 class BlueprintNotFoundError(LookupError):
     """The curriculum version (or the practice session) does not exist or is not visible to the learner."""
+
+
+class PracticeQuotaExceededError(RuntimeError):
+    """The learner has built as many papers today as their plan allows."""
+
+    def __init__(self, limit: int, used: int) -> None:
+        super().__init__(f"đã dùng hết {limit} đề luyện hôm nay ({used}/{limit}); hãy quay lại vào ngày mai")
+        self.limit = limit
+        self.used = used
+
+
+# Tier 2 ("kho luyện tập") is reached only through papers the server draws and grades; a daily cap keeps the bank
+# from being read out paper by paper. Counted per membership per Vietnam calendar day (UTC+7).
+DAILY_PAPER_QUOTA_FREE = 5
+DAILY_PAPER_QUOTA_PAID = 50
+_VN = timezone(timedelta(hours=7))
+
+
+@dataclass(frozen=True, slots=True)
+class DailyPaperQuota:
+    used: int
+    limit: int
+    resets_at: datetime  # the next Vietnam midnight
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
+
+
+async def daily_paper_quota(session: AsyncSession, *, membership_id: uuid.UUID) -> DailyPaperQuota:
+    """Learner-built papers today against the plan's daily cap. Both deliveries count: a PRACTICE paper is a
+    TOPIC_DRILL session, a TIMED one a LEARNER_PRIVATE assessment."""
+    tier = await session.scalar(text("SELECT entitlement_tier FROM memberships WHERE id = :m"), {"m": membership_id})
+    limit = DAILY_PAPER_QUOTA_FREE if tier in (None, "FREE") else DAILY_PAPER_QUOTA_PAID
+    since = datetime.now(_VN).replace(hour=0, minute=0, second=0, microsecond=0)
+    used = int(
+        await session.scalar(
+            text(
+                "SELECT (SELECT count(*) FROM practice_sessions WHERE membership_id = :m AND mode = 'TOPIC_DRILL' "
+                "        AND created_at >= :since) "
+                "     + (SELECT count(*) FROM assessments WHERE owner_membership_id = :m "
+                "        AND visibility_scope = 'LEARNER_PRIVATE' AND created_at >= :since)"
+            ),
+            {"m": membership_id, "since": since},
+        )
+        or 0
+    )
+    return DailyPaperQuota(used=used, limit=limit, resets_at=since + timedelta(days=1))
+
+
+async def check_daily_paper_quota(session: AsyncSession, *, membership_id: uuid.UUID) -> DailyPaperQuota:
+    """The quota, or `PracticeQuotaExceededError` when no paper is left today."""
+    quota = await daily_paper_quota(session, membership_id=membership_id)
+    if quota.remaining <= 0:
+        raise PracticeQuotaExceededError(quota.limit, quota.used)
+    return quota
 
 
 class BlueprintShortageError(ValueError):

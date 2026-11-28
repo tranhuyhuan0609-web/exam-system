@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -13,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.events import EventEnvelopeContract
+from app.domain.latex import repair_latex
 from app.modules.error_notebook.public import record_error_note_attempt
 from app.modules.outbox.public import enqueue
 from app.modules.practice.internal.engine import (
@@ -29,6 +31,7 @@ from app.modules.practice.internal.engine import (
     submit_practice_response,
 )
 from app.modules.practice.internal.models import PracticeResponse, PracticeSession
+from app.platform.tenancy import DbRole, tenant_transaction
 
 
 class PracticeValidationError(ValueError):
@@ -140,6 +143,52 @@ async def _can_read_answers(session: AsyncSession) -> bool:
     )
 
 
+MAX_EXPLANATION_CHARS = 8_000
+
+
+def _explanation_of(rationale: dict[str, Any]) -> str:
+    """The learner-facing explanation: `explanation_md` / `summary_md`, else the solution steps a Drive ingest or a
+    solver wrote (`solution_steps`: a text or a list of texts / {text}). Never provenance, votes or solver details."""
+    direct = rationale.get("explanation_md") or rationale.get("summary_md")
+    if direct:
+        return repair_latex(str(direct)) or ""
+    steps = rationale.get("solution_steps")
+    if isinstance(steps, str):
+        lines = [steps]
+    elif isinstance(steps, Sequence):
+        lines = [s if isinstance(s, str) else str((s or {}).get("text") or "") for s in steps]
+    else:
+        return ""
+    # older Drive ingests stored "\text" as TAB + "ext" (a JSON escape): repair it on the way out
+    text_md = "\n".join(line.strip() for line in lines if line and line.strip())[:MAX_EXPLANATION_CHARS]
+    return repair_latex(text_md) or ""
+
+
+async def _system_answers(
+    session: AsyncSession, question_version_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[Any, Any]]:
+    """The keys of SYSTEM_PUBLIC versions drawn into a learner's practice (tier 2 bank).
+
+    `ulp_app_rw` sees only its own tenant's answers (strict RLS), so these are read in a short, separate transaction
+    under `ulp_worker_grading`, bound to the caller's tenant: its policy `grading_read_question_answers` admits the
+    own tenant or the system tenant, nothing else (H-03; the same role the grading routes use). Only the given ids,
+    only system rows; the caller still decides what a learner may see (key and explanation after answering)."""
+    if not question_version_ids:
+        return {}
+    tenant = (await session.execute(text("SELECT current_app_tenant_id()"))).scalar_one()
+    async with tenant_transaction(uuid.UUID(str(tenant)), role=DbRole.WORKER_GRADING) as grading:
+        rows = (
+            await grading.execute(
+                text(
+                    "SELECT question_version_id, answer_schema, rationale_json FROM question_version_answers "
+                    "WHERE question_version_id = ANY(:ids) AND tenant_id = system_public_tenant_id()"
+                ),
+                {"ids": list(question_version_ids)},
+            )
+        ).all()
+    return {uuid.UUID(str(r.question_version_id)): (r.answer_schema, r.rationale_json) for r in rows}
+
+
 async def _load_item_specs_from_db(
     session: AsyncSession,
     *,
@@ -158,6 +207,7 @@ async def _load_item_specs_from_db(
                     """
                     SELECT qv.id AS qv_id,
                            q.primary_taxonomy_node_id,
+                           q.tenant_id = system_public_tenant_id() AS is_system,
                            qva.answer_schema,
                            qva.rationale_json
                     FROM question_versions qv
@@ -191,16 +241,21 @@ async def _load_item_specs_from_db(
     missing = [str(qid) for qid in unique_ids if qid not in by_id]
     if missing:
         raise PracticeNotFoundError(f"question_version(s) not found: {', '.join(missing)}")
+    system_ids = [
+        qid for qid in unique_ids if has_answers and by_id[qid].is_system and by_id[qid].answer_schema is None
+    ]
+    system_keys = await _system_answers(session, system_ids)
 
     specs: list[PracticeItemSpec] = []
     for qid in unique_ids:
         row = by_id[qid]
-        rationale = row.rationale_json if isinstance(row.rationale_json, dict) else {}
-        explanation = str(rationale.get("explanation_md") or rationale.get("summary_md") or "")
+        answer_schema, rationale_json = system_keys.get(qid, (row.answer_schema, row.rationale_json))
+        rationale = rationale_json if isinstance(rationale_json, dict) else {}
+        explanation = _explanation_of(rationale)
         raw_hints = rationale.get("hints") or ()
         hints = tuple(str(h) for h in raw_hints if str(h).strip())
         tax_id = str(row.primary_taxonomy_node_id) if row.primary_taxonomy_node_id is not None else "UNSPECIFIED"
-        expected = _extract_expected_answer(row.answer_schema)
+        expected = _extract_expected_answer(answer_schema)
         if not expected:
             raise PracticeValidationError(f"no expected answer available in answer_schema for question_version {qid}")
         specs.append(
@@ -264,6 +319,33 @@ def _grading_form(plan_item: dict[str, Any] | None, submitted: str) -> str:
             return submitted
         return canonical_true_false(parsed) if isinstance(parsed, dict) else submitted
     return submitted
+
+
+_LETTER_REF = re.compile(
+    r"(?P<lead>\b(?:[Cc]họn|CHỌN|[Đđ]áp án(?: đúng)?(?: là)?|ĐÁP ÁN(?: ĐÚNG)?(?: LÀ)?|[Pp]hương án|PHƯƠNG ÁN)"
+    r"\s*[:：]?\s*\(?)(?P<letter>[A-D])(?=\)?(?:[\s.,;:!\]]|$))"
+    r"|(?P<line>^[ \t]*)(?P<head>[A-D])(?=[.)][ \t])",
+    re.MULTILINE,
+)
+
+
+def relabel_choice_letters(plan_item: dict[str, Any] | None, text_md: str | None) -> str | None:
+    """A worked solution names options by their ORIGINAL letters ("Chọn A", "Đáp án: C", a line "B. sai vì ...");
+    the practice paper shows the options shuffled. Rewrite those references to the labels the learner saw, all at
+    once (A->C and C->A never chain). Only SINGLE_CHOICE with a stored `option_order`; anything else is untouched."""
+    if not text_md or plan_item is None or plan_item.get("item_type") != "SINGLE_CHOICE":
+        return text_md
+    order = plan_item.get("option_order")
+    if not isinstance(order, list) or sorted(str(k).upper() for k in order) != list(_CHOICE_LABELS[: len(order)]):
+        return text_md
+    shown = {str(orig).upper(): _CHOICE_LABELS[i] for i, orig in enumerate(order)}
+
+    def swap(m: re.Match[str]) -> str:
+        if m.group("letter") is not None:
+            return m.group("lead") + shown.get(m.group("letter"), m.group("letter"))
+        return m.group("line") + shown.get(m.group("head"), m.group("head"))
+
+    return _LETTER_REF.sub(swap, text_md)
 
 
 def _display_form(plan_item: dict[str, Any] | None, expected: str) -> str:
@@ -569,7 +651,7 @@ async def submit_practice_answer(
         "immediate_feedback": ctx.immediate_feedback,
     }
     if record.explanation_md is not None:
-        payload["explanation_md"] = record.explanation_md
+        payload["explanation_md"] = relabel_choice_letters(plan_item, record.explanation_md)
     if display_answer != submitted_answer:
         payload["display_answer"] = display_answer
     if ctx.immediate_feedback:

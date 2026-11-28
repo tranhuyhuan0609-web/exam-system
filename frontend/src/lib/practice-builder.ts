@@ -268,6 +268,8 @@ export interface RandomOptions {
   shortNumeric: number;
   mix: DifficultyMix;
   lessonIds: string[];
+  /** Only these "dạng" (taxonomy SKILL nodes); empty = every skill of the scope. */
+  skillIds: string[];
 }
 
 export interface BuilderState {
@@ -303,6 +305,7 @@ export function buildBlueprintRequest(state: BuilderState): Record<string, unkno
       short_numeric_count: state.random.shortNumeric,
       difficulty_mix: state.random.mix,
       lesson_node_ids: state.random.lessonIds,
+      ...(state.random.skillIds.length > 0 ? { skill_node_ids: state.random.skillIds } : {}),
     };
   } else {
     base.matrix = {
@@ -396,6 +399,14 @@ export interface GenerateResponse {
   readonly title: string;
   readonly warnings: readonly string[];
   readonly shortfalls: readonly CellShortage[];
+}
+
+/** `GET /practice-blueprints/quota`: papers the learner may still build today (Vietnam day). */
+export interface PaperQuota {
+  readonly used: number;
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resets_at: string;
 }
 
 export interface PreviewResponse {

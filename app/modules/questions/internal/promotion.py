@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.latex import repair_latex
 from app.modules.questions.internal.models import (
     Question,
     QuestionAsset,
@@ -465,7 +466,8 @@ def _solution_text(steps: Any) -> str | None:
     else:
         return None
     body = "\n".join(line.strip() for line in lines if line and line.strip())
-    return body[:MAX_SOLUTION_CHARS] or None
+    # older Drive ingests stored "\text" as TAB + "ext" (a JSON escape): repair it on the way out
+    return repair_latex(body[:MAX_SOLUTION_CHARS]) or None
 
 
 def public_answer_of(answer_schema: Mapping[str, Any], rationale_json: Mapping[str, Any]) -> PublicAnswer | None:

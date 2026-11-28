@@ -705,7 +705,11 @@ async def assemble_from_question_versions(
                 text(
                     "SELECT v.id, v.question_id, v.content_hash, v.stimulus_id, q.item_type "
                     "FROM question_versions v JOIN questions q ON q.id = v.question_id "
-                    "WHERE v.id = ANY(:ids) AND v.tenant_id = :t AND q.current_version_id = v.id"
+                    "WHERE v.id = ANY(:ids) AND q.current_version_id = v.id "
+                    # the tenant's own questions, or the shared SYSTEM_PUBLIC bank (as `_POOL_SQL` draws); publish
+                    # re-checks each and keys a system item as SYSTEM_QUESTION_VERSION (graded by C07)
+                    "AND (v.tenant_id = :t OR (v.tenant_id = system_public_tenant_id() "
+                    "     AND q.visibility_scope = 'SYSTEM_PUBLIC' AND q.publication_status = 'PUBLISHED'))"
                 ),
                 {"ids": ids, "t": assessment.tenant_id},
             )

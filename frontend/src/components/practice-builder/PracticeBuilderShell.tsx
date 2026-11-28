@@ -29,6 +29,7 @@ import {
   type MatrixDraft,
   type MatrixLesson,
   type MatrixTree,
+  type PaperQuota,
   type PreviewResponse,
   type PublicCurriculumVersion,
   type StudentItemType,
@@ -55,6 +56,7 @@ const INITIAL_STATE: BuilderState = {
     shortNumeric: 6,
     mix: { NB: 1, TH: 1, VD: 1, VDC: 1 },
     lessonIds: [],
+    skillIds: [],
   },
   matrix: {},
   fillPolicy: "RELAXED",
@@ -79,6 +81,19 @@ export function PracticeBuilderShell({ initialUserTier = "FREE", fetchFn, apiBas
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; status: number | null } | null>(null);
+  const [quota, setQuota] = useState<PaperQuota | null>(null);
+
+  // 0. how many papers the learner may still build today (the server enforces it on /generate)
+  const loadQuota = useCallback(() => {
+    void workspaceCall<PaperQuota>({
+      url: "/api/v1/practice-blueprints/quota",
+      method: "GET",
+      fetchFn,
+      apiBase,
+      redirectOn401: false,
+    }).then((res) => setQuota(res.ok ? (res.data ?? null) : null));
+  }, [fetchFn, apiBase]);
+  useEffect(() => loadQuota(), [loadQuota]);
 
   const patch = useCallback((next: Partial<BuilderState>) => {
     setPreview(null);
@@ -144,9 +159,16 @@ export function PracticeBuilderShell({ initialUserTier = "FREE", fetchFn, apiBas
       if (loaded) {
         // lessons picked for the random paper must stay inside the new scope
         const inScope = new Set(loaded.scope_lesson_ids);
+        const skillsInScope = new Set(
+          loaded.chapters.flatMap((c) => c.lessons.flatMap((l) => l.skills.map((s) => s.id ?? ""))),
+        );
         setState((prev) => ({
           ...prev,
-          random: { ...prev.random, lessonIds: prev.random.lessonIds.filter((id) => inScope.has(id)) },
+          random: {
+            ...prev.random,
+            lessonIds: prev.random.lessonIds.filter((id) => inScope.has(id)),
+            skillIds: prev.random.skillIds.filter((id) => skillsInScope.has(id)),
+          },
         }));
       }
     });
@@ -189,6 +211,7 @@ export function PracticeBuilderShell({ initialUserTier = "FREE", fetchFn, apiBas
       timeoutMs: 60_000,
     });
     setBusy(false);
+    loadQuota();
     if (!res.ok || !res.data) {
       setError({
         message: res.ok ? "Máy chủ không trả về đề." : shortageMessage(res.problem, res.error),
@@ -211,8 +234,21 @@ export function PracticeBuilderShell({ initialUserTier = "FREE", fetchFn, apiBas
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900">Tự tạo đề luyện tập</h1>
             <p className="text-sm text-slate-600">
-              Chọn môn, phạm vi kiến thức và cấu trúc đề — hệ thống bốc câu từ ngân hàng đã kiểm duyệt.
+              Chọn môn, phạm vi kiến thức, từng dạng bài và cấu trúc đề — hệ thống bốc câu từ ngân hàng đã kiểm duyệt
+              và chấm ngay.
             </p>
+            {quota && (
+              <p
+                data-testid="builder-quota"
+                className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${
+                  quota.remaining > 0 ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"
+                }`}
+              >
+                {quota.remaining > 0
+                  ? `Hôm nay còn ${quota.remaining}/${quota.limit} lượt tạo đề`
+                  : `Đã dùng hết ${quota.limit} lượt tạo đề hôm nay — quay lại sau 0 giờ`}
+              </p>
+            )}
           </div>
 
           {error && (
@@ -433,7 +469,7 @@ export function PracticeBuilderShell({ initialUserTier = "FREE", fetchFn, apiBas
                     <button
                       type="button"
                       data-testid="builder-generate"
-                      disabled={!!blocker || busy}
+                      disabled={!!blocker || busy || quota?.remaining === 0}
                       onClick={() => void runGenerate()}
                       className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-xs disabled:opacity-50"
                     >
@@ -519,6 +555,10 @@ function RandomPanel({
   const r = state.random;
   const setRandom = (next: Partial<BuilderState["random"]>) => patch({ random: { ...r, ...next } });
   const lessons = tree.chapters.flatMap((c) => c.lessons);
+  // the "dạng" of the lessons the paper covers (all lessons when none is picked)
+  const skillLessons = lessons.filter(
+    (l) => (r.lessonIds.length === 0 || r.lessonIds.includes(l.id)) && l.skills.some((s) => s.id && s.counts.total > 0),
+  );
   const counts: [StudentItemType, keyof BuilderState["random"]][] = [
     ["SINGLE_CHOICE", "singleChoice"],
     ["CLUSTER_TRUE_FALSE", "trueFalse"],
@@ -598,6 +638,43 @@ function RandomPanel({
                 />
                 {lesson.title} <span className="text-xs text-slate-400">({lesson.counts.total})</span>
               </label>
+            ))}
+          </div>
+        </details>
+      )}
+      {skillLessons.length > 0 && (
+        <details className="rounded-lg border border-emerald-200 p-3" data-testid="random-skill-filter">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">
+            Chỉ bốc trong một số dạng ({r.skillIds.length === 0 ? "mọi dạng" : `${r.skillIds.length} dạng`})
+          </summary>
+          <div className="mt-2 space-y-3">
+            {skillLessons.map((lesson) => (
+              <div key={lesson.id}>
+                <p className="text-xs font-bold text-slate-500">{lesson.title}</p>
+                <div className="mt-1 grid gap-1 md:grid-cols-2">
+                  {lesson.skills
+                    .filter((s): s is typeof s & { id: string } => !!s.id && s.counts.total > 0)
+                    .map((skill) => (
+                      <label key={skill.id} className="flex items-start gap-2 text-sm text-slate-700">
+                        <input
+                          type="checkbox"
+                          className="mt-1"
+                          checked={r.skillIds.includes(skill.id)}
+                          onChange={(e) =>
+                            setRandom({
+                              skillIds: e.target.checked
+                                ? [...r.skillIds, skill.id]
+                                : r.skillIds.filter((id) => id !== skill.id),
+                            })
+                          }
+                        />
+                        <span>
+                          {skill.title ?? skill.code} <span className="text-xs text-slate-400">({skill.counts.total})</span>
+                        </span>
+                      </label>
+                    ))}
+                </div>
+              </div>
             ))}
           </div>
         </details>

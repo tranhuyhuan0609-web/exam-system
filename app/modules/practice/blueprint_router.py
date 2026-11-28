@@ -16,6 +16,7 @@ transaction as `ulp_exam_session_rw`, the role that cannot read any answer.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query, Request, status
@@ -44,8 +45,11 @@ from app.modules.practice.internal.blueprint_service import (
     BlueprintShortageError,
     CountsView,
     MatrixTreeView,
+    PracticeQuotaExceededError,
+    check_daily_paper_quota,
     create_practice_from_blueprint,
     create_timed_assessment_from_blueprint,
+    daily_paper_quota,
     get_matrix_tree,
     get_practice_paper,
     plan_blueprint,
@@ -208,6 +212,12 @@ def _ok(body: BaseModel, correlation_id: str, status_code: int = status.HTTP_200
 
 def _error(exc: Exception, request: Request, correlation_id: str) -> JSONResponse:
     instance = str(request.url.path)
+    if isinstance(exc, PracticeQuotaExceededError):
+        return _problem_response(
+            code=PlatformErrorCode.RATE_LIMIT_EXCEEDED, detail=str(exc), status_code=429, instance=instance,
+            correlation_id=correlation_id,
+            extensions={"domain_code": "PRACTICE_DAILY_QUOTA", "limit": exc.limit, "used": exc.used},
+        )  # fmt: skip
     if isinstance(exc, BlueprintShortageError):
         return _problem_response(
             code=PlatformErrorCode.VALIDATION_ERROR, detail=str(exc), status_code=409, instance=instance,
@@ -243,6 +253,7 @@ def _error(exc: Exception, request: Request, correlation_id: str) -> JSONRespons
 
 
 _HANDLED = (
+    PracticeQuotaExceededError,
     BlueprintShortageError,
     BlueprintError,
     BlueprintNotFoundError,
@@ -281,6 +292,28 @@ async def get_matrix_tree_endpoint(
     except _HANDLED as exc:
         return _error(exc, request, correlation_id)
     return _ok(_tree_response(tree), correlation_id)
+
+
+class QuotaResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    used: int
+    limit: int
+    remaining: int
+    resets_at: datetime
+
+
+@blueprint_router.get("/quota", response_model=QuotaResponse)
+async def get_quota_endpoint(request: Request, credentials: OptionalBearer = None) -> JSONResponse:
+    """How many papers the learner may still build today (the cap of `/generate`), and when it resets."""
+    correlation_id = resolve_correlation_id(request.headers.get("X-Correlation-ID"))
+    auth = _authenticate(request, credentials, correlation_id)
+    if isinstance(auth, JSONResponse):
+        return auth
+    async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW, membership_id=auth.membership_id) as session:
+        quota = await daily_paper_quota(session, membership_id=auth.membership_id)
+    body = QuotaResponse(used=quota.used, limit=quota.limit, remaining=quota.remaining, resets_at=quota.resets_at)
+    return _ok(body, correlation_id)
 
 
 @blueprint_router.post("/preview", response_model=PreviewResponse)
@@ -345,6 +378,7 @@ async def generate_endpoint(
             async with tenant_transaction(
                 auth.tenant_id, role=DbRole.APP_RW, membership_id=auth.membership_id
             ) as session:
+                await check_daily_paper_quota(session, membership_id=auth.membership_id)
                 paper = await create_practice_from_blueprint(
                     session, tenant_id=auth.tenant_id, membership_id=auth.membership_id, request=payload
                 )
@@ -359,6 +393,7 @@ async def generate_endpoint(
             return _ok(body, correlation_id, status.HTTP_201_CREATED)
 
         async with tenant_transaction(auth.tenant_id, role=DbRole.APP_RW, membership_id=auth.membership_id) as session:
+            await check_daily_paper_quota(session, membership_id=auth.membership_id)
             timed = await create_timed_assessment_from_blueprint(
                 session,
                 tenant_id=auth.tenant_id,

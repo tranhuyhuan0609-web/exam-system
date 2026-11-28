@@ -10,7 +10,9 @@ import re
 
 # Control characters that only appear in our text when a LaTeX command lost its backslash.
 _CONTROL = {"\t": r"\t", "\x0c": r"\f", "\x08": r"\b", "\x0b": r"\v"}
-_CONTROL_RE = re.compile("[\t\x0c\x08\x0b]")
+# A backslash right before the control character is the model's own (it wrote "\\text" and the decoder read
+# "\" + TAB): it belongs to the same command, so "\" + TAB + "ext" is "\text", never "\\text" (a LaTeX line break).
+_CONTROL_RE = re.compile("\\\\?[\t\x0c\x08\x0b]")
 # "\r" and "\n" are also legitimate line breaks, so only repair them when a LaTeX command follows.
 _CR_COMMAND = re.compile(r"\r(?=(?:ho|ight|angle|m|ceil|floor|brace|brack|Rightarrow|ightarrow)\b|ight)")
 _NL_COMMAND = re.compile(
@@ -48,7 +50,7 @@ def literal_newlines(text: str | None) -> str | None:
 def repair_latex(text: str | None) -> str | None:
     if not text:
         return text
-    text = _CONTROL_RE.sub(lambda m: _CONTROL[m.group()], text)
+    text = _CONTROL_RE.sub(lambda m: _CONTROL[m.group()[-1]], text)
     text = _NL_ARROW.sub(r"\\n", text)
     text = literal_newlines(text)
     parts = _MATH.split(text)

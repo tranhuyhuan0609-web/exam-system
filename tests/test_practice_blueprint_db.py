@@ -160,6 +160,8 @@ async def _seed_questions(
     stimulus: uuid.UUID | None = None,
     cluster: uuid.UUID | None = None,
     explanation: str = "Vì định nghĩa.",
+    rationale: dict | None = None,
+    digest: str | None = None,
 ) -> list[uuid.UUID]:
     made = []
     keys = {"SINGLE_CHOICE": "ABCD", "CLUSTER_TRUE_FALSE": "abcd"}.get(item_type, "")
@@ -175,7 +177,7 @@ async def _seed_questions(
         for i in range(n):
             qid, vid = uuid.uuid4(), uuid.uuid4()
             code = f"L-{uuid.uuid4().hex[:12]}"
-            digest = hashlib.sha256(code.encode()).hexdigest()
+            content_hash = digest or hashlib.sha256(code.encode()).hexdigest()
             await session.execute(
                 text(
                     "INSERT INTO questions (id, tenant_id, visibility_scope, stable_code, item_type, "
@@ -194,7 +196,7 @@ async def _seed_questions(
                 ),
                 {"v": vid, "t": tenant, "vis": visibility, "q": qid, "st": stimulus,
                  "stem": json.dumps({"text": f"Câu {i + 1} ({item_type} {level})"}),
-                 "opts": json.dumps([{"key": k, "text": f"Phương án {k}"} for k in keys]), "h": digest},
+                 "opts": json.dumps([{"key": k, "text": f"Phương án {k}"} for k in keys]), "h": content_hash},
             )  # fmt: skip
             for order, k in enumerate(keys, start=1):
                 await session.execute(
@@ -210,7 +212,7 @@ async def _seed_questions(
                     "rationale_json) VALUES (:v, :t, CAST(:a AS jsonb), CAST(:r AS jsonb))"
                 ),
                 {"v": vid, "t": tenant, "a": json.dumps(ANSWERS[item_type]),
-                 "r": json.dumps({"explanation_md": explanation, "hints": ["Gợi ý 1", "Gợi ý 2"]})},
+                 "r": json.dumps(rationale or {"explanation_md": explanation, "hints": ["Gợi ý 1", "Gợi ý 2"]})},
             )  # fmt: skip
             await session.execute(
                 text("UPDATE questions SET publication_status = 'PUBLISHED', current_version_id = :v WHERE id = :q"),
@@ -237,7 +239,8 @@ def world() -> dict:
     ]
     for tenant, lesson, skill, item_type, level, n in seed:
         run(_seed_questions(w[tenant], lesson=w[lesson], skill=w[skill], item_type=item_type, level=level, n=n))
-    # a published SYSTEM_PUBLIC question: visible by RLS, kept out of the practice pool (answers unreadable to APP_RW)
+    # two published SYSTEM_PUBLIC questions: the shared tier-2 bank, drawable by any tenant's learner and graded with
+    # keys read under ulp_worker_grading (APP_RW still cannot read them)
     w["system_q"] = run(
         _seed_questions(SYSTEM, lesson=w["b1"], skill=w["skill1"], item_type="SINGLE_CHOICE", level="NB", n=2,
                         visibility="SYSTEM_PUBLIC")
@@ -285,7 +288,7 @@ def _cells(w: dict) -> list[dict]:
 # --- matrix tree -----------------------------------------------------------------------------------------------------
 
 
-def test_the_matrix_tree_stops_at_the_cutoff_and_counts_only_the_learners_tenant(client, world):
+def test_the_matrix_tree_stops_at_the_cutoff_and_counts_the_learners_tenant_and_the_system_bank(client, world):
     response = client.get(
         "/api/v1/practice-blueprints/matrix-tree",
         params={"curriculum_version_id": str(world["version"]), "cutoff_node_id": str(world["b3"])},
@@ -298,10 +301,10 @@ def test_the_matrix_tree_stops_at_the_cutoff_and_counts_only_the_learners_tenant
         ("c2", ["c2.b3"]),
     ]
     b1 = tree["chapters"][0]["lessons"][0]
-    # 5 NB + 3 TH of tenant A; tenant B's 6 and the 2 SYSTEM_PUBLIC questions are not drawable for A
-    assert b1["counts"]["by_type"]["SINGLE_CHOICE"] == {"NB": 5, "TH": 3, "VD": 0, "VDC": 0}
+    # 5 NB + 3 TH of tenant A and the 2 SYSTEM_PUBLIC NB; tenant B's 6 are never drawable for A
+    assert b1["counts"]["by_type"]["SINGLE_CHOICE"] == {"NB": 7, "TH": 3, "VD": 0, "VDC": 0}
     assert [(s["code"], s["title"]) for s in b1["skills"]] == [(f"M{world['suffix']}_S1", "Dạng 1: Xét mệnh đề")]
-    assert tree["counts"]["total"] == 5 + 3 + 3 + 2 + 3 + 4
+    assert tree["counts"]["total"] == 5 + 3 + 3 + 2 + 3 + 4 + 2
     assert str(world["b4"]) not in tree["scope_lesson_ids"]
 
     b_side = client.get(
@@ -309,7 +312,7 @@ def test_the_matrix_tree_stops_at_the_cutoff_and_counts_only_the_learners_tenant
         params={"curriculum_version_id": str(world["version"]), "lesson_ids": [str(world["b1"])]},
         headers=_learner(world, "b1"),
     ).json()
-    assert b_side["counts"]["total"] == 6
+    assert b_side["counts"]["total"] == 6 + 2  # school B's own 6 and the same shared system bank, never A's
 
 
 def test_the_matrix_tree_needs_a_signed_in_learner_and_a_known_version(client, world):
@@ -388,7 +391,7 @@ def test_a_strict_matrix_reports_every_short_cell(client, world):
     )
     assert response.status_code == 409, response.text
     shortfalls = {(s["item_type"], s["required"], s["selected"]) for s in response.json()["shortfalls"]}
-    assert shortfalls == {("SINGLE_CHOICE", 9, 5), ("SHORT_NUMERIC", 1, 0)}
+    assert shortfalls == {("SINGLE_CHOICE", 9, 7), ("SHORT_NUMERIC", 1, 0)}  # 5 own + 2 system NB
 
     relaxed = client.post(
         "/api/v1/practice-blueprints/preview",
@@ -397,10 +400,10 @@ def test_a_strict_matrix_reports_every_short_cell(client, world):
     )
     assert relaxed.status_code == 200, relaxed.text
     body = relaxed.json()
-    assert body["selected_questions"] == 9 and body["substitutions"] == 4  # 3 TH of b1, then 1 NB of b2
+    assert body["selected_questions"] == 9 and body["substitutions"] == 2  # 7 NB, then 2 TH of b1
 
 
-def test_random_by_topic_covers_the_scope_and_never_leaves_the_tenant(client, world):
+def test_random_by_topic_covers_the_scope_and_never_draws_another_school(client, world):
     body = {
         "exam_kind": "MIDTERM_PREP",
         "source": "RANDOM_BY_TOPIC",
@@ -421,8 +424,8 @@ def test_random_by_topic_covers_the_scope_and_never_leaves_the_tenant(client, wo
             ids=[uuid.UUID(q["question_version_id"]) for q in paper["questions"]],
         )
     )
-    assert tenants == [world["a"]]
-    assert not {str(v) for v in world["system_q"]} & {q["question_version_id"] for q in paper["questions"]}
+    assert set(tenants) <= {world["a"], SYSTEM}  # its own school and the shared bank, never school B
+    assert world["b"] not in tenants
 
 
 def test_lesson_drill_takes_only_the_chosen_lessons(client, world):
@@ -568,3 +571,87 @@ def test_matrix_rows_resolve_to_lessons_of_the_scope_and_the_image_reader_is_not
 
     image = client.post("/api/v1/practice-blueprints/parse-image", headers=_learner(world))
     assert image.status_code == 501 and image.json()["domain_code"] == "IMAGE_MATRIX_IMPORT_NOT_ENABLED"
+
+
+# --- tier 2: the shared SYSTEM_PUBLIC bank in a learner's practice ---------------------------------------------------
+
+
+def _b1_nb_cells(world, count):
+    cell = {"lesson_node_id": str(world["b1"]), "item_type": "SINGLE_CHOICE", "difficulty_level": "NB"}
+    return [{**cell, "count": count}]
+
+
+def test_a_system_question_is_graded_with_its_key_and_shows_its_solution_steps(client, world):
+    from app.modules.practice.internal import service as practice_service
+
+    # a Drive-ingested system question: its solution is `solution_steps`, its rationale also holds provenance
+    (system_vid,) = run(
+        _seed_questions(SYSTEM, lesson=world["b1"], skill=world["skill1"], item_type="SINGLE_CHOICE", level="NB", n=1,
+                        visibility="SYSTEM_PUBLIC",
+                        rationale={"solution_steps": ["Bước 1: đọc đề.", {"text": "Bước 2: chọn B."}],
+                                   "provenance": {"drive_file_id": "x"}})
+    )  # fmt: skip
+    created = _generate(client, world, _matrix_request(world, _b1_nb_cells(world, 8), seed=3))  # every NB of b1
+    assert created.status_code == 201, created.text
+    sid = created.json()["practice_session_id"]
+    plan = run(_scalar("SELECT item_plan_json FROM practice_sessions WHERE id = :s", s=uuid.UUID(sid)))
+    item = next(i for i in plan["items"] if i["question_version_id"] == str(system_vid))
+    shown_b = "ABCD"[item["option_order"].index("B")]
+
+    practice_service._SESSION_RUNTIME_CACHE.clear()  # the key is read again from the database (grading role)
+    r = client.post(
+        f"/api/v1/practice-sessions/{sid}/responses",
+        json={"question_version_id": str(system_vid), "response_id": "s1", "submitted_answer": shown_b},
+        headers=_learner(world),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["is_correct"] is True and body["expected_answer"] == shown_b
+    # the steps name the right option ("B" originally) by the label the learner saw it under
+    assert body["explanation_md"] == f"Bước 1: đọc đề.\nBước 2: chọn {shown_b}."
+    assert "provenance" not in json.dumps(body)
+
+
+def test_a_system_copy_of_the_schools_own_question_is_not_drawn_twice(client, world):
+    # the promoted copy of one of school A's own questions: a system question with the same content hash
+    digest = run(
+        _scalar(
+            "SELECT v.content_hash FROM question_versions v JOIN questions q ON q.current_version_id = v.id "
+            "WHERE q.tenant_id = :t AND q.curriculum_node_id = :l AND q.difficulty_level = 'NB' "
+            "AND q.item_type = 'SINGLE_CHOICE' LIMIT 1",
+            t=world["a"], l=world["b1"],
+        )
+    )  # fmt: skip
+    run(
+        _seed_questions(SYSTEM, lesson=world["b1"], skill=world["skill1"], item_type="SINGLE_CHOICE", level="NB", n=1,
+                        visibility="SYSTEM_PUBLIC", digest=digest)
+    )  # fmt: skip
+    tree = client.get(
+        "/api/v1/practice-blueprints/matrix-tree",
+        params={"curriculum_version_id": str(world["version"]), "cutoff_node_id": str(world["b3"])},
+        headers=_learner(world),
+    ).json()
+    b1 = tree["chapters"][0]["lessons"][0]
+    assert b1["counts"]["by_type"]["SINGLE_CHOICE"]["NB"] == 7  # 5 own + the 2 system ones; the twin is left out
+
+
+def test_a_learner_builds_only_so_many_papers_a_day(client, world, monkeypatch):
+    from app.modules.practice.internal import blueprint_service
+
+    monkeypatch.setattr(blueprint_service, "DAILY_PAPER_QUOTA_FREE", 2)
+
+    def quota():
+        r = client.get("/api/v1/practice-blueprints/quota", headers=_learner(world))
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert {k: quota()[k] for k in ("used", "limit", "remaining")} == {"used": 0, "limit": 2, "remaining": 2}
+    for seed in (1, 2):
+        assert _generate(client, world, _matrix_request(world, _b1_nb_cells(world, 3), seed=seed)).status_code == 201
+    left = quota()
+    assert (left["used"], left["remaining"]) == (2, 0) and left["resets_at"].endswith("+07:00")
+    blocked = _generate(client, world, _matrix_request(world, _b1_nb_cells(world, 3), seed=3))
+    assert blocked.status_code == 429, blocked.text
+    assert blocked.json()["domain_code"] == "PRACTICE_DAILY_QUOTA" and blocked.json()["limit"] == 2
+    # another learner keeps a full quota
+    assert _generate(client, world, _matrix_request(world, _b1_nb_cells(world, 3)), key="a2").status_code == 201

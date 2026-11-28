@@ -353,3 +353,35 @@ def test_request_contract_matches_source_and_kind():
             cells=tuple(MatrixCellSpec(lesson_node_id=_id(f"l{i}"), item_type="SINGLE_CHOICE", difficulty_level="NB",
                                        count=50) for i in range(3)),
         )  # fmt: skip
+
+
+# --- a worked solution follows the shuffled labels -----------------------------------------------------------------
+
+
+def test_a_solution_names_the_options_as_the_learner_saw_them():
+    from app.modules.practice.internal.service import relabel_choice_letters
+
+    shown_as = {"item_type": "SINGLE_CHOICE", "option_order": ["C", "A", "D", "B"]}  # A<-C, B<-A, C<-D, D<-B
+    assert relabel_choice_letters(shown_as, "Ta có x = 2. Chọn A.") == "Ta có x = 2. Chọn B."
+    assert relabel_choice_letters(shown_as, "Đáp án: C") == "Đáp án: A"
+    listed = relabel_choice_letters(shown_as, "A. sai\nB. đúng\nVậy đáp án đúng là B")
+    assert listed == "B. sai\nD. đúng\nVậy đáp án đúng là D"
+    assert relabel_choice_letters(shown_as, "chọn (D)") == "chọn (C)"
+    # geometry names, words and other item types are left alone
+    plain = "Điểm A và B thuộc d; ABCD là hình vuông"
+    assert relabel_choice_letters(shown_as, plain) == plain
+    assert relabel_choice_letters({"item_type": "SHORT_NUMERIC"}, "Chọn A") == "Chọn A"
+    assert relabel_choice_letters(None, "Chọn A") == "Chọn A"
+    assert relabel_choice_letters({"item_type": "SINGLE_CHOICE", "option_order": ["A", "B"]}, "Chọn B") == "Chọn B"
+
+
+def test_an_explanation_repairs_latex_a_json_escape_broke():
+    from app.modules.practice.internal.service import _explanation_of
+
+    # an older Drive ingest stored "\text" as "\" + TAB + "ext" and "\frac" as FORM FEED + "rac"
+    backslash, tab, form_feed = chr(92), chr(9), chr(12)
+    broken = {"solution_steps": [f"$2 {backslash}{tab}ext{{ là số}}$", f"${form_feed}rac{{1}}{{2}}$"]}
+    fixed = _explanation_of(broken)
+    assert tab not in fixed and form_feed not in fixed
+    assert f"$2 {backslash}text{{ là số}}$" in fixed  # one backslash: \text, not \\text (a LaTeX line break)
+    assert f"${backslash}frac{{1}}{{2}}$" in fixed

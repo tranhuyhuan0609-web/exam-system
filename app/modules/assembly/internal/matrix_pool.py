@@ -4,9 +4,11 @@ Same eligibility as the teacher's papers (`service._POOL_SQL`): the frozen curre
 VERIFIED, rights-cleared question, and a SINGLE_CHOICE / CLUSTER_TRUE_FALSE only with exactly the options A..D /
 a..d the paper renders. On top of it:
 
-* only the caller's own tenant (`q.tenant_id = :tenant`): practice grades under `ulp_app_rw`, which cannot read the
-  answers of a SYSTEM_PUBLIC question (strict RLS on `question_version_answers`), so a system question would be
-  drawn and then fail to grade. RLS would show published system questions; the explicit filter keeps them out;
+* the caller's own tenant, plus the shared SYSTEM_PUBLIC bank (tier 2 "kho luyện tập": FREE and STUDENT_PRO alike,
+  practice is how a learner reaches it). A system question's key is read at grading time under
+  `ulp_worker_grading` (policy `grading_read_question_answers`: own tenant or system), never under `ulp_app_rw`
+  (see `practice.internal.service._system_answers`). A system question whose content the tenant already owns (the
+  promoted copy of one of its own questions: same `content_hash`) is left out, so a paper never shows it twice;
 * a question belongs to the lesson of `questions.curriculum_node_id` and to the skill ("dạng") of
   `primary_taxonomy_node_id`; questions hung on a chapter or on nothing are not drawn by lesson;
 * only the auto-graded item types (no ESSAY).
@@ -34,7 +36,21 @@ LEFT JOIN taxonomy_nodes tn ON tn.id = q.primary_taxonomy_node_id
 LEFT JOIN taxonomy_node_versions tv ON tv.taxonomy_node_id = tn.id AND tv.version_no = tn.current_version_no
 """
 _WHERE = """
-WHERE q.tenant_id = :tenant
+WHERE (
+        q.tenant_id = :tenant
+        OR (
+            q.tenant_id = system_public_tenant_id()
+            AND q.visibility_scope = 'SYSTEM_PUBLIC'
+            AND NOT EXISTS (
+                SELECT 1 FROM questions oq
+                JOIN question_versions ov ON ov.id = oq.current_version_id
+                WHERE oq.tenant_id = :tenant
+                  AND oq.publication_status = 'PUBLISHED'
+                  AND oq.verification_status = 'VERIFIED'
+                  AND ov.content_hash = v.content_hash
+            )
+        )
+      )
   AND q.publication_status = 'PUBLISHED'
   AND q.verification_status = 'VERIFIED'
   AND q.rights_status IN ('OWNED', 'LICENSED', 'ALLOWED_DERIVATIVE')

@@ -358,7 +358,8 @@ export function ExamResultReportShell({
       const res = await workspaceCall<{ id?: string }>({
         url: "/api/v1/practice-sessions",
         method: "POST",
-        json: { mode: "REMEDIATION", question_version_ids: [topic.code], immediate_feedback: true },
+        // the backend's practice modes are LESSON_EMBED | TOPIC_DRILL | REMEDIATION_DRILL (any other is a 422)
+        json: { mode: "REMEDIATION_DRILL", question_version_ids: [topic.code], immediate_feedback: true },
         fetchFn,
         apiBase,
         redirectOn401: false,
@@ -366,6 +367,9 @@ export function ExamResultReportShell({
       setPracticeLoadingTopic(null);
       if (res.ok) {
         setPracticeFeedback(`Đã tạo phiên luyện tập chuyên đề "${topic.label}".`);
+        if (res.data?.id && typeof window !== "undefined") {
+          window.location.assign(`/luyen-de/${encodeURIComponent(res.data.id)}`);
+        }
         return;
       }
     }
