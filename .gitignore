@@ -50,3 +50,4 @@ authoring/topics/out/*
 authoring/.auto_import_state.json
 authoring/auto_import_report.md
 authoring/.auto_staging/
+authoring/papers/prefill/

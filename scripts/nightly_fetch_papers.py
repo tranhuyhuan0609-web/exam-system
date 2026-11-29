@@ -98,6 +98,9 @@ def main(argv: list[str] | None = None) -> int:
         left -= len(entries)
         log(f"  {root}: fetched {done}/{len(entries)} ({todo} papers on the list)")
     log(f"end: {args.budget - left} papers attempted")
+    import prefill_papers  # the fetched papers' own questions, copied for the agents to check (no AI)
+
+    prefill_papers.main([])
     if args.topic_budget > 0:
         import fetch_topic_sources
 
