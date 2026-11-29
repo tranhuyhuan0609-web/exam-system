@@ -208,10 +208,9 @@ async def amain(argv: list[str] | None) -> int:
             key = f"{kind}/{path.name}"
             sha = _sha(path)
             seen = state.get(key, {})
-            if seen.get("status") == "imported":
-                if seen.get("sha") != sha:
-                    lines.append(f"- ⚠️ `{key}`: đã nạp, sau đó file bị sửa — không nạp lại (báo người phụ trách)")
-                continue
+            if seen.get("status") == "imported" and seen.get("sha") == sha:
+                continue  # unchanged since its import; an edited file is checked and imported again: the bank keeps
+                # its unchanged questions (same content) and takes the rewritten ones as new questions
             if seen.get("sha") == sha and seen.get("status") == "refused":
                 lines.append(f"- ❌ `{key}`: vẫn bị từ chối: {seen.get('why')}")
                 continue

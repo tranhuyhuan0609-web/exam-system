@@ -10,6 +10,7 @@ Tài liệu chuyên đề trên Drive (bài tập theo dạng, lý thuyết kèm
 ## Quy tắc chung (áp dụng cho mọi file)
 - **Đầu mỗi lượt làm việc, đọc `authoring/auto_import_report.md`**: file nào bị ❌ từ chối thì **sửa đúng lỗi được ghi** rồi mới làm file mới. Câu được ghi "giữ lại để duyệt" thì kiểm tra lại đề bài và đáp án so với tài liệu gốc.
 - **Mã dạng (`skill`) chỉ được chép từ `authoring/catalog/<môn>_<lớp>.md`, không tự đặt.** Nếu bài chưa có dạng nào trong catalog, dùng dạng gần nhất của **cùng chương** có trong catalog. Không bao giờ tự thêm `.d1`, `.d2` hay đoán số bài. Mã sai thì cả file bị từ chối.
+- **Mỗi biến thể phải tự đứng được** như một câu hỏi riêng trong ngân hàng: chép lại ĐỦ dữ kiện (hàm số, bảng, số liệu, hình qua `figures`). **Cấm** viết "ở câu gốc", "câu trên", "đề bài trên", "giả thiết của câu…". Học sinh chỉ thấy đúng câu biến thể đó. Biến thể vi phạm sẽ bị lệnh kiểm tra báo lỗi.
 - **Phương án không ghi chữ cái đầu**: viết `"$(-3; -7; -9)$"`, không viết `"A. $(-3; -7; -9)$"`. Mệnh đề Đúng/Sai không ghi `a)`.
 - **Làm song song không trùng việc:** ngay khi chọn một đề hoặc tài liệu, tạo ngay file `out/<drive_file_id>.json` (có thể chưa có câu nào) để giữ chỗ. Agent khác thấy file đã có thì bỏ qua và lấy cái tiếp theo.
 - Nạp vào ngân hàng là việc của lệnh tự động (`scripts/auto_import.py`, chạy 30 phút một lần). Agent **không** chạy `--apply`.

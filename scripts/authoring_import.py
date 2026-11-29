@@ -57,6 +57,12 @@ def _fold(text: str) -> str:
     return "".join(c for c in plain if unicodedata.category(c) != "Mn").lower().strip()
 
 
+# a variant is a question of its own in the bank: "with the data of the original question" means nothing there
+LEANS_ON_SOURCE = re.compile(
+    r"\b(?:cau|de|bai)\s+(?:goc|ban dau|tren|vua roi)\b"  # "câu gốc", "đề ban đầu", "bài trên"
+    r"|\b(?:gia thiet|du kien|du lieu|so lieu|tinh huong|ham so|bang)\s+(?:\w+\s+){0,3}"
+    r"(?:o|cua|trong|nhu)\s+(?:cau|de|bai)\b"
+)
 MAX_FIGURES = 4
 FIGURE_RE = re.compile(r"media/[\w.-]+\.(?:png|jpe?g)", re.I)
 PAPER_SRC = Path(__file__).resolve().parents[1] / "authoring" / "papers" / "src"
@@ -517,6 +523,8 @@ def parse_paper(raw: dict[str, Any]) -> TranscribedPaper:
             v = parse_question({"skill": q.skill, **var, "id": f"paper-q{number:03d}-v{k}",
                                 "variant_of": f"Câu {number}", "variant_kind": var.get("kind")})  # fmt: skip
             v.errors += _missing_figures(paper.drive_file_id, v.figures)
+            if LEANS_ON_SOURCE.search(_fold(v.stem)):
+                v.errors.append("the variant must stand alone: copy the data instead of 'câu gốc / câu trên / đề gốc'")
             if _fold(v.stem) == _fold(q.stem):
                 v.errors.append("same stem as the source question")
             if v.errors:
@@ -677,6 +685,8 @@ def parse_topic_doc(raw: dict[str, Any]) -> TranscribedTopicDoc:
                 }
             )
             v.errors += _missing_figures(doc.drive_file_id, v.figures, doc.base)
+            if LEANS_ON_SOURCE.search(_fold(v.stem)):
+                v.errors.append("the variant must stand alone: copy the data instead of 'câu gốc / câu trên / đề gốc'")
             if _fold(v.stem) == _fold(q.stem):
                 v.errors.append("same stem as the source question")
             if v.errors:
