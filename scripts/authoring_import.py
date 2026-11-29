@@ -63,6 +63,12 @@ LEANS_ON_SOURCE = re.compile(
     r"|\b(?:gia thiet|du kien|du lieu|so lieu|tinh huong|ham so|bang)\s+(?:\w+\s+){0,3}"
     r"(?:o|cua|trong|nhu)\s+(?:cau|de|bai)\b"
 )
+# a stem that points at a picture ("như hình vẽ", "đồ thị bên", "hình dưới đây") needs that picture
+NEEDS_FIGURE = re.compile(
+    r"\b(?:nhu|theo|trong|o|xem)\s+(?:hinh|do thi|so do|bieu do)\b"
+    r"|\b(?:hinh|do thi|so do|bieu do)\s+(?:ve\s+)?(?:ben|duoi day|sau|dinh kem|minh hoa)\b"
+    r"|\bco do thi (?:nhu|la duong cong)"
+)
 MAX_FIGURES = 4
 FIGURE_RE = re.compile(r"media/[\w.-]+\.(?:png|jpe?g)", re.I)
 PAPER_SRC = Path(__file__).resolve().parents[1] / "authoring" / "papers" / "src"
@@ -127,6 +133,8 @@ def parse_question(raw: dict[str, Any]) -> AuthoredQuestion:
         figures=[str(f).strip().replace("\\", "/") for f in (raw.get("figures") or []) if str(f).strip()],
         review_note=str(raw["review_note"])[:500] if raw.get("review_note") else None,
     )  # fmt: skip
+    if not q.figures and NEEDS_FIGURE.search(_fold(q.stem)):
+        q.errors.append("figures: the stem points at a picture (hình vẽ / đồ thị bên…): attach it as figures")
     if len(q.figures) > MAX_FIGURES:
         q.errors.append(f"figures: at most {MAX_FIGURES} pictures")
     for f in q.figures:
@@ -539,7 +547,7 @@ def _paper_key(exam: Any) -> str:
     """Same paper whatever the file is called: the school (accents, "Trường THPT" and the province dropped), the
     sitting (no "Lần" = 1) and the paper number. A "Mã đề" is the same paper shuffled, so it does not count."""
     school = _fold(exam.organizer or exam.title)
-    school = re.sub(r"(truong|thpt|so gd ?dt|so giao duc( va dao tao)?)", " ", school)
+    school = re.sub(r"\b(truong|thpt|so gd ?dt|so giao duc( va dao tao)?)\b", " ", school)
     if exam.province:
         school = school.replace(_fold(exam.province), " ")
     school = re.sub(r"[^a-z0-9]+", "", school)

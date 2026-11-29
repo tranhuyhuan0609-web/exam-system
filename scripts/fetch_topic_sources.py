@@ -80,7 +80,7 @@ def _one_copy_each(entries: list[dict[str, str]]) -> list[dict[str, str]]:
 
     def rank(e: dict[str, str]) -> tuple[int, int]:
         name = e["name"].lower()
-        teacher = 0 if re.search(r"[_\s-]gv|giáo viên", name) else 1
+        teacher = 0 if re.search(r"[_\s-]gv\b|giáo viên", name) else 1
         word = 0 if name.endswith((".docx", ".doc")) else 1
         return teacher, word
 
